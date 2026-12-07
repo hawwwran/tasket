@@ -1,22 +1,45 @@
 //! The data dir and the files in it (plan section 4).
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// Overrides the data dir: for tests, and for running a second, separate Tasket.
 pub const DATA_DIR_ENV: &str = "TASKET_DATA_DIR";
 
+/// Whether this runs inside a Flatpak sandbox, where Flatpak sets `FLATPAK_ID`.
+pub fn in_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DataDir(PathBuf);
 
 impl DataDir {
-    /// `$TASKET_DATA_DIR`, or the OS's per-user data dir for `com.hawwwran.tasket`.
+    /// `$TASKET_DATA_DIR`, or the OS's per-user data dir for `com.hawwwran.tasket`. Inside
+    /// the Flatpak that is the host's dir, not the sandbox's own: the server, the token and
+    /// the host's `tasket` are there (plan, Phase 3b).
     pub fn locate() -> Option<Self> {
-        if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|dir| !dir.is_empty()) {
+        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        if let Some(dir) = var(DATA_DIR_ENV) {
             return Some(Self(dir.into()));
+        }
+        if in_flatpak() {
+            return Self::on_host(var);
         }
         let dirs = directories::ProjectDirs::from("com", "hawwwran", "tasket")?;
         Some(Self(dirs.data_dir().to_owned()))
+    }
+
+    /// The host's dir from inside a Flatpak sandbox, whose own `XDG_DATA_HOME` points into
+    /// `~/.var/app`. Flatpak passes the host's on as `HOST_XDG_DATA_HOME` when the host
+    /// sets one; the name in it is the one `ProjectDirs` gives on Linux.
+    fn on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let data_home = var("HOST_XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| Some(PathBuf::from(var("HOME")?).join(".local/share")))?;
+        Some(Self(data_home.join("tasket")))
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
@@ -72,6 +95,13 @@ impl DataDir {
     pub fn attachments(&self) -> PathBuf {
         self.0.join("attachments")
     }
+
+    /// The `tasket` the Flatpak puts on the host, for Claude Code and the service to run.
+    pub fn host_tasket(&self) -> PathBuf {
+        self.0
+            .join("bin")
+            .join(format!("tasket{}", std::env::consts::EXE_SUFFIX))
+    }
 }
 
 /// The binary `name` next to `beside` (another of Tasket's binaries), else the first on
@@ -87,4 +117,42 @@ pub fn sibling_or_on_path(beside: &Path, name: &str) -> Option<PathBuf> {
                 .map(|dir| dir.join(&name))
                 .find(|path| path.is_file())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let vars: Vec<(String, OsString)> = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).into()))
+            .collect();
+        move |name| {
+            vars.iter()
+                .find(|(set, _)| set == name)
+                .map(|(_, value)| value.clone())
+        }
+    }
+
+    #[test]
+    fn the_flatpak_uses_the_hosts_data_dir() {
+        let custom = env(&[("HOME", "/home/u"), ("HOST_XDG_DATA_HOME", "/data/u")]);
+        assert_eq!(
+            DataDir::on_host(custom),
+            Some(DataDir::at("/data/u/tasket"))
+        );
+        let default = env(&[("HOME", "/home/u")]);
+        assert_eq!(
+            DataDir::on_host(default),
+            Some(DataDir::at("/home/u/.local/share/tasket"))
+        );
+        // The XDG spec ignores a relative one.
+        let relative = env(&[("HOME", "/home/u"), ("HOST_XDG_DATA_HOME", "data")]);
+        assert_eq!(
+            DataDir::on_host(relative),
+            Some(DataDir::at("/home/u/.local/share/tasket"))
+        );
+        assert_eq!(DataDir::on_host(env(&[])), None);
+    }
 }

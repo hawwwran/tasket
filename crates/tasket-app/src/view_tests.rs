@@ -15,6 +15,7 @@ use tasket_types::{
 };
 
 use crate::app::{App, Message, Screen};
+use crate::host::Host;
 use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::Snapshot;
@@ -133,7 +134,7 @@ pub(crate) fn snapshot() -> Snapshot {
 pub(crate) fn loaded() -> App {
     let (mut app, _) = App::boot(
         DataDir::at("/nonexistent/tasket"),
-        Some("/nonexistent/bin/tasket".into()),
+        Ok(Host::Direct("/nonexistent/bin/tasket".into())),
     );
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Ready(0))));
     // The stream's Ready started the first load.

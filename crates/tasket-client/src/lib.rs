@@ -5,6 +5,7 @@ mod events;
 mod start;
 
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 pub use events::{EventStream, StreamItem};
@@ -91,9 +92,16 @@ impl Client {
 
     /// Connects, first starting `exe serve` in the background when no server runs.
     pub async fn connect_or_start(data: &DataDir, exe: &Path) -> Result<Self> {
+        Self::connect_or_start_with(data, Command::new(exe)).await
+    }
+
+    /// As [`connect_or_start`](Self::connect_or_start), with `tasket` a command that runs
+    /// the `tasket` binary and takes `serve` as its next argument: from inside the Flatpak
+    /// one that starts it on the host.
+    pub async fn connect_or_start_with(data: &DataDir, tasket: Command) -> Result<Self> {
         match Self::connect(data).await {
             Err(ClientError::NotRunning(_)) => {
-                start::start(data, exe).await?;
+                start::start(data, tasket).await?;
                 Self::connect(data).await
             }
             connected => connected,

@@ -1,30 +1,136 @@
 //! The host's `tasket`, which the app runs for what acts on the machine rather than on the
 //! queue: starting the server, and checking and installing the integrations (plan section
-//! 10, Integrations). For now the one beside this binary or on PATH; inside the Flatpak it
-//! is the one in `~/.local/share/tasket/bin`, run through `flatpak-spawn --host` (Phase 3b).
+//! 10, Integrations). Installed with cargo, it is the one beside this binary or on PATH.
+//! Inside the Flatpak it is a copy of the bundled one in the data dir, run on the host
+//! through `flatpak-spawn --host`, where Claude Code calls it too (plan, Phase 3b).
 
-use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use tasket_types::paths;
+use tasket_types::paths::{self, DATA_DIR_ENV, DataDir};
 
-pub(crate) fn tasket() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| paths::sibling_or_on_path(&exe, "tasket"))
+#[derive(Debug, Clone)]
+pub(crate) enum Host {
+    /// Beside this binary or on PATH.
+    Direct(PathBuf),
+    /// Inside the Flatpak: the copy in the data dir, which the host sees at the same path.
+    Flatpak { tasket: PathBuf, data: PathBuf },
+}
+
+impl Host {
+    /// The host's `tasket`; inside the Flatpak, once the bundled one is in place.
+    pub(crate) fn find(data: &DataDir) -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|err| format!("finding this app: {err}"))?;
+        if !paths::in_flatpak() {
+            return paths::sibling_or_on_path(&exe, "tasket")
+                .map(Self::Direct)
+                .ok_or_else(|| "no tasket was found beside this app or on PATH".to_owned());
+        }
+        let tasket = data.host_tasket();
+        data.create()
+            .and_then(|()| provide(&exe.with_file_name("tasket"), &tasket))
+            .map_err(|err| format!("putting tasket in {}: {err}", tasket.display()))?;
+        Ok(Self::Flatpak {
+            tasket,
+            data: data.path().to_owned(),
+        })
+    }
+
+    fn tasket(&self) -> &Path {
+        match self {
+            Self::Direct(tasket) | Self::Flatpak { tasket, .. } => tasket,
+        }
+    }
+
+    /// A command that runs `tasket` and takes its arguments next. On the host, a run is
+    /// tied to the `flatpak-spawn` that started it, so it ends when the app stops that one
+    /// or ends itself. It runs in the data dir, as the app's own dir may not be on the host.
+    fn command(&self) -> Command {
+        match self {
+            Self::Direct(tasket) => Command::new(tasket),
+            Self::Flatpak { tasket, data } => {
+                let mut directory = OsString::from("--directory=");
+                directory.push(data);
+                let mut command = Command::new("flatpak-spawn");
+                command
+                    .args(["--host", "--watch-bus"])
+                    .arg(directory)
+                    .arg(env_arg(data))
+                    .arg(tasket);
+                command
+            }
+        }
+    }
+
+    /// A command that starts `tasket serve` once `serve` is added, for a server that
+    /// outlives the app. On the host `setsid -f` hands it over and ends at once, so no
+    /// `flatpak-spawn` keeps the sandbox running after the app.
+    pub(crate) fn server_launcher(&self) -> Command {
+        match self {
+            Self::Direct(tasket) => Command::new(tasket),
+            Self::Flatpak { tasket, data } => {
+                let mut command = Command::new("flatpak-spawn");
+                command
+                    .arg("--host")
+                    .arg(env_arg(data))
+                    .args(["setsid", "-f"])
+                    .arg(tasket);
+                command
+            }
+        }
+    }
+}
+
+/// The data dir for `flatpak-spawn`, which passes the host command none of the app's
+/// environment.
+fn env_arg(data: &Path) -> OsString {
+    let mut arg = OsString::from(format!("--env={DATA_DIR_ENV}="));
+    arg.push(data);
+    arg
+}
+
+/// Puts `bundled` at `target` unless that holds the same bytes. A new file is renamed over
+/// the old one, so MCP bridges still running keep the binary they started with.
+fn provide(bundled: &Path, target: &Path) -> io::Result<()> {
+    let bytes = fs::read(bundled)?;
+    if fs::read(target).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    let dir = target
+        .parent()
+        .ok_or_else(|| io::Error::other("no dir to put it in"))?;
+    fs::create_dir_all(dir)?;
+    let new = dir.join(format!(".tasket.{}.new", std::process::id()));
+    let written = (|| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o755);
+        let mut file = options.open(&new)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&new, target)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
 }
 
 /// Runs `tasket` with `args`, with no terminal to ask on. A run is given up after `limit`,
 /// or when the app ends during it; then it is stopped with the `claude` commands it
 /// started, so a hang keeps neither the view nor the ending app waiting.
 pub(crate) async fn run(
-    tasket: PathBuf,
+    host: Host,
     args: Vec<&'static str>,
     limit: Duration,
 ) -> Result<Output, String> {
-    let shown = tasket.display().to_string();
-    let mut command = tokio::process::Command::new(&tasket);
+    let shown = host.tasket().display().to_string();
+    let mut command = tokio::process::Command::from(host.command());
     command
         .args(&args)
         .stdin(Stdio::null())
@@ -75,9 +181,14 @@ pub(crate) fn complaint(output: &Output) -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::Instant;
 
     use super::*;
+
+    fn shell() -> Host {
+        Host::Direct("/bin/sh".into())
+    }
 
     #[tokio::test]
     async fn a_run_past_its_limit_is_stopped_with_what_it_started() {
@@ -86,12 +197,7 @@ mod tests {
         let script =
             Box::leak(format!("(sleep 1; touch {}) & sleep 30", marker.display()).into_boxed_str());
         let started = Instant::now();
-        let ran = run(
-            "/bin/sh".into(),
-            vec!["-c", script],
-            Duration::from_millis(300),
-        )
-        .await;
+        let ran = run(shell(), vec!["-c", script], Duration::from_millis(300)).await;
         assert!(ran.unwrap_err().contains("did not finish"));
         assert!(started.elapsed() < Duration::from_secs(5));
         // The background child belonged to the group, so it never got to its touch.
@@ -102,7 +208,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_within_its_limit_gives_its_output() {
         let ran = run(
-            "/bin/sh".into(),
+            shell(),
             vec!["-c", "echo hi; echo oops >&2; exit 3"],
             Duration::from_secs(10),
         )
@@ -110,5 +216,71 @@ mod tests {
         .unwrap();
         assert_eq!(ran.stdout, b"hi\n");
         assert_eq!(complaint(&ran), "oops");
+    }
+
+    #[test]
+    fn the_bundled_tasket_replaces_the_host_one_only_when_it_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("app/tasket");
+        let target = dir.path().join("data/bin/tasket");
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&bundled, b"version 1").unwrap();
+
+        provide(&bundled, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"version 1");
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        let first = fs::metadata(&target).unwrap().ino();
+
+        provide(&bundled, &target).unwrap();
+        assert_eq!(
+            fs::metadata(&target).unwrap().ino(),
+            first,
+            "left as it was"
+        );
+
+        fs::write(&bundled, b"version 2").unwrap();
+        provide(&bundled, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"version 2");
+        // A new file, so a bridge that runs the old one keeps it.
+        assert_ne!(fs::metadata(&target).unwrap().ino(), first);
+        let left: Vec<_> = fs::read_dir(target.parent().unwrap()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn inside_the_flatpak_runs_go_to_the_host_with_the_data_dir() {
+        let host = Host::Flatpak {
+            tasket: "/home/u/.local/share/tasket/bin/tasket".into(),
+            data: "/home/u/.local/share/tasket".into(),
+        };
+        let args = |command: Command| -> Vec<String> {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            args(host.command()),
+            [
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "--directory=/home/u/.local/share/tasket",
+                "--env=TASKET_DATA_DIR=/home/u/.local/share/tasket",
+                "/home/u/.local/share/tasket/bin/tasket",
+            ]
+        );
+        assert_eq!(
+            args(host.server_launcher()),
+            [
+                "flatpak-spawn",
+                "--host",
+                "--env=TASKET_DATA_DIR=/home/u/.local/share/tasket",
+                "setsid",
+                "-f",
+                "/home/u/.local/share/tasket/bin/tasket",
+            ]
+        );
     }
 }

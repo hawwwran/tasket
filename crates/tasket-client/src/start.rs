@@ -3,7 +3,6 @@
 //! and both clients wait for whichever answers.
 
 use std::fs::OpenOptions;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,12 +13,14 @@ use crate::{ClientError, Result, http_client, io_error, running};
 const WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
 const PROBE: Duration = Duration::from_millis(500);
-/// How long to keep waiting after our server exited, in case another client's won.
+/// How long to keep waiting after our server failed, in case another client's won.
 const AFTER_EXIT: Duration = Duration::from_secs(2);
 /// A log past this size is moved aside to `server.log.old` before the next start.
 const LOG_LIMIT: u64 = 1024 * 1024;
 
-pub(crate) async fn start(data: &DataDir, exe: &Path) -> Result<()> {
+/// Starts a server with `tasket`, a command that runs the `tasket` binary and takes `serve`
+/// as its next argument.
+pub(crate) async fn start(data: &DataDir, mut tasket: Command) -> Result<()> {
     data.create()
         .map_err(io_error(format!("creating {}", data.path().display())))?;
     let log_path = data.log();
@@ -35,7 +36,14 @@ pub(crate) async fn start(data: &DataDir, exe: &Path) -> Result<()> {
         .try_clone()
         .map_err(io_error(format!("opening {}", log_path.display())))?;
 
-    let mut command = Command::new(exe);
+    // The binary is the launcher's last argument, if it has any.
+    let shown = tasket
+        .get_args()
+        .last()
+        .unwrap_or(tasket.get_program())
+        .to_string_lossy()
+        .into_owned();
+    let command = &mut tasket;
     command
         .arg("serve")
         .env(DATA_DIR_ENV, data.path())
@@ -46,19 +54,19 @@ pub(crate) async fn start(data: &DataDir, exe: &Path) -> Result<()> {
         .stderr(log_err);
     // Its own process group, so Ctrl+C in the terminal that started it does not stop it.
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    std::os::unix::process::CommandExt::process_group(command, 0);
     #[cfg(windows)]
     {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         std::os::windows::process::CommandExt::creation_flags(
-            &mut command,
+            command,
             DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
         );
     }
     let mut child = command
         .spawn()
-        .map_err(io_error(format!("starting {} serve", exe.display())))?;
+        .map_err(io_error(format!("starting {shown} serve")))?;
 
     let http = http_client()?;
     let mut deadline = Instant::now() + WAIT;
@@ -71,7 +79,12 @@ pub(crate) async fn start(data: &DataDir, exe: &Path) -> Result<()> {
             std::thread::spawn(move || child.wait());
             return Ok(());
         }
-        if !exited && let Ok(Some(_)) = child.try_wait() {
+        // Only a failure means the server ended: a launcher that hands it to the host,
+        // such as `setsid -f`, ends at once with success.
+        if !exited
+            && let Ok(Some(status)) = child.try_wait()
+            && !status.success()
+        {
             exited = true;
             deadline = deadline.min(Instant::now() + AFTER_EXIT);
         }

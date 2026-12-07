@@ -1,7 +1,6 @@
 //! The app as Iced's Elm-style program: its state, messages, keyboard and window.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
@@ -11,6 +10,7 @@ use tasket_client::StreamItem;
 use tasket_types::paths::DataDir;
 use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, TaskPatch};
 
+use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Load, Model, Snapshot};
 use crate::ui::{PADDING, SPACING, muted};
@@ -112,8 +112,8 @@ const LOAD_RETRY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(30);
 
 impl App {
-    /// `tasket` is the host's, which checks and installs the integrations.
-    pub(crate) fn boot(data: DataDir, tasket: Option<PathBuf>) -> (Self, Task<Message>) {
+    /// `host` checks and installs the integrations, or says why it cannot.
+    pub(crate) fn boot(data: DataDir, host: Result<Host, String>) -> (Self, Task<Message>) {
         let (id, opened) = open_window();
         let mut app = Self {
             data,
@@ -125,7 +125,7 @@ impl App {
             list: Screen::Queue,
             queue: queue::State::default(),
             agents: agents::State::default(),
-            integrations: integrations::State::new(tasket),
+            integrations: integrations::State::new(host),
             task: None,
             connection: Connection::Connecting,
             drafts: HashMap::new(),

@@ -1050,7 +1050,10 @@ process namespace hides, and every status line refresh would start a sandbox.
   flatpal does (`--talk-name=org.freedesktop.Flatpak`): `tasket service install` (a systemd
   user unit that runs `tasket serve`), `tasket install` for Claude Code, and the extension's
   install. For those steps the sandbox is off; the app itself draws windows and talks to
-  the server.
+  the server. Those runs use `--watch-bus`, so a run the app gives up on ends on the host
+  too. A server the app starts while the service is not set up yet goes through
+  `setsid -f` on the host, so it outlives the app and no `flatpak-spawn` keeps the
+  sandbox running.
 - The integrations view (section 10) reads the report from the host `tasket` and installs
   through it, so the sandbox needs no access to `~/.claude*` or to `claude`. The app and
   `tasket install` then share the binary, not only the code.

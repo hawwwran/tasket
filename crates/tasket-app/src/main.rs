@@ -16,7 +16,6 @@ mod ui;
 mod view_tests;
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -25,6 +24,7 @@ use tasket_client::Client;
 use tasket_types::paths::DataDir;
 
 use crate::app::App;
+use crate::host::Host;
 
 /// How long a second start keeps asking a first app that is still starting.
 const FORWARD_WAIT: Duration = Duration::from_secs(10);
@@ -35,9 +35,9 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let tasket = host::tasket();
+    let host = Host::find(&data);
     // When no server can be reached the window opens anyway, says so and keeps trying.
-    let client = runtime.block_on(start_server(&data, tasket.as_deref()));
+    let client = runtime.block_on(start_server(&data, host.as_ref().ok()));
     // Held while the app runs.
     let _lock = match lock(&data) {
         Lock::Held(file) => Some(file),
@@ -54,7 +54,7 @@ fn main() -> anyhow::Result<()> {
     };
     drop(runtime);
     iced::daemon(
-        move || App::boot(data.clone(), tasket.clone()),
+        move || App::boot(data.clone(), host.clone()),
         App::update,
         App::view,
     )
@@ -66,9 +66,11 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// Starts the server with the host's `tasket` when none runs.
-async fn start_server(data: &DataDir, tasket: Option<&Path>) -> Option<Client> {
-    match tasket {
-        Some(tasket) => Client::connect_or_start(data, tasket).await.ok(),
+async fn start_server(data: &DataDir, host: Option<&Host>) -> Option<Client> {
+    match host {
+        Some(host) => Client::connect_or_start_with(data, host.server_launcher())
+            .await
+            .ok(),
         None => Client::connect(data).await.ok(),
     }
 }

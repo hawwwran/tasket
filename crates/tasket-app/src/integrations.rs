@@ -3,7 +3,6 @@
 //! `tasket` checks and installs, so the app does exactly what `tasket service install` and
 //! `tasket install` do in a terminal; the app shows the JSON they print.
 
-use std::path::PathBuf;
 use std::process::Output;
 use std::time::Duration;
 
@@ -12,12 +11,13 @@ use iced::{Alignment, Element, Font, Length, Task};
 use tasket_install::{CheckSummary, PlanSummary, ServiceSummary};
 
 use crate::app::{Message as AppMessage, Screen};
-use crate::host;
+use crate::host::{self, Host};
 use crate::ui::{PADDING, SPACING, heading, muted};
 
 #[derive(Debug)]
 pub(crate) struct State {
-    tasket: Option<PathBuf>,
+    /// The host's `tasket`, or why there is none.
+    host: Result<Host, String>,
     service: Section,
     claude_code: Section,
     replace_status_line: bool,
@@ -78,7 +78,6 @@ pub(crate) enum Message {
     Close(Part),
 }
 
-const NO_TASKET: &str = "no tasket was found beside this app or on PATH";
 /// For a check and a dry run, which read a few files and ask systemd or `claude`.
 const READ_LIMIT: Duration = Duration::from_secs(60);
 /// For an install, which may run `claude plugin install` in each config dir.
@@ -167,9 +166,9 @@ impl Section {
 }
 
 impl State {
-    pub(crate) fn new(tasket: Option<PathBuf>) -> Self {
+    pub(crate) fn new(host: Result<Host, String>) -> Self {
         Self {
-            tasket,
+            host,
             service: Section::new(),
             claude_code: Section::new(),
             replace_status_line: false,
@@ -202,14 +201,17 @@ impl State {
         if self.section(part).is_applying() {
             return Task::none();
         }
-        let Some(tasket) = self.tasket.clone() else {
-            self.section_mut(part).check = Some(Err(NO_TASKET.into()));
-            return Task::none();
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(err) => {
+                self.section_mut(part).check = Some(Err(err.clone()));
+                return Task::none();
+            }
         };
         let run = self.next_run();
         self.section_mut(part).checking = Some(run);
         Task::perform(
-            host::run(tasket, part.check_args(), READ_LIMIT),
+            host::run(host, part.check_args(), READ_LIMIT),
             move |outcome| {
                 let checked = read(outcome, |json| part.status(json));
                 AppMessage::Integrations(Message::Checked(part, run, checked))
@@ -284,14 +286,17 @@ impl State {
         if self.section(part).is_applying() {
             return Task::none();
         }
-        let Some(tasket) = self.tasket.clone() else {
-            self.section_mut(part).setup = Setup::Failed(NO_TASKET.into());
-            return Task::none();
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(err) => {
+                self.section_mut(part).setup = Setup::Failed(err.clone());
+                return Task::none();
+            }
         };
         let run = self.next_run();
         self.section_mut(part).setup = Setup::Planning(run);
         let args = part.install_args(&["--dry-run", "--json"], self.replace_status_line);
-        Task::perform(host::run(tasket, args, READ_LIMIT), move |outcome| {
+        Task::perform(host::run(host, args, READ_LIMIT), move |outcome| {
             let planned = read(outcome, |json| serde_json::from_slice(json));
             AppMessage::Integrations(Message::Planned(part, run, planned))
         })
@@ -300,13 +305,12 @@ impl State {
     /// Makes the changes. The install works them out again, so a change made elsewhere
     /// since they were shown is taken into account rather than undone.
     fn apply(&mut self, part: Part) -> Task<AppMessage> {
-        let (Setup::Planned(_), Some(tasket)) = (&self.section(part).setup, self.tasket.clone())
-        else {
+        let (Setup::Planned(_), Ok(host)) = (&self.section(part).setup, self.host.clone()) else {
             return Task::none();
         };
         self.section_mut(part).setup = Setup::Applying;
         let args = part.install_args(&["--yes"], self.replace_status_line);
-        Task::perform(host::run(tasket, args, APPLY_LIMIT), move |outcome| {
+        Task::perform(host::run(host, args, APPLY_LIMIT), move |outcome| {
             let applied = outcome.and_then(|output| {
                 if output.status.success() {
                     let said = String::from_utf8_lossy(&output.stdout);
