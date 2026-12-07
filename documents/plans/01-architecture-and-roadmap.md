@@ -111,6 +111,11 @@ and check the lock files for transitive releases.
 | directories | 6.0.0 | 2025-01-12 |
 | ts-rs | 12.0.1 | 2026-01-31 |
 | wxt (npm) | 0.21.5 | 2026-10-26 |
+| vite (npm) | 8.3.8 | 2026-11-11 |
+| typescript (npm) | 6.0.3 | 2026-04-16 |
+| @playwright/test (npm) | 1.65.1 | 2026-11-13 |
+| @types/node (npm) | 22.20.5 | 2026-10-01 |
+| pnpm | 11.10.0 | 2026-07-04 |
 
 ## 4. Architecture
 

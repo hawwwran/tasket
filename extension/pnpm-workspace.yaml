@@ -1,0 +1,2 @@
+# No release younger than 14 days, transitive ones included (in minutes).
+minimumReleaseAge: 20160

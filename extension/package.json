@@ -1,0 +1,23 @@
+{
+  "name": "tasket-extension",
+  "description": "Tasket's browser extension: file a task for a coding agent from an element on a page",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.10.0",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "check": "wxt prepare && tsc --noEmit && tsc --noEmit -p e2e",
+    "postinstall": "wxt prepare",
+    "e2e": "wxt build --mode e2e && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "22.20.5",
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "wxt": "0.21.5"
+  }
+}

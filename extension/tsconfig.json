@@ -1,0 +1,5 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  // The end-to-end test runs in Node and has its own config (e2e/tsconfig.json).
+  "exclude": ["node_modules", ".output", "e2e", "playwright.config.ts"]
+}

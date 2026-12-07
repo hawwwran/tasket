@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Order 1042</title>
+    <style>
+      body { margin: 40px; font: 16px system-ui, sans-serif; }
+      .actions { display: flex; gap: 8px; margin-top: 16px; }
+      button { padding: 6px 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Order 1042</h1>
+      <form data-tasket-src="src/orders/OrderForm.tsx:88:7">
+        <label>Note <input name="note" value="call before delivery" /></label>
+        <label>PIN <input name="pin" type="password" value="4711" /></label>
+        <div class="actions">
+          <button type="button">Cancel</button>
+          <button
+            type="submit"
+            class="css-1x2y3z-SaveButton"
+            data-tasket-src="src/orders/SaveButton.tsx:12:5"
+          >Save...</button>
+        </div>
+      </form>
+    </main>
+    <script>
+      // The picker must keep the page from seeing the click that picks the button.
+      window.saved = 0;
+      document.querySelector("form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        window.saved += 1;
+      });
+    </script>
+  </body>
+</html>
