@@ -587,7 +587,9 @@ and follows `/events` in a subscription, so every view updates live.
   `# tasket <version>` comment). When a part is missing, broken or written by an older
   `tasket`, a banner says so and offers to install it. Install shows the changes first and
   applies them with the same code as `tasket install`; after a Codex install it says to
-  restart the Codex daemon, which reads its config only at start.
+  restart the Codex daemon, which reads its config only at start. The app runs the host's
+  `tasket` for all of it: `tasket install --check --json` for the report,
+  `tasket install claude-code --dry-run --json` for the changes, and `--yes` to make them.
   - **Config dirs:** `~/.claude`, every `~/.claude-*` dir with a `.credentials.json` or
     `.claude.json` in it, and any dir the user adds. Dirs whose `settings.json` resolve to
     one file count as one for the status line, and writes go through symlinks to the file

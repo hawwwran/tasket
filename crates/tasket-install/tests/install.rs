@@ -192,6 +192,7 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
     let planned = plan(&report, InstallOptions::default());
 
     assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
+    assert_eq!(planned.shortfall(&report), None);
     let home = machine.home.display();
     let add = |env: &str| {
         format!(
@@ -264,6 +265,7 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
     let again = plan(&after, InstallOptions::default());
     assert!(again.is_empty(), "{:?}", again.changes);
     assert!(again.skipped.is_empty());
+    assert_eq!(again.shortfall(&after), None);
 }
 
 #[test]
@@ -452,6 +454,14 @@ fn a_dir_claude_cannot_read_is_left_alone() {
             .describe(&machine.home)
             .starts_with("~/.claude-personal:")
     }));
+    // The app shows why Apply does not finish the job, as the CLI says after applying.
+    let summary = planned.summary(&report);
+    assert!(!summary.changes.is_empty());
+    assert!(summary.skipped[0].blocking && !summary.skipped[0].status_line_taken);
+    assert_eq!(
+        summary.shortfall.as_deref(),
+        Some("Tasket is not set up for what is left alone")
+    );
 }
 
 #[test]

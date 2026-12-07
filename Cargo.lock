@@ -3742,7 +3742,10 @@ dependencies = [
  "iced",
  "iced_test",
  "image",
+ "libc",
+ "serde_json",
  "tasket-client",
+ "tasket-install",
  "tasket-types",
  "tokio",
 ]

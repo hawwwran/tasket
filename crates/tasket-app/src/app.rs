@@ -1,6 +1,7 @@
 //! The app as Iced's Elm-style program: its state, messages, keyboard and window.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
@@ -13,7 +14,7 @@ use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, Tas
 use crate::link::{self, Signal};
 use crate::model::{Load, Model, Snapshot};
 use crate::ui::{PADDING, SPACING, muted};
-use crate::{agents, queue, task};
+use crate::{agents, integrations, queue, task};
 
 pub(crate) struct App {
     data: DataDir,
@@ -28,6 +29,7 @@ pub(crate) struct App {
     list: Screen,
     queue: queue::State,
     agents: agents::State,
+    integrations: integrations::State,
     task: Option<task::State>,
     /// Replies typed on a task and not sent, kept while the user is elsewhere.
     drafts: HashMap<TaskId, String>,
@@ -37,7 +39,7 @@ pub(crate) struct App {
     /// Requests under way. Closing the window ends the app once they are through, so a
     /// task added just before is not lost.
     pending: usize,
-    /// The user closed the window while requests were under way.
+    /// The user closed the window while requests or an install were under way.
     closing: bool,
 }
 
@@ -51,6 +53,7 @@ enum Connection {
 pub(crate) enum Screen {
     Queue,
     Agents,
+    Integrations,
     Task,
 }
 
@@ -76,6 +79,7 @@ pub(crate) enum Message {
     Queue(queue::Message),
     Task(task::Message),
     Agents(agents::Message),
+    Integrations(integrations::Message),
 }
 
 /// What the views ask of the server.
@@ -108,9 +112,10 @@ const LOAD_RETRY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(30);
 
 impl App {
-    pub(crate) fn boot(data: DataDir) -> (Self, Task<Message>) {
+    /// `tasket` is the host's, which checks and installs the integrations.
+    pub(crate) fn boot(data: DataDir, tasket: Option<PathBuf>) -> (Self, Task<Message>) {
         let (id, opened) = open_window();
-        let app = Self {
+        let mut app = Self {
             data,
             window: Some(id),
             reopening: false,
@@ -120,6 +125,7 @@ impl App {
             list: Screen::Queue,
             queue: queue::State::default(),
             agents: agents::State::default(),
+            integrations: integrations::State::new(tasket),
             task: None,
             connection: Connection::Connecting,
             drafts: HashMap::new(),
@@ -127,11 +133,13 @@ impl App {
             pending: 0,
             closing: false,
         };
+        let check = app.integrations.check();
         (
             app,
             Task::batch([
                 opened.map(|_| Message::WindowOpened),
                 system::theme().map(Message::Mode),
+                check,
             ]),
         )
     }
@@ -177,7 +185,7 @@ impl App {
             // The user closed it: the app ends, the server goes on.
             Message::WindowClosed => {
                 self.window = None;
-                if self.pending == 0 {
+                if self.is_idle() {
                     return iced::exit();
                 }
                 self.closing = true;
@@ -218,13 +226,11 @@ impl App {
                 self.give_back(action);
                 self.finished()
             }
-            Message::Key(Shortcut::Screen(screen)) | Message::Show(screen) => {
-                self.show(screen);
-                Task::none()
-            }
+            Message::Key(Shortcut::Screen(screen)) | Message::Show(screen) => self.show(screen),
             Message::Key(key) => match self.screen {
                 Screen::Queue => self.queue.key(key, &self.model),
                 Screen::Agents => self.agents.key(key, &self.model),
+                Screen::Integrations => Task::none(),
                 Screen::Task if key == Shortcut::Escape => Task::done(Message::Back),
                 Screen::Task => self
                     .task
@@ -255,6 +261,13 @@ impl App {
             }
             Message::Queue(message) => self.queue.update(message, &self.model),
             Message::Agents(message) => self.agents.update(message, &self.model),
+            Message::Integrations(message) => {
+                let task = self.integrations.update(message);
+                if self.closing && self.is_idle() {
+                    return iced::exit();
+                }
+                task
+            }
             Message::Task(message) => match &mut self.task {
                 Some(task) => task.update(message, &self.data),
                 None => Task::none(),
@@ -264,10 +277,14 @@ impl App {
 
     fn finished(&mut self) -> Task<Message> {
         self.pending = self.pending.saturating_sub(1);
-        if self.closing && self.pending == 0 {
+        if self.closing && self.is_idle() {
             return iced::exit();
         }
         Task::none()
+    }
+
+    fn is_idle(&self) -> bool {
+        self.pending == 0 && !self.integrations.is_applying()
     }
 
     /// What the user typed for a request that failed, back in its field unless they
@@ -299,12 +316,20 @@ impl App {
         }
     }
 
-    fn show(&mut self, screen: Screen) {
+    fn show(&mut self, screen: Screen) -> Task<Message> {
+        // Coming to the integrations checks again: the user may have changed something in
+        // a terminal meanwhile.
+        let check = if screen == Screen::Integrations && self.screen != screen {
+            self.integrations.check()
+        } else {
+            Task::none()
+        };
         if screen != Screen::Task {
             self.list = screen;
             self.close_task();
         }
         self.screen = screen;
+        check
     }
 
     fn stream(&mut self, signal: Signal) -> Task<Message> {
@@ -360,7 +385,10 @@ impl App {
     }
 
     pub(crate) fn view(&self, _window: window::Id) -> Element<'_, Message> {
-        let content: Element<'_, Message> = if !self.model.is_loaded() {
+        // The integrations need no server.
+        let content: Element<'_, Message> = if self.screen == Screen::Integrations {
+            self.integrations.view()
+        } else if !self.model.is_loaded() {
             container(muted(match &self.connection {
                 Connection::Lost(err) => format!("Waiting for the Tasket server: {err}"),
                 Connection::Connecting | Connection::Online => "Loading...".into(),
@@ -374,7 +402,13 @@ impl App {
                 _ => self.queue.view(&self.model),
             }
         };
-        let mut page = column![self.top_bar(), rule::horizontal(1), content];
+        let mut page = column![self.top_bar(), rule::horizontal(1)];
+        if let Some(banner) = self.integrations.banner()
+            && self.screen != Screen::Integrations
+        {
+            page = page.push(banner).push(rule::horizontal(1));
+        }
+        page = page.push(content);
         if let Some(problem) = &self.problem {
             page = page.push(rule::horizontal(1)).push(
                 container(text(problem).size(13).style(text::danger)).padding([4.0, PADDING]),
@@ -402,6 +436,7 @@ impl App {
         row![
             tab("Queue", Screen::Queue),
             tab("Agents", Screen::Agents),
+            tab("Integrations", Screen::Integrations),
             space::horizontal(),
             state,
         ]
@@ -449,6 +484,7 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         Key::Character("p") => Shortcut::Pause,
         Key::Character("1") => Shortcut::Screen(Screen::Queue),
         Key::Character("2") => Shortcut::Screen(Screen::Agents),
+        Key::Character("3") => Shortcut::Screen(Screen::Integrations),
         _ => return None,
     };
     Some(Message::Key(key))

@@ -19,11 +19,18 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("what").args(["target", "check"]).required(true)))]
+#[command(group(ArgGroup::new("reads").args(["check", "dry_run"])))]
 pub(crate) struct Install {
     target: Option<Target>,
     /// Show what is set up where and change nothing. Exits with 0 when all of it is.
     #[arg(long)]
     check: bool,
+    /// Show what Install would change, and change nothing.
+    #[arg(long, requires = "target", conflicts_with = "yes")]
+    dry_run: bool,
+    /// Print the check or the dry run as JSON, for the desktop app.
+    #[arg(long, requires = "reads")]
+    json: bool,
     /// Only this Claude Code config dir, instead of every one found.
     #[arg(long, value_name = "DIR")]
     config_dir: Option<PathBuf>,
@@ -84,16 +91,23 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         .zip(tasket.mismatched_version(exe.as_deref(), VERSION));
 
     if args.check {
-        for line in report.lines() {
-            say!("{line}");
-        }
-        if let Some((path, reported)) = &mismatch {
-            say!(
+        let set_up = mismatch.is_none() && report.claude_code.is_set_up(VERSION);
+        let other_version = mismatch.as_ref().map(|(path, reported)| {
+            format!(
                 "{} reports version {reported}, not {VERSION} like this tasket",
                 path.display()
+            )
+        });
+        if args.json {
+            say!(
+                "{}",
+                serde_json::to_string(&report.summary(set_up, other_version))?
             );
+        } else {
+            for line in report.lines().into_iter().chain(other_version) {
+                say!("{line}");
+            }
         }
-        let set_up = mismatch.is_none() && report.claude_code.is_set_up(VERSION);
         return Ok(if set_up {
             ExitCode::SUCCESS
         } else {
@@ -114,17 +128,24 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
             replace_taken_status_line: args.replace_status_line,
         },
     );
-    show(&planned, &home);
-    let blocked = planned.skipped.iter().any(Skip::is_blocking);
-    if planned.is_empty() {
-        if blocked {
-            bail!("nothing changed: Tasket is not set up for what was left alone");
+    let shortfall = planned.shortfall(&report);
+    if args.dry_run {
+        if args.json {
+            say!("{}", serde_json::to_string(&planned.summary(&report))?);
+        } else {
+            show(&planned, &home);
+            match shortfall {
+                Some(why) => say!("{why}."),
+                None if planned.is_empty() => say!("Nothing to do."),
+                None => {}
+            }
         }
-        // Such as a plugin whose MCP entry cannot be read, which reinstalling does not mend.
-        if !report.claude_code.is_set_up(VERSION) {
-            bail!(
-                "nothing Install can change, but Tasket is not set up; see tasket install --check"
-            );
+        return Ok(ExitCode::SUCCESS);
+    }
+    show(&planned, &home);
+    if planned.is_empty() {
+        if let Some(why) = shortfall {
+            bail!("nothing changed: {why}");
         }
         say!("Nothing to do.");
         return Ok(ExitCode::SUCCESS);
@@ -152,11 +173,8 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
             failed.error
         );
     }
-    if blocked {
-        bail!(
-            "made the {} changes, but Tasket is not set up for what was left alone",
-            planned.changes.len()
-        );
+    if let Some(why) = shortfall {
+        bail!("made the {} changes, but {why}", planned.changes.len());
     }
     // The plan leaves alone what reinstalling does not mend, as for an empty plan above.
     if !check(&setup).claude_code.is_set_up(VERSION) {
@@ -212,5 +230,15 @@ mod tests {
         assert!(!parses(&["--check", "claude-code"]));
         assert!(!parses(&["--check", "--yes"]));
         assert!(!parses(&["codex"]));
+        assert!(parses(&["--check", "--json"]));
+        assert!(parses(&["claude-code", "--dry-run", "--json"]));
+        assert!(parses(&[
+            "claude-code",
+            "--dry-run",
+            "--replace-status-line"
+        ]));
+        assert!(!parses(&["--dry-run"]));
+        assert!(!parses(&["claude-code", "--dry-run", "--yes"]));
+        assert!(!parses(&["claude-code", "--json"]));
     }
 }

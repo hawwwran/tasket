@@ -4,6 +4,8 @@
 
 mod agents;
 mod app;
+mod host;
+mod integrations;
 mod link;
 mod model;
 mod queue;
@@ -14,11 +16,13 @@ mod ui;
 mod view_tests;
 
 use std::fs::{File, OpenOptions, TryLockError};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+
 use tasket_client::Client;
-use tasket_types::paths::{self, DataDir};
+use tasket_types::paths::DataDir;
 
 use crate::app::App;
 
@@ -31,8 +35,9 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let tasket = host::tasket();
     // When no server can be reached the window opens anyway, says so and keeps trying.
-    let client = runtime.block_on(start_server(&data));
+    let client = runtime.block_on(start_server(&data, tasket.as_deref()));
     // Held while the app runs.
     let _lock = match lock(&data) {
         Lock::Held(file) => Some(file),
@@ -48,21 +53,22 @@ fn main() -> anyhow::Result<()> {
         }
     };
     drop(runtime);
-    iced::daemon(move || App::boot(data.clone()), App::update, App::view)
-        .title(App::title)
-        .theme(App::theme)
-        .subscription(App::subscription)
-        .run()?;
+    iced::daemon(
+        move || App::boot(data.clone(), tasket.clone()),
+        App::update,
+        App::view,
+    )
+    .title(App::title)
+    .theme(App::theme)
+    .subscription(App::subscription)
+    .run()?;
     Ok(())
 }
 
-/// Starts the server when none runs, with the `tasket` installed beside this binary.
-async fn start_server(data: &DataDir) -> Option<Client> {
-    let tasket = std::env::current_exe()
-        .ok()
-        .and_then(|exe| paths::sibling_or_on_path(&exe, "tasket"));
+/// Starts the server with the host's `tasket` when none runs.
+async fn start_server(data: &DataDir, tasket: Option<&Path>) -> Option<Client> {
     match tasket {
-        Some(tasket) => Client::connect_or_start(data, &tasket).await.ok(),
+        Some(tasket) => Client::connect_or_start(data, tasket).await.ok(),
         None => Client::connect(data).await.ok(),
     }
 }

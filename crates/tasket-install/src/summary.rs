@@ -1,0 +1,84 @@
+//! What `tasket install --check --json` and `tasket install <client> --dry-run --json`
+//! print. The desktop app reads it from the host's `tasket` rather than running this
+//! crate's checks itself, as inside the Flatpak it sees neither `~/.claude*` nor `claude`
+//! (plan, Phase 3b).
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Plan, Report, Skip};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSummary {
+    /// The version of the `tasket` that checked, which Install writes for.
+    pub version: String,
+    pub claude_code: ClientSummary,
+    // Codex joins here in Phase 4.
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientSummary {
+    /// The client is on this machine, so the app's banner covers it.
+    pub present: bool,
+    pub set_up: bool,
+    /// What is set up where, as `tasket install --check` prints it.
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSummary {
+    /// What Install changes, in order.
+    pub changes: Vec<String>,
+    /// What it leaves alone, and why.
+    pub skipped: Vec<SkippedSummary>,
+    /// Why Tasket stays not set up after the changes, when it does.
+    pub shortfall: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedSummary {
+    pub text: String,
+    /// Tasket is not set up while this is left alone.
+    pub blocking: bool,
+    /// Another tool's status line, which `--replace-status-line` replaces.
+    pub status_line_taken: bool,
+}
+
+impl Report {
+    /// `extra` lines follow the report's own, such as a `tasket` of another version.
+    pub fn summary(&self, set_up: bool, extra: impl IntoIterator<Item = String>) -> CheckSummary {
+        let mut lines = self.lines();
+        lines.extend(extra);
+        CheckSummary {
+            version: self.version.clone(),
+            claude_code: ClientSummary {
+                present: self.claude_code.is_present(),
+                set_up,
+                lines,
+            },
+        }
+    }
+}
+
+impl Plan {
+    /// `report` is the one the plan was made from.
+    pub fn summary(&self, report: &Report) -> PlanSummary {
+        let home = &report.home;
+        PlanSummary {
+            changes: self
+                .changes
+                .iter()
+                .map(|change| change.describe(home))
+                .collect(),
+            skipped: self
+                .skipped
+                .iter()
+                .map(|skip| SkippedSummary {
+                    text: skip.describe(home),
+                    blocking: skip.is_blocking(),
+                    status_line_taken: matches!(skip, Skip::StatusLineTaken { .. }),
+                })
+                .collect(),
+            shortfall: self.shortfall(report).map(str::to_owned),
+        }
+    }
+}

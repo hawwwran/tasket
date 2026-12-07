@@ -222,6 +222,19 @@ impl Plan {
         self.changes.is_empty()
     }
 
+    /// Why Tasket stays not set up once the plan is applied, as far as can be told before:
+    /// a part it leaves alone, or nothing to change while `report` finds it not set up.
+    pub fn shortfall(&self, report: &Report) -> Option<&'static str> {
+        if self.skipped.iter().any(Skip::is_blocking) {
+            Some("Tasket is not set up for what is left alone")
+        } else if self.is_empty() && !report.claude_code.is_set_up(&report.version) {
+            // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
+            Some("Tasket is not set up in a way Install does not mend; see tasket install --check")
+        } else {
+            None
+        }
+    }
+
     /// Applies the changes in order and stops at the first that fails.
     pub fn apply(&self, claude: Option<&dyn ClaudeCli>) -> std::result::Result<(), ApplyError> {
         for (done, change) in self.changes.iter().enumerate() {

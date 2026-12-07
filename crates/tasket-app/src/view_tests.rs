@@ -6,6 +6,7 @@
 use iced::{Theme, window};
 use iced_test::simulator;
 use tasket_client::StreamItem;
+use tasket_install::{CheckSummary, ClientSummary, PlanSummary, SkippedSummary};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
@@ -13,10 +14,10 @@ use tasket_types::{
     Turn,
 };
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, Screen};
 use crate::link::Signal;
 use crate::model::Snapshot;
-use crate::{agents, queue, task};
+use crate::{agents, integrations, queue, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -129,7 +130,10 @@ pub(crate) fn snapshot() -> Snapshot {
 }
 
 pub(crate) fn loaded() -> App {
-    let (mut app, _) = App::boot(DataDir::at("/nonexistent/tasket"));
+    let (mut app, _) = App::boot(
+        DataDir::at("/nonexistent/tasket"),
+        Some("/nonexistent/bin/tasket".into()),
+    );
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Ready(0))));
     // The stream's Ready started the first load.
     let _ = app.update(Message::Loaded(1, Ok(snapshot())));
@@ -297,6 +301,103 @@ fn the_agents_view_lists_live_agents_and_hides_ended_sessions() {
         matches!(
             messages[..],
             [Message::Agents(agents::Message::ToggleEnded)]
+        ),
+        "{messages:?}"
+    );
+}
+
+fn not_set_up() -> CheckSummary {
+    CheckSummary {
+        version: "0.1.0".into(),
+        claude_code: ClientSummary {
+            present: true,
+            set_up: false,
+            lines: vec![
+                "tasket: /home/user/.local/bin/tasket".into(),
+                "claude: /home/user/.local/bin/claude".into(),
+                "~/.claude:".into(),
+                "  marketplace: not added".into(),
+                "  plugin: not installed".into(),
+            ],
+        },
+    }
+}
+
+fn integrations(message: integrations::Message) -> Message {
+    Message::Integrations(message)
+}
+
+#[test]
+fn a_banner_offers_to_set_up_claude_code_while_it_is_not() {
+    let mut app = loaded();
+    // Boot started the first check.
+    let _ = app.update(integrations(integrations::Message::Checked(
+        1,
+        Ok(not_set_up()),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
+    keep(&mut ui, "banner");
+    ui.click("Set up").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::SetUp)]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn setting_up_shows_the_changes_before_making_them() {
+    let mut app = loaded();
+    let _ = app.update(integrations(integrations::Message::Checked(
+        1,
+        Ok(not_set_up()),
+    )));
+    // The dry run is the second run, and coming to the screen starts a third, a check.
+    let _ = app.update(integrations(integrations::Message::SetUp));
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let plan = PlanSummary {
+        changes: vec![
+            "write the plugin files to ~/.local/share/tasket/integrations/claude-code".into(),
+            "~/.claude: claude plugin install tasket@tasket".into(),
+        ],
+        skipped: vec![SkippedSummary {
+            text: "~/.claude/settings.json: the status line runs another tool".into(),
+            blocking: false,
+            status_line_taken: true,
+        }],
+        shortfall: None,
+    };
+    let _ = app.update(integrations(integrations::Message::Planned(2, Ok(plan))));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    for text in [
+        "Not set up",
+        "  plugin: not installed",
+        "Changes:",
+        "2. ~/.claude: claude plugin install tasket@tasket",
+        "- ~/.claude/settings.json: the status line runs another tool",
+        "Replace the other tool's status line with Tasket's",
+    ] {
+        assert!(
+            ui.find(text).is_ok(),
+            "{text} is not on the integrations view"
+        );
+    }
+    assert!(
+        ui.find("Tasket is not set up for Claude Code yet.")
+            .is_err(),
+        "the banner leads here and is not shown here"
+    );
+    keep(&mut ui, "integrations");
+    ui.click("Apply").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::Apply)]
         ),
         "{messages:?}"
     );

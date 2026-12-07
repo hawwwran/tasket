@@ -27,6 +27,7 @@ mod plugin;
 mod report;
 mod shell;
 mod status_line;
+mod summary;
 
 use std::path::PathBuf;
 
@@ -40,6 +41,7 @@ pub use report::{
     StatusLineReport, check,
 };
 pub use status_line::StatusLineState;
+pub use summary::{CheckSummary, ClientSummary, PlanSummary, SkippedSummary};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
