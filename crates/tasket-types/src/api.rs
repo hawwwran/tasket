@@ -11,6 +11,16 @@ use crate::{
 pub struct Health {
     pub name: String,
     pub version: String,
+    /// Matched against `server.json`, so a client knows the server is its data dir's.
+    pub pid: u32,
+}
+
+/// `server.json` in the data dir: how clients find the running server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub port: u16,
+    pub pid: u32,
+    pub version: String,
 }
 
 /// Body of every error answer.
@@ -146,6 +156,14 @@ pub enum Claim {
     Holding {
         task: TaskBrief,
     },
+}
+
+/// Query of `GET /agents`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQuery {
+    /// Also agents whose session ended.
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// A Claude Code process, which keeps its pid while its session id changes.

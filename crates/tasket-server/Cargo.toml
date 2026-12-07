@@ -1,0 +1,23 @@
+[package]
+name = "tasket-server"
+description = "Tasket's HTTP server: REST, the SSE event stream, auth and host checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tasket-core.workspace = true
+tasket-types = { workspace = true, features = ["paths"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true

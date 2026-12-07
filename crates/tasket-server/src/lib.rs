@@ -1,0 +1,139 @@
+//! `tasket serve`: the one process that owns the database (plan section 4).
+//!
+//! It listens on 127.0.0.1 only, checks the `Host` header against DNS rebinding,
+//! refuses requests that carry an `Origin`, and wants the bearer token from the data
+//! dir on everything but `/health`.
+
+mod extract;
+mod files;
+mod guard;
+mod routes;
+mod state;
+mod stream;
+
+use std::io;
+use std::time::Duration;
+
+use axum::Router;
+use tasket_core::Store;
+use tasket_types::ServerInfo;
+use tasket_types::paths::DataDir;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+
+pub use state::AppState;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data: DataDir,
+    pub port: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("a Tasket server already runs for {0}")]
+    AlreadyRunning(String),
+    #[error("port {0} is taken; set another one with --port")]
+    PortTaken(u16),
+    #[error("{what}: {source}")]
+    Io {
+        what: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("database: {0}")]
+    Store(#[from] tasket_core::CoreError),
+}
+
+pub(crate) fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> ServeError {
+    let what = what.into();
+    move |source| ServeError::Io { what, source }
+}
+
+/// Runs until Ctrl+C or SIGTERM.
+pub async fn serve(config: Config) -> Result<(), ServeError> {
+    config.data.create().map_err(io_error(format!(
+        "creating {}",
+        config.data.path().display()
+    )))?;
+    let _lock = files::lock(&config.data)?;
+    let token = files::load_or_create_token(&config.data)?;
+    let listener = TcpListener::bind(("127.0.0.1", config.port))
+        .await
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::AddrInUse => ServeError::PortTaken(config.port),
+            _ => io_error("binding the port")(err),
+        })?;
+    // Differs from the configured one for port 0, which lets the OS pick.
+    let port = listener
+        .local_addr()
+        .map_err(io_error("reading the bound port"))?
+        .port();
+    let mut store = Store::open(&config.data.database())?;
+    store.housekeeping()?;
+    // Nobody follows the stream yet; the next store call would broadcast them late.
+    store.take_events();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let state = AppState::new(store, token, port, stop_rx);
+    tokio::spawn(housekeeping(state.clone()));
+
+    let info = ServerInfo {
+        port,
+        pid: std::process::id(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    files::write_server_info(&config.data, &info)?;
+    tracing::info!(port, data = %config.data.path().display(), "Tasket server ready");
+
+    let served = axum::serve(listener, router(state))
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Ends the event streams, which would otherwise keep the shutdown waiting.
+            let _ = stop_tx.send(true);
+        })
+        .await
+        .map_err(io_error("serving"));
+    files::remove_server_info(&config.data, &info);
+    served
+}
+
+pub fn router(state: AppState) -> Router {
+    routes::routes()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            guard::guard,
+        ))
+        .with_state(state)
+}
+
+async fn housekeeping(state: AppState) {
+    let mut daily = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+    daily.tick().await;
+    loop {
+        daily.tick().await;
+        if let Err(err) = state.run(|store| store.housekeeping()).await {
+            tracing::warn!("housekeeping failed: {err}");
+        }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}

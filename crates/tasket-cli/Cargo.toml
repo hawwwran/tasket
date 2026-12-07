@@ -1,0 +1,23 @@
+[package]
+name = "tasket-cli"
+description = "The tasket command: the server, the user's commands and the agent integrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tasket"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tasket-client.workspace = true
+tasket-server.workspace = true
+tasket-types = { workspace = true, features = ["paths"] }
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,207 @@
+//! The REST routes of plan section 8 that Phase 1 needs.
+
+use axum::Json;
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use tasket_types::{
+    AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, NewComment,
+    NewTask, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task,
+    TaskDetail, TaskId, TaskPatch, TaskQuery,
+};
+
+use crate::extract::{Body, Params, Segments};
+use crate::state::{AppState, Failure};
+use crate::stream;
+
+type Reply<T> = Result<Json<T>, Failure>;
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/tasks", get(list_tasks).post(create_task))
+        .route("/tasks/next", post(next_task))
+        .route("/tasks/{id}", get(task).patch(update_task))
+        .route("/tasks/{id}/comments", post(comment))
+        .route("/tasks/{id}/complete", post(complete))
+        .route("/agents", get(list_agents))
+        .route("/agents/register", post(register))
+        .route("/agents/by-session/{client}/{key}", get(agent_by_session))
+        .route("/agents/by-process", get(agent_by_process))
+        .route("/agents/by-name/{name}", get(agent_by_name))
+        .route(
+            "/agents/{id}",
+            get(agent).patch(update_agent).delete(forget_agent),
+        )
+        .route("/agents/{id}/stop", post(agent_stop))
+        .route("/agents/{id}/prompt", post(agent_prompt))
+        .route("/agents/{id}/end", post(agent_end))
+        .route("/events", get(stream::events))
+        .fallback(|| async { Failure::not_found("no such route") })
+}
+
+async fn health() -> Json<Health> {
+    Json(Health {
+        name: "tasket".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        pid: std::process::id(),
+    })
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    Params(query): Params<TaskQuery>,
+) -> Reply<Vec<Task>> {
+    state.run(move |store| store.tasks(&query)).await.map(Json)
+}
+
+async fn create_task(
+    State(state): State<AppState>,
+    Body(req): Body<NewTask>,
+) -> Result<(StatusCode, Json<Task>), Failure> {
+    let task = state.run(move |store| store.create_task(&req)).await?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+async fn next_task(State(state): State<AppState>, Body(req): Body<NextRequest>) -> Reply<Claim> {
+    state
+        .run(move |store| store.claim(req.agent, req.user_asked, req.task))
+        .await
+        .map(Json)
+}
+
+async fn task(State(state): State<AppState>, Segments(id): Segments<TaskId>) -> Reply<TaskDetail> {
+    state.run(move |store| store.task(id)).await.map(Json)
+}
+
+async fn update_task(
+    State(state): State<AppState>,
+    Segments(id): Segments<TaskId>,
+    Body(patch): Body<TaskPatch>,
+) -> Reply<Task> {
+    state
+        .run(move |store| store.update_task(id, &patch))
+        .await
+        .map(Json)
+}
+
+async fn comment(
+    State(state): State<AppState>,
+    Segments(id): Segments<TaskId>,
+    Body(req): Body<NewComment>,
+) -> Result<(StatusCode, Json<TaskDetail>), Failure> {
+    let detail = state.run(move |store| store.comment(id, &req)).await?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn complete(
+    State(state): State<AppState>,
+    Segments(id): Segments<TaskId>,
+    Body(req): Body<Complete>,
+) -> Reply<Task> {
+    state
+        .run(move |store| store.complete(id, &req))
+        .await
+        .map(Json)
+}
+
+async fn list_agents(
+    State(state): State<AppState>,
+    Params(query): Params<AgentQuery>,
+) -> Reply<Vec<AgentView>> {
+    state
+        .run(move |store| store.agents(query.ended))
+        .await
+        .map(Json)
+}
+
+async fn register(
+    State(state): State<AppState>,
+    Body(req): Body<RegisterAgent>,
+) -> Reply<AgentView> {
+    state.run(move |store| store.register(&req)).await.map(Json)
+}
+
+async fn agent_by_session(
+    State(state): State<AppState>,
+    Segments((client, key)): Segments<(Client, String)>,
+) -> Reply<Option<AgentView>> {
+    state
+        .run(move |store| store.agent_by_session(client, &key))
+        .await
+        .map(Json)
+}
+
+async fn agent_by_process(
+    State(state): State<AppState>,
+    Params(query): Params<ProcessQuery>,
+) -> Reply<Option<AgentView>> {
+    let procs = ProcessRef::split(&query.procs)
+        .ok_or_else(|| Failure::invalid("procs is a list of pid:start pairs"))?;
+    state
+        .run(move |store| store.agent_by_process(query.client, &query.spawn, &procs))
+        .await
+        .map(Json)
+}
+
+async fn agent_by_name(
+    State(state): State<AppState>,
+    Segments(name): Segments<String>,
+) -> Reply<AgentView> {
+    state
+        .run(move |store| store.agent_by_name(&name))
+        .await
+        .map(Json)
+}
+
+async fn agent(State(state): State<AppState>, Segments(id): Segments<AgentId>) -> Reply<AgentView> {
+    state.run(move |store| store.agent(id)).await.map(Json)
+}
+
+async fn update_agent(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+    Body(patch): Body<AgentPatch>,
+) -> Reply<AgentView> {
+    state
+        .run(move |store| store.update_agent(id, &patch))
+        .await
+        .map(Json)
+}
+
+async fn forget_agent(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+) -> Result<StatusCode, Failure> {
+    state.run(move |store| store.forget_agent(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn agent_stop(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+    Body(req): Body<StopRequest>,
+) -> Reply<StopOutcome> {
+    let task = state
+        .run(move |store| store.agent_stop(id, req.question))
+        .await?;
+    Ok(Json(StopOutcome { task }))
+}
+
+async fn agent_prompt(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+) -> Reply<AgentView> {
+    state
+        .run(move |store| store.agent_prompt(id))
+        .await
+        .map(Json)
+}
+
+async fn agent_end(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+) -> Reply<AgentView> {
+    state.run(move |store| store.agent_end(id)).await.map(Json)
+}

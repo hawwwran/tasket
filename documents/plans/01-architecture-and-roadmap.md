@@ -404,13 +404,18 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
 - `GET, POST /tasks`; `GET, PATCH /tasks/{id}`; `POST /tasks/{id}/comments`;
   `POST /tasks/{id}/complete`; `POST /tasks/next` (claim the next task for the calling agent)
 - `POST /attachments`; `GET /attachments/{id}`
-- `GET /agents`; `POST /agents/register`; `PATCH, DELETE /agents/{id}`;
-  `GET /agents/by-session/{client}/{key}`; `GET /agents/by-process` (pid, start time and
-  spawn-time session key: the agent of that process's current session)
+- `GET /agents`; `POST /agents/register`; `GET, PATCH, DELETE /agents/{id}`;
+  `GET /agents/by-name/{name}`; `GET /agents/by-session/{client}/{key}`;
+  `GET /agents/by-process` (pid, start time and spawn-time session key: the agent of that
+  process's current session)
+- `POST /agents/{id}/prompt`, `/stop` and `/end`, for the hooks: a prompt arrived, the
+  turn ended (the answer may hand over the next task), the session ended
 - `POST /pair` (no token; section 4)
 - `GET, POST, PATCH /projects`
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
-- `GET /events` (server-sent events)
+- `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
+  the whole entity for every change. A client resumes with `Last-Event-ID`; `reload`
+  says the events it missed were pruned, so it loads everything again.
 
 ### MCP tools
 

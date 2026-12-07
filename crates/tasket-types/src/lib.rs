@@ -8,6 +8,8 @@ mod api;
 mod entity;
 mod enums;
 mod event;
+#[cfg(feature = "paths")]
+pub mod paths;
 
 pub use api::*;
 pub use entity::*;
@@ -22,3 +24,6 @@ pub type Millis = i64;
 
 /// Name shown as the author of what the user writes.
 pub const USER_NAME: &str = "user";
+
+/// The server's port unless its config sets another (plan section 9).
+pub const DEFAULT_PORT: u16 = 7787;

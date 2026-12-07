@@ -11,7 +11,23 @@ publish = false
 # Every version is pinned exactly and was at least 14 days old when chosen
 # (documents/plans/01-architecture-and-roadmap.md, section 15).
 [workspace.dependencies]
+tasket-client = { path = "crates/tasket-client" }
+tasket-core = { path = "crates/tasket-core" }
+tasket-server = { path = "crates/tasket-server" }
 tasket-types = { path = "crates/tasket-types" }
+
+anyhow = "=1.0.105"
+axum = "=0.8.9"
+clap = { version = "=4.6.9", features = ["derive"] }
+directories = "=6.0.0"
+futures-util = "=0.3.34"
+getrandom = "=0.4.3"
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query"] }
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "=0.5.3", features = ["util"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
 
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 schemars = "=1.2.3"
