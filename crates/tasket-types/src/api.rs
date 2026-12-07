@@ -1,0 +1,275 @@
+//! Request and response bodies of the REST API.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AgentId, AutoTake, Client, SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus,
+    UnknownValue,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Health {
+    pub name: String,
+    pub version: String,
+}
+
+/// Body of every error answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiError {
+    pub code: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewTask {
+    /// The first line of the body when left out.
+    #[serde(default)]
+    pub title: Option<String>,
+    pub body: String,
+    #[serde(default)]
+    pub done_when: Option<String>,
+    /// An agent's name; nobody when left out.
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    pub source: Source,
+    #[serde(default)]
+    pub context: Option<serde_json::Value>,
+    /// The agent filing it; the user when left out.
+    #[serde(default)]
+    pub by: Option<AgentId>,
+}
+
+/// Fields left out stay as they are. For `done_when`, `assignee` and `project` an
+/// empty string clears the field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TaskStatus>,
+    /// An agent's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+/// Where a task moves in the queue order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    Front,
+    Back,
+    Before(TaskId),
+    After(TaskId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewComment {
+    pub body: String,
+    /// The agent commenting; the user when left out.
+    #[serde(default)]
+    pub by: Option<AgentId>,
+    /// Puts the task on hold until the user answers.
+    #[serde(default)]
+    pub question: bool,
+    /// Records the user's answer and puts the task back in the queue.
+    #[serde(default)]
+    pub answer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Complete {
+    pub summary: String,
+    #[serde(default)]
+    pub by: Option<AgentId>,
+}
+
+/// Query of `GET /tasks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskQuery {
+    /// Comma-separated statuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Only queued, in-progress and blocked tasks.
+    #[serde(default)]
+    pub open: bool,
+}
+
+impl TaskQuery {
+    pub fn statuses(&self) -> Result<Vec<TaskStatus>, UnknownValue> {
+        match &self.status {
+            None => Ok(Vec::new()),
+            Some(list) => list
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::parse)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextRequest {
+    pub agent: AgentId,
+    /// The user asked for a task, so a paused queue does not stop it.
+    #[serde(default)]
+    pub user_asked: bool,
+    /// Claim this task rather than the next in the queue.
+    #[serde(default)]
+    pub task: Option<TaskId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Claim {
+    Claimed {
+        task: Box<TaskDetail>,
+    },
+    /// Nothing the agent may take.
+    Empty,
+    Paused,
+    /// The agent still holds a task in progress.
+    Holding {
+        task: TaskBrief,
+    },
+}
+
+/// A Claude Code process, which keeps its pid while its session id changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProcessRef {
+    pub pid: u32,
+    /// Start time as the OS reports it; with the pid it names one process.
+    pub start: i64,
+}
+
+impl ProcessRef {
+    /// Format of the `procs` query parameter: `pid:start,pid:start`.
+    pub fn join(procs: &[ProcessRef]) -> String {
+        procs
+            .iter()
+            .map(|proc_ref| format!("{}:{}", proc_ref.pid, proc_ref.start))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn split(list: &str) -> Option<Vec<ProcessRef>> {
+        list.split(',')
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let (pid, start) = part.split_once(':')?;
+                Some(ProcessRef {
+                    pid: pid.parse().ok()?,
+                    start: start.parse().ok()?,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterAgent {
+    pub client: Client,
+    pub session_key: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// Set by the SessionStart hook.
+    #[serde(default)]
+    pub source: Option<SessionSource>,
+    /// The Claude Code process the session runs in.
+    #[serde(default)]
+    pub process: Option<ProcessRef>,
+}
+
+/// Query of `GET /agents/by-process`: the agent of a Claude Code process's current
+/// session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessQuery {
+    pub client: Client,
+    /// The session id the caller was spawned with; used until the process is known.
+    pub spawn: String,
+    /// Candidate processes, nearest first, in `ProcessRef::join` format.
+    #[serde(default)]
+    pub procs: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_take: Option<AutoTake>,
+}
+
+/// Body of `POST /agents/{id}/stop`, sent when the agent's turn ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopRequest {
+    /// The turn ended with a question to the user.
+    #[serde(default)]
+    pub question: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StopOutcome {
+    /// The task handed over for the next turn.
+    pub task: Option<TaskDetail>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_list_round_trips() {
+        let procs = [
+            ProcessRef {
+                pid: 12,
+                start: 345,
+            },
+            ProcessRef { pid: 6, start: 7 },
+        ];
+        assert_eq!(ProcessRef::split(&ProcessRef::join(&procs)).unwrap(), procs);
+        assert_eq!(ProcessRef::split("").unwrap(), []);
+        assert!(ProcessRef::split("12").is_none());
+    }
+
+    #[test]
+    fn place_json() {
+        assert_eq!(serde_json::to_string(&Place::Front).unwrap(), "\"front\"");
+        assert_eq!(
+            serde_json::to_string(&Place::Before(3)).unwrap(),
+            "{\"before\":3}"
+        );
+    }
+
+    #[test]
+    fn statuses_parse() {
+        let query = TaskQuery {
+            status: Some("queued,blocked".into()),
+            ..TaskQuery::default()
+        };
+        assert_eq!(
+            query.statuses().unwrap(),
+            [TaskStatus::Queued, TaskStatus::Blocked]
+        );
+    }
+}

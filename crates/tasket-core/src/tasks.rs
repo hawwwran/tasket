@@ -1,0 +1,586 @@
+use rusqlite::{OptionalExtension, Transaction, params};
+use tasket_types::{
+    Agent, AgentId, AutoTake, Change, Claim, CommentKind, Complete, NewComment, NewTask, Place,
+    Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus, Turn,
+};
+
+use crate::rows::{self, TASK_SELECT};
+use crate::{CoreError, Result, Store, non_empty, now, record};
+
+const TITLE_LIMIT: usize = 80;
+
+impl Store {
+    pub fn create_task(&mut self, req: &NewTask) -> Result<Task> {
+        let body = req.body.trim();
+        if body.is_empty() {
+            return Err(CoreError::Invalid("a task needs a body".into()));
+        }
+        let title = match req.title.as_deref().map(str::trim) {
+            Some(title) if !title.is_empty() => title.to_owned(),
+            _ => title_from(body),
+        };
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let assignee = match non_empty(req.assignee.as_deref()) {
+            Some(name) => Some(rows::agent_by_name(&tx, name)?),
+            None => None,
+        };
+        let project = non_empty(req.project.as_deref())
+            .map(str::to_owned)
+            .or_else(|| assignee.as_ref().and_then(|agent| agent.project.clone()));
+        let (author_id, author_name) = author(&tx, req.by)?;
+        let context = req
+            .context
+            .as_ref()
+            .map(|value| serde_json::to_string(value).expect("JSON values serialize"));
+        let at = now();
+        tx.execute(
+            "INSERT INTO tasks (title, body, done_when, status, assignee, project, position, \
+             created_by_agent, created_by_name, source, context, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            params![
+                title,
+                body,
+                non_empty(req.done_when.as_deref()),
+                assignee.as_ref().map(|agent| agent.id),
+                project,
+                end_position(&tx, Place::Back)?,
+                author_id,
+                author_name,
+                req.source.as_str(),
+                context,
+                at,
+            ],
+        )?;
+        let task = rows::get_task(&tx, tx.last_insert_rowid())?;
+        record(&tx, task_change(&task), &mut out)?;
+        if let Some(id) = req.by {
+            touch(&tx, id)?;
+        }
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(task)
+    }
+
+    pub fn task(&self, id: TaskId) -> Result<TaskDetail> {
+        rows::get_detail(&self.conn, id)
+    }
+
+    /// Tasks in queue order.
+    pub fn tasks(&self, query: &TaskQuery) -> Result<Vec<Task>> {
+        let statuses = query
+            .statuses()
+            .map_err(|err| CoreError::Invalid(err.to_string()))?;
+        let mut sql = format!("{TASK_SELECT} WHERE 1 = 1");
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if !statuses.is_empty() {
+            let marks = vec!["?"; statuses.len()].join(", ");
+            sql.push_str(&format!(" AND t.status IN ({marks})"));
+            args.extend(
+                statuses
+                    .iter()
+                    .map(|status| status.as_str().to_owned().into()),
+            );
+        } else if query.open {
+            sql.push_str(" AND t.status IN ('queued', 'in_progress', 'blocked')");
+        }
+        if let Some(agent) = query.assignee {
+            sql.push_str(" AND t.assignee = ?");
+            args.push(agent.into());
+        }
+        if let Some(project) = &query.project {
+            sql.push_str(" AND t.project = ?");
+            args.push(project.clone().into());
+        }
+        sql.push_str(" ORDER BY t.position, t.id");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let tasks = stmt
+            .query_map(rusqlite::params_from_iter(args), rows::task)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(tasks)
+    }
+
+    pub fn update_task(&mut self, id: TaskId, patch: &TaskPatch) -> Result<Task> {
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let task = rows::get_task(&tx, id)?;
+        let at = now();
+        if let Some(title) = &patch.title {
+            let title = required(title, "title")?;
+            tx.execute(
+                "UPDATE tasks SET title = ?2 WHERE id = ?1",
+                params![id, title],
+            )?;
+        }
+        if let Some(body) = &patch.body {
+            let body = required(body, "body")?;
+            tx.execute(
+                "UPDATE tasks SET body = ?2 WHERE id = ?1",
+                params![id, body],
+            )?;
+        }
+        if let Some(done_when) = &patch.done_when {
+            tx.execute(
+                "UPDATE tasks SET done_when = ?2 WHERE id = ?1",
+                params![id, non_empty(Some(done_when))],
+            )?;
+        }
+        if let Some(name) = &patch.assignee {
+            let agent = match non_empty(Some(name)) {
+                Some(name) => Some(rows::agent_by_name(&tx, name)?.id),
+                None => None,
+            };
+            tx.execute(
+                "UPDATE tasks SET assignee = ?2 WHERE id = ?1",
+                params![id, agent],
+            )?;
+            // The new agent never claimed it, so it goes back to the queue.
+            if task.status == TaskStatus::InProgress && agent != task.assignee {
+                tx.execute(
+                    "UPDATE tasks SET status = 'queued', claimed_at = NULL WHERE id = ?1",
+                    [id],
+                )?;
+            }
+        }
+        if let Some(project) = &patch.project {
+            tx.execute(
+                "UPDATE tasks SET project = ?2 WHERE id = ?1",
+                params![id, non_empty(Some(project))],
+            )?;
+        }
+        if let Some(status) = patch.status {
+            set_status(&tx, &task, status, at)?;
+        }
+        if let Some(place) = patch.place {
+            let position = place_position(&tx, id, place, &mut out)?;
+            tx.execute(
+                "UPDATE tasks SET position = ?2 WHERE id = ?1",
+                params![id, position],
+            )?;
+        }
+        tx.execute(
+            "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        let task = rows::get_task(&tx, id)?;
+        record(&tx, task_change(&task), &mut out)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(task)
+    }
+
+    /// Adds a comment. A question from an agent puts the task on hold; an answer, or
+    /// anything the user writes on a task on hold, puts it back at the front of its
+    /// agent's queue (plan section 7).
+    pub fn comment(&mut self, task_id: TaskId, req: &NewComment) -> Result<TaskDetail> {
+        let body = required(&req.body, "comment")?;
+        if req.question && req.answer {
+            return Err(CoreError::Invalid(
+                "a comment is a question or an answer, not both".into(),
+            ));
+        }
+        if req.question && req.by.is_none() {
+            return Err(CoreError::Invalid(
+                "questions come from agents; the user's comment answers them".into(),
+            ));
+        }
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let task = rows::get_task(&tx, task_id)?;
+        let (author_id, author_name) = author(&tx, req.by)?;
+        let at = now();
+        let kind = if req.question {
+            if task.assignee.is_some() && task.assignee != author_id {
+                return Err(CoreError::Conflict(format!(
+                    "task #{task_id} belongs to {}; only its agent asks on it",
+                    task.assignee_name.as_deref().unwrap_or("another agent")
+                )));
+            }
+            if !task.status.is_open() {
+                return Err(CoreError::Conflict(format!(
+                    "task #{task_id} is {}; ask on an open task",
+                    task.status
+                )));
+            }
+            // The asker keeps the task, so the answer comes back to it.
+            tx.execute(
+                "UPDATE tasks SET status = 'blocked', assignee = COALESCE(assignee, ?2) \
+                 WHERE id = ?1",
+                params![task_id, author_id],
+            )?;
+            CommentKind::Question
+        } else if req.answer || (req.by.is_none() && task.status == TaskStatus::Blocked) {
+            if task.status == TaskStatus::Blocked {
+                let front = end_position(&tx, Place::Front)?;
+                tx.execute(
+                    "UPDATE tasks SET status = 'queued', claimed_at = NULL, position = ?2 \
+                     WHERE id = ?1",
+                    params![task_id, front],
+                )?;
+            }
+            CommentKind::Answer
+        } else {
+            CommentKind::Note
+        };
+        tx.execute(
+            "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![task_id, author_id, author_name, body, kind.as_str(), at],
+        )?;
+        let comment = rows::get_comment(&tx, tx.last_insert_rowid())?;
+        tx.execute(
+            "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+            params![task_id, at],
+        )?;
+        record(&tx, tasket_types::Change::Comment { comment }, &mut out)?;
+        let task = rows::get_task(&tx, task_id)?;
+        record(&tx, task_change(&task), &mut out)?;
+        if let Some(id) = req.by {
+            touch(&tx, id)?;
+        }
+        let detail = rows::get_detail(&tx, task_id)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(detail)
+    }
+
+    pub fn complete(&mut self, task_id: TaskId, req: &Complete) -> Result<Task> {
+        let summary = required(&req.summary, "summary")?;
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let task = rows::get_task(&tx, task_id)?;
+        if let Some(id) = req.by {
+            rows::get_agent(&tx, id)?;
+            if task.assignee.is_some_and(|owner| owner != id) {
+                return Err(CoreError::Conflict(format!(
+                    "task #{task_id} belongs to {}; only its agent completes it",
+                    task.assignee_name.as_deref().unwrap_or("another agent")
+                )));
+            }
+        }
+        if !task.status.is_open() {
+            return Err(CoreError::Conflict(format!(
+                "task #{task_id} is already {}",
+                task.status
+            )));
+        }
+        let at = now();
+        tx.execute(
+            "UPDATE tasks SET status = 'done', result = ?2, finished_at = ?3, updated_at = ?3 \
+             WHERE id = ?1",
+            params![task_id, summary, at],
+        )?;
+        let task = rows::get_task(&tx, task_id)?;
+        record(&tx, task_change(&task), &mut out)?;
+        if let Some(id) = req.by {
+            touch(&tx, id)?;
+        }
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(task)
+    }
+
+    /// The `next` tool: claims a task for the agent (plan section 6).
+    pub fn claim(
+        &mut self,
+        agent: AgentId,
+        user_asked: bool,
+        task: Option<TaskId>,
+    ) -> Result<Claim> {
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let agent = rows::get_agent(&tx, agent)?;
+        touch(&tx, agent.id)?;
+        let claimed = if let Some(held) = rows::held_task(&tx, agent.id)? {
+            Err(Claim::Holding { task: held })
+        } else if agent.paused && !user_asked {
+            Err(Claim::Paused)
+        } else {
+            match task {
+                Some(id) => {
+                    check_claimable(&tx, &agent, id)?;
+                    claim_task(&tx, &agent, id)?
+                }
+                None => claim_next(&tx, &agent)?,
+            }
+            .ok_or(Claim::Empty)
+        };
+        let id = match claimed {
+            Ok(id) => id,
+            Err(nothing) => {
+                tx.commit()?;
+                return Ok(nothing);
+            }
+        };
+        let detail = rows::get_detail(&tx, id)?;
+        record(&tx, task_change(&detail.task), &mut out)?;
+        set_turn(&tx, agent.id, Turn::Busy, &mut out)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(Claim::Claimed {
+            task: Box::new(detail),
+        })
+    }
+
+    /// The agent's turn ended (Stop hook). Hands over its next task unless the turn
+    /// ended with a question to the user, its queue is paused, or it still holds a task.
+    pub fn agent_stop(&mut self, agent: AgentId, question: bool) -> Result<Option<TaskDetail>> {
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let agent = rows::get_agent(&tx, agent)?;
+        touch(&tx, agent.id)?;
+        let claimed = if question || agent.paused || rows::held_task(&tx, agent.id)?.is_some() {
+            None
+        } else {
+            claim_next(&tx, &agent)?
+        };
+        let detail = match claimed {
+            Some(id) => {
+                let detail = rows::get_detail(&tx, id)?;
+                record(&tx, task_change(&detail.task), &mut out)?;
+                Some(detail)
+            }
+            None => None,
+        };
+        let turn = match (&detail, question) {
+            (Some(_), _) => Turn::Busy,
+            (None, true) => Turn::Waiting,
+            (None, false) => Turn::Idle,
+        };
+        set_turn(&tx, agent.id, turn, &mut out)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(detail)
+    }
+}
+
+pub(crate) fn task_change(task: &Task) -> Change {
+    Change::Task {
+        task: Box::new(task.clone()),
+    }
+}
+
+/// Refreshes `last_seen`: MCP calls and hooks count as signs of life.
+pub(crate) fn touch(tx: &Transaction, agent: AgentId) -> Result<()> {
+    tx.execute(
+        "UPDATE agents SET last_seen = ?2 WHERE id = ?1",
+        params![agent, now()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn set_turn(
+    tx: &Transaction,
+    agent: AgentId,
+    turn: Turn,
+    out: &mut Vec<tasket_types::Event>,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE agents SET turn = ?2, last_seen = ?3 WHERE id = ?1",
+        params![agent, turn.as_str(), now()],
+    )?;
+    let agent = rows::get_agent(tx, agent)?;
+    record(tx, Change::Agent { agent }, out)
+}
+
+/// The first queued task of the agent's own queue, then of its project's pool when its
+/// scope allows. One statement each, so two agents can never take the same task.
+fn claim_next(tx: &Transaction, agent: &Agent) -> Result<Option<TaskId>> {
+    let at = now();
+    let own = tx
+        .query_row(
+            "UPDATE tasks SET status = 'in_progress', claimed_at = ?2, updated_at = ?2 \
+             WHERE id = (SELECT id FROM tasks WHERE status = 'queued' AND assignee = ?1 \
+                         ORDER BY position, id LIMIT 1) \
+               AND status = 'queued' RETURNING id",
+            params![agent.id, at],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if own.is_some() || agent.auto_take != AutoTake::NamedAndProject {
+        return Ok(own);
+    }
+    let Some(project) = &agent.project else {
+        return Ok(None);
+    };
+    Ok(tx
+        .query_row(
+            "UPDATE tasks SET status = 'in_progress', assignee = ?1, claimed_at = ?2, \
+                              updated_at = ?2 \
+             WHERE id = (SELECT id FROM tasks WHERE status = 'queued' AND assignee IS NULL \
+                           AND project = ?3 ORDER BY position, id LIMIT 1) \
+               AND status = 'queued' RETURNING id",
+            params![agent.id, at, project],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn claim_task(tx: &Transaction, agent: &Agent, id: TaskId) -> Result<Option<TaskId>> {
+    Ok(tx
+        .query_row(
+            "UPDATE tasks SET status = 'in_progress', assignee = ?2, claimed_at = ?3, \
+                              updated_at = ?3 \
+             WHERE id = ?1 AND status = 'queued' RETURNING id",
+            params![id, agent.id, now()],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// A named task may be claimed from the agent's own queue or its project's pool.
+fn check_claimable(tx: &Transaction, agent: &Agent, id: TaskId) -> Result<()> {
+    let task = rows::get_task(tx, id)?;
+    if task.status != TaskStatus::Queued {
+        return Err(CoreError::Conflict(format!(
+            "task #{id} is {}, not queued",
+            task.status
+        )));
+    }
+    match (&task.assignee_name, task.assignee) {
+        (_, Some(owner)) if owner == agent.id => Ok(()),
+        (Some(owner), Some(_)) => Err(CoreError::Conflict(format!(
+            "task #{id} is assigned to {owner}; it has to be reassigned first"
+        ))),
+        _ if task.project.is_some() && task.project == agent.project => Ok(()),
+        _ => Err(CoreError::Conflict(format!(
+            "task #{id} is not in your queue or your project's pool; assign it first"
+        ))),
+    }
+}
+
+fn set_status(tx: &Transaction, task: &Task, status: TaskStatus, at: i64) -> Result<()> {
+    if status == task.status {
+        return Ok(());
+    }
+    match status {
+        TaskStatus::Blocked => Err(CoreError::Invalid(
+            "a task goes on hold through a comment with question: true".into(),
+        )),
+        TaskStatus::InProgress => Err(CoreError::Invalid(
+            "a task goes in progress when an agent claims it".into(),
+        )),
+        TaskStatus::Queued => {
+            tx.execute(
+                "UPDATE tasks SET status = 'queued', claimed_at = NULL, finished_at = NULL, \
+                 result = NULL WHERE id = ?1",
+                [task.id],
+            )?;
+            // Back from a question, it goes first, however it got unblocked (section 7).
+            if task.status == TaskStatus::Blocked {
+                let front = end_position(tx, Place::Front)?;
+                tx.execute(
+                    "UPDATE tasks SET position = ?2 WHERE id = ?1",
+                    params![task.id, front],
+                )?;
+            }
+            Ok(())
+        }
+        TaskStatus::Done | TaskStatus::Cancelled => {
+            // Closing a closed task keeps the time it was first closed.
+            tx.execute(
+                "UPDATE tasks SET status = ?2, finished_at = COALESCE(finished_at, ?3) \
+                 WHERE id = ?1",
+                params![task.id, status.as_str(), at],
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// A position before every task (`Front`) or after every task (`Back`).
+fn end_position(tx: &Transaction, place: Place) -> Result<f64> {
+    let (sql, step) = match place {
+        Place::Front => ("SELECT MIN(position) FROM tasks", -1.0),
+        _ => ("SELECT MAX(position) FROM tasks", 1.0),
+    };
+    let edge: Option<f64> = tx.query_row(sql, [], |row| row.get(0))?;
+    Ok(edge.map_or(0.0, |edge| edge + step))
+}
+
+fn place_position(
+    tx: &Transaction,
+    id: TaskId,
+    place: Place,
+    out: &mut Vec<tasket_types::Event>,
+) -> Result<f64> {
+    let (anchor, before) = match place {
+        Place::Front | Place::Back => return end_position(tx, place),
+        Place::Before(anchor) => (anchor, true),
+        Place::After(anchor) => (anchor, false),
+    };
+    if anchor == id {
+        return Err(CoreError::Invalid(
+            "a task cannot move next to itself".into(),
+        ));
+    }
+    let at = rows::get_task(tx, anchor)?.position;
+    let sql = if before {
+        "SELECT MAX(position) FROM tasks WHERE position < ?1 AND id != ?2"
+    } else {
+        "SELECT MIN(position) FROM tasks WHERE position > ?1 AND id != ?2"
+    };
+    let neighbour: Option<f64> = tx.query_row(sql, params![at, id], |row| row.get(0))?;
+    let Some(neighbour) = neighbour else {
+        return Ok(if before { at - 1.0 } else { at + 1.0 });
+    };
+    let middle = (at + neighbour) / 2.0;
+    if middle != at && middle != neighbour {
+        return Ok(middle);
+    }
+    // Repeated moves into one gap used up its precision: spread the queue out again.
+    tx.execute(
+        "UPDATE tasks SET position = ranked.n \
+         FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS n FROM tasks) AS ranked \
+         WHERE tasks.id = ranked.id",
+        [],
+    )?;
+    let all: Vec<TaskId> = {
+        let mut stmt = tx.prepare("SELECT id FROM tasks")?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for task in all {
+        record(tx, task_change(&rows::get_task(tx, task)?), out)?;
+    }
+    place_position(tx, id, place, out)
+}
+
+/// The author columns: agent id and name, both NULL for the user.
+fn author(tx: &Transaction, by: Option<AgentId>) -> Result<(Option<AgentId>, Option<String>)> {
+    match by {
+        Some(id) => Ok((Some(id), Some(rows::get_agent(tx, id)?.name))),
+        None => Ok((None, None)),
+    }
+}
+
+fn title_from(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if line.chars().count() <= TITLE_LIMIT {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(TITLE_LIMIT - 3).collect();
+    format!("{}...", cut.trim_end())
+}
+
+fn required<'a>(text: &'a str, what: &str) -> Result<&'a str> {
+    non_empty(Some(text)).ok_or_else(|| CoreError::Invalid(format!("the {what} is empty")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_come_from_the_first_line() {
+        assert_eq!(title_from("\n  Fix the label\nmore"), "Fix the label");
+        let long = "x".repeat(100);
+        let title = title_from(&long);
+        assert_eq!(title.chars().count(), TITLE_LIMIT);
+        assert!(title.ends_with("..."));
+    }
+}

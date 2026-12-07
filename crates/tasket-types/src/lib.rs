@@ -1,0 +1,24 @@
+//! Types shared by the Tasket server, its clients and the browser extension.
+//!
+//! Entities as the server returns them, request bodies of the REST API, and the
+//! events of the SSE stream. Every enum has one string form, used both in JSON
+//! and in the database.
+
+mod api;
+mod entity;
+mod enums;
+mod event;
+
+pub use api::*;
+pub use entity::*;
+pub use enums::*;
+pub use event::*;
+
+pub type TaskId = i64;
+pub type AgentId = i64;
+pub type EventId = i64;
+/// Milliseconds since the Unix epoch.
+pub type Millis = i64;
+
+/// Name shown as the author of what the user writes.
+pub const USER_NAME: &str = "user";

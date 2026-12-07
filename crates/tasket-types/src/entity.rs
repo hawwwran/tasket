@@ -1,0 +1,135 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AgentId, AutoTake, Client, CommentKind, Millis, Source, TaskId, TaskStatus, Turn, USER_NAME,
+};
+
+/// Who wrote a task or comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Author {
+    User,
+    Agent {
+        /// `None` once the agent is forgotten.
+        id: Option<AgentId>,
+        /// Its name when it wrote.
+        name: String,
+    },
+}
+
+impl Author {
+    pub fn is_user(&self) -> bool {
+        matches!(self, Self::User)
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::User => USER_NAME,
+            Self::Agent { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    /// The user's words, in Markdown.
+    pub body: String,
+    /// Optional acceptance check.
+    pub done_when: Option<String>,
+    pub status: TaskStatus,
+    pub assignee: Option<AgentId>,
+    pub assignee_name: Option<String>,
+    /// Root path of the project the task belongs to.
+    pub project: Option<String>,
+    /// Queue order: lower comes first.
+    pub position: f64,
+    pub created_by: Author,
+    pub source: Source,
+    /// Page and element capture from the browser extension.
+    pub context: Option<serde_json::Value>,
+    /// The agent's one-line summary when it completed the task.
+    pub result: Option<String>,
+    pub created_at: Millis,
+    pub claimed_at: Option<Millis>,
+    pub finished_at: Option<Millis>,
+    pub updated_at: Millis,
+}
+
+impl Task {
+    pub fn brief(&self) -> TaskBrief {
+        TaskBrief {
+            id: self.id,
+            title: self.title.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBrief {
+    pub id: TaskId,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: i64,
+    pub task: TaskId,
+    pub author: Author,
+    pub body: String,
+    pub kind: CommentKind,
+    pub created_at: Millis,
+}
+
+/// A task with its discussion, oldest comment first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskDetail {
+    pub task: Task,
+    pub comments: Vec<Comment>,
+}
+
+/// One agent session: a Claude Code session or a Codex thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: AgentId,
+    pub name: String,
+    pub client: Client,
+    /// The client's session id; unique per client.
+    pub session_key: String,
+    pub cwd: Option<String>,
+    /// Root path of the project the agent works in.
+    pub project: Option<String>,
+    /// One line on what the agent works on.
+    pub note: Option<String>,
+    pub auto_take: AutoTake,
+    pub paused: bool,
+    pub turn: Turn,
+    pub last_seen: Millis,
+    pub created_at: Millis,
+    /// Set when its session ended; cleared when the session comes back.
+    pub ended_at: Option<Millis>,
+}
+
+impl Agent {
+    /// "Paul (working on shop-web)".
+    pub fn label(&self) -> String {
+        match &self.note {
+            Some(note) => format!("{} ({note})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// An agent with what its status line shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentView {
+    #[serde(flatten)]
+    pub agent: Agent,
+    /// Tasks waiting in its own queue.
+    pub queued: u32,
+    /// Its tasks with a question for the user.
+    pub questions: u32,
+    /// The task it works on.
+    pub current: Option<TaskBrief>,
+}

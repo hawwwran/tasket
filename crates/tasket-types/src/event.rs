@@ -1,0 +1,32 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{Agent, AgentId, Comment, EventId, Millis, Task};
+
+/// One entry of the server's event stream (`GET /events`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub id: EventId,
+    pub at: Millis,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+/// What changed. Each carries the entity as it is after the change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Change {
+    Task {
+        task: Box<Task>,
+    },
+    Comment {
+        comment: Comment,
+    },
+    Agent {
+        agent: Agent,
+    },
+    /// Tasks and comments it wrote keep its name but lose its id; clients drop the
+    /// id themselves, as the server sends no event for each of them.
+    AgentForgotten {
+        id: AgentId,
+    },
+}

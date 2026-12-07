@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Every version is pinned exactly and was at least 14 days old when chosen
+# (documents/plans/01-architecture-and-roadmap.md, section 15).
+[workspace.dependencies]
+tasket-types = { path = "crates/tasket-types" }
+
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+schemars = "=1.2.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
