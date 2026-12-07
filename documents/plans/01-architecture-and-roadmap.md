@@ -952,6 +952,35 @@ Open:
 Done when: the "Save..." example in section 1 works end to end on the dev web app, with no
 change to that app.
 
+### Phase 2 results
+
+Found viable on 2026-12-07; a real task for another agent, carried out from the screenshot,
+is still to be tried. Chrome ran the unpacked build, paired with the live server.
+
+- **End to end, automated:** a Playwright test runs the "Save..." case in Chromium 159
+  against a throwaway server: pairing, the project question, the picker with Alt+Up, the
+  comment box, and the task with page, element, source locations and a cropped screenshot.
+  The page sees none of the picker's clicks, and no field's value is captured.
+- **Pairing by hand:** the code `tasket pair` printed, typed into the options page.
+- **A work web app on an https dev server:** a toolbar menu button picked with no
+  permission beyond the toolbar click. The task carried its accessible name, styles,
+  ancestors and a 277×94 screenshot with the outline on the button (the display runs at a
+  1:1 pixel ratio).
+- **Delivery:** the agent was idle when the task was filed, so it came through `next`
+  when the user asked. A task reaches an agent only when its turn ends; idle wake is
+  Phase 4.
+
+Found during the run:
+
+- The session's MCP bridge still ran the `tasket` from before the update: the brief came
+  in the old JSON layout, without the image. Sessions started after an update get the new
+  one.
+- The panel's project question is easy to pass by. The task then took the agent's
+  project.
+- The selector (`div:nth-of-type(2) > span:nth-of-type(1) > button`) is unique but
+  brittle. CSS-in-JS class names carry component names (`css-...-TriggerRoot`), from which
+  the picker could build steadier selectors and labels (Phase 5).
+
 ### Phase 3: desktop app and service
 
 - `tasket-app` with the queue, task and agents views, keyboard navigation, and
