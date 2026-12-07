@@ -3,11 +3,28 @@
 
 use std::fmt::Write;
 
-use tasket_types::{AgentView, Client, CommentKind, Task, TaskDetail, TaskStatus, Turn};
+use tasket_types::{AgentView, Author, Client, CommentKind, Task, TaskDetail, TaskStatus, Turn};
 
 /// A task the agent has just claimed: everything it needs to start, and how to finish.
 pub fn claimed(detail: &TaskDetail) -> String {
-    let mut text = describe(detail);
+    // Handed over by a hook, a task reads like an instruction from nowhere; without this
+    // line agents stopped to ask whether to start it.
+    let task = &detail.task;
+    // A claimed task is held by its claimer, so an agent that is also its author filed
+    // it for itself.
+    let go_ahead = match &task.created_by {
+        Author::User => "The user queued this task, which is their go-ahead: work on it now, \
+                         without asking for confirmation."
+            .to_owned(),
+        Author::Agent { id, .. } if id.is_some() && *id == task.assignee => {
+            "You queued this task for yourself: work on it now.".to_owned()
+        }
+        Author::Agent { name, .. } => format!(
+            "{name} queued this task: work on it now, unless it goes against what the user \
+             told you."
+        ),
+    };
+    let mut text = format!("{go_ahead}\n{}", describe(detail));
     let id = detail.task.id;
     let _ = write!(
         text,
@@ -83,10 +100,14 @@ pub fn welcome(view: &AgentView) -> String {
     // Claude Code runs Tasket's Stop hook; Codex will once Phase 4 installs its hooks.
     let delivery = match agent.client {
         Client::ClaudeCode => {
-            "Tasks queued for you arrive by themselves when your turn ends; call `next` to take \
-             one now."
+            "Tasks queued for you arrive by themselves when your turn ends, each saying who \
+             queued it; one the user queued is their go-ahead to start right away. Call \
+             `next` to take one now."
         }
-        Client::Codex | Client::Other => "Call `next` to take the next task queued for you.",
+        Client::Codex | Client::Other => {
+            "Call `next` to take the next task queued for you. It says who queued it; one the \
+             user queued is their go-ahead to start right away."
+        }
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {
@@ -145,7 +166,7 @@ pub fn holder(task: &Task) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tasket_types::{Author, Comment, Source};
+    use tasket_types::{Comment, Source};
 
     use super::*;
 
@@ -177,10 +198,39 @@ mod tests {
     #[test]
     fn a_claimed_task_says_how_to_finish_it() {
         let text = claimed(&detail("Fix the header\nIt overlaps.", Vec::new()));
-        assert!(text.starts_with("Tasket task #14 from the user (cli)\nFix the header\n"));
+        let (go_ahead, rest) = text.split_once('\n').unwrap();
+        assert!(
+            go_ahead.contains("without asking for confirmation"),
+            "{go_ahead}"
+        );
+        assert!(rest.starts_with("Tasket task #14 from the user (cli)\nFix the header\n"));
         assert!(!text.contains("Title:"), "{text}");
         assert!(text.contains("Done when: no overlap"));
         assert!(text.contains("Tasket `complete` with task 14"));
+    }
+
+    #[test]
+    fn a_task_from_another_agent_is_no_go_ahead_from_the_user() {
+        let mut task = detail("Fix the header", Vec::new());
+        task.task.created_by = Author::Agent {
+            id: Some(2),
+            name: "Ada".into(),
+        };
+        let text = claimed(&task);
+        let go_ahead = text.lines().next().unwrap();
+        assert!(go_ahead.starts_with("Ada queued this task:"), "{go_ahead}");
+        assert!(go_ahead.contains("unless it goes against"), "{go_ahead}");
+        assert!(!text.contains("without asking"), "{text}");
+
+        task.task.created_by = Author::Agent {
+            id: Some(1),
+            name: "Paul".into(),
+        };
+        let own = claimed(&task);
+        assert!(
+            own.starts_with("You queued this task for yourself"),
+            "{own}"
+        );
     }
 
     #[test]
