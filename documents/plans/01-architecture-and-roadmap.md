@@ -1,7 +1,7 @@
 # 01: Tasket architecture and roadmap
 
-Status: Phase 1 built and accepted on 2026-12-07 (results in section 12); Phases 2 to 6
-are the proposal. Facts about Claude Code, Codex and the libraries were checked against
+Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable (results
+in section 12), Phase 3 under way; Phases 3b to 6 are the proposal. Facts about Claude Code, Codex and the libraries were checked against
 their docs and registries on this date; the sources are linked where a decision depends on
 them.
 
@@ -37,6 +37,7 @@ Made by the user on 2026-12-07:
 | Auto-take on for named tasks | When an agent finishes its current task, it takes the next task assigned to it by name without being asked. Project-pool tasks are not taken automatically by default (section 6). |
 | Each agent's queue can be paused | Paused and resumed by the agent, when the user tells it ("stop after the task you are on"), or by the user in the desktop app. A pause lets the current task finish and stops new ones. Chaining otherwise goes on after every turn, also in plain conversation with the user, except a turn that ends with a question to the user (section 6). |
 | Questions go on the task | An agent that finds a task unclear asks on the task and moves on to its next one. The user answers in the desktop app, or tells the agent, which clarifies the task. The agent gets the answered task back first when it next looks for work, unless its queue is paused (section 7). |
+| One app installs everything | The user installs the desktop app, a Flatpak from the hwnhub channel, and the app sets up the rest: `tasket` on the host, the service, the Claude Code integration and the browser extension, which is signed and installed by the app. Updates reach all of them. Ubuntu and Zorin work completely before macOS and Windows start (Phase 3b). |
 
 ## 3. Stack
 
@@ -593,9 +594,10 @@ and follows `/events` in a subscription, so every view updates live.
   - **Status line:** set up when its command runs `tasket statusline` from a path that
     exists. Other changes the user made to that entry are kept. A status line of another
     tool shows as taken, and Install asks before replacing it.
-  - **Binaries.** The `tasket` the written files call: the CLI's own path; for the app,
-    the `tasket` next to `tasket-app`, else the one on `PATH`. A path that does not last
-    (inside an AppImage mount or a cargo `target/` dir) gives way to the one on `PATH`.
+  - **Binaries.** The `tasket` the written files call: the CLI's own path. The app installs
+    through the host `tasket` in `~/.local/share/tasket/bin` (Phase 3b), so that is the
+    path, never one inside the Flatpak. A path that does not last (inside an AppImage
+    mount or a cargo `target/` dir) gives way to the one on `PATH`.
     `claude` and `codex` come from `PATH`, then `~/.local/bin`. When no lasting one is
     found, its part of Install is off and the view says why. The banner only covers
     clients that are present, so a Claude-only user hears nothing about Codex.
@@ -644,6 +646,8 @@ tasket/
     codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
   documents/plans/
+  com.hawwwran.tasket.yaml    the Flatpak manifest (Phase 3b)
+  .project-manager/release    the release script Project Manager runs (Phase 3b)
 ```
 
 - `tasket-mcp` defines the tools once, against a `TasketApi` trait. The bridge implements the
@@ -990,6 +994,9 @@ Found during the run:
   written now and tested in Phase 6.
 - The `.desktop` entry and icon.
 - The integrations banner and view (section 10), for Claude Code; Codex joins in Phase 4.
+- Written for Phase 3b's layout from the start: `tasket` on the host in
+  `~/.local/share/tasket/bin`, the data dir by its host path, and every step that acts on
+  the host a `tasket` command the app can run through `flatpak-spawn --host`.
 
 Done when, after login:
 
@@ -999,6 +1006,104 @@ Done when, after login:
 - An agent's question arrives as a notification with the window closed.
 - A Claude Code config dir without Tasket shows as not set up, and Install in the app sets
   it up.
+
+### Phase 3b: installing and releasing on Linux
+
+Decided by the user on 2026-12-07: the user installs one app, which installs the rest and
+keeps it up to date. It ships as a Flatpak on hwnhub first; macOS and Windows come only
+after Ubuntu and Zorin work completely (Phase 6).
+
+**What the Flatpak carries, and what it puts on the host.** Claude Code runs on the host
+and calls `tasket` for the MCP bridge, the hooks and the status line. A `tasket` inside the
+sandbox will not do: the hooks follow Claude Code's process id, which the sandbox's own
+process namespace hides, and every status line refresh would start a sandbox.
+
+- The Flatpak holds `tasket-app` and a portable `tasket`, one that runs on the host's
+  libraries: a static musl build, or one linked against a glibc no newer than Ubuntu
+  24.04's. A spike decides which.
+- At its first start, and whenever its version differs from the host's, the app copies its
+  `tasket` to `~/.local/share/tasket/bin/tasket`. It writes a new file and renames it over
+  the old one, so bridges already running keep the binary they started with. It offers a
+  link in `~/.local/bin` for the terminal.
+- Everything that acts on the host runs that `tasket` through `flatpak-spawn --host`, as
+  flatpal does (`--talk-name=org.freedesktop.Flatpak`): `tasket service install` (a systemd
+  user unit that runs `tasket serve`), `tasket install` for Claude Code, and the extension's
+  install. For those steps the sandbox is off; the app itself draws windows and talks to
+  the server.
+- The integrations view (section 10) reads the report from the host `tasket` and installs
+  through it, so the sandbox needs no access to `~/.claude*` or to `claude`. The app and
+  `tasket install` then share the binary, not only the code.
+- The data dir stays the host's `~/.local/share/tasket`
+  (`--filesystem=xdg-data/tasket:create`). In the sandbox `XDG_DATA_HOME` points into
+  `~/.var/app`, so the app names the host path itself.
+- `--share=network`: without it the sandbox has a loopback of its own, and the app would
+  reach neither the server on the host's 127.0.0.1 nor hwnhub's list of apps.
+- The server sends the notifications from the host. Their desktop-entry hint matches the
+  `com.hawwwran.tasket.desktop` the Flatpak exports.
+- *Remove Tasket from this computer* in the app stops and removes the service, the host
+  binary, the Claude Code plugin and status line, and the extension's file, since removing
+  a Flatpak runs no clean-up of its own. It offers to delete the data dir as well.
+
+**The browser extension.** Without enterprise policy, Linux is the only platform where
+Chrome installs an extension hosted outside the Chrome Web Store: a file `/usr/share/google-chrome/extensions/<id>.json`
+names its update URL, and Chrome installs the extension at its next start without asking,
+then checks that URL for updates every few hours
+([alternative installation methods](https://developer.chrome.com/docs/extensions/how-to/distribute/install-extensions),
+[hosting on Linux](https://developer.chrome.com/docs/extensions/mv3/linux_hosting)).
+
+- The extension is signed with Tasket's own key, which fixes its id, so the pairing's
+  origin survives updates. The development build has no `key` and keeps an id of its own,
+  so it can sit beside the installed one and is paired separately. The private key lives outside the repository, as hwnhub's keys do, and is backed up:
+  losing it means a new id, and every install has to be removed and paired again.
+- Each release packs the extension as a CRX and writes its update manifest; hwnhub's
+  `gh-pages` serves both. hwnhub's scripts publish Flatpaks and APKs only, so this needs an
+  addition there, agreed with the user when it is written.
+- The app writes the file after one password prompt (`pkexec`), asks the user to restart
+  Chrome, then pairs: it shows the code and opens the extension's options page.
+- Chrome only, for now. Where the file cannot be written (no admin password, another
+  browser), the app walks the user through *Load unpacked* from a copy it keeps in the data
+  dir.
+- Spike first: current Chrome on this machine takes the self-signed extension from the
+  file, without a prompt, and updates it from the update URL. The file goes in place by a
+  script the user runs.
+
+**Updates.**
+
+- The Flatpak updates from hwnhub as the other apps do (`flatpak update`, GNOME Software).
+  The app also reads hwnhub's list of apps at start and once a day, and shows a banner with
+  the new version and an Update button.
+- After an update the app brings the host along: the new `tasket` in place, the service
+  restarted, and the integrations banner for a Claude Code plugin of an older version.
+- MCP bridges already running keep the old binary until their session restarts. The API
+  only grows, so they keep working with the new server; a release that cannot keep to that
+  says so, and the app asks the user to restart the Claude Code sessions.
+- Chrome updates the extension from its update URL by itself.
+
+**Release.** `.project-manager/release`, per Project Manager's spec
+(`~/git/project-manager/docs/project-folder.md`), on the model of easy-player's:
+
+- `release`: bumps the version in the workspace and the extension, tags `v{version}`,
+  builds the Flatpak and publishes it with hwnhub's `publish.sh`, packs and signs the CRX
+  and publishes it with its update manifest, and makes the GitHub release.
+- `hwnhub`: publishes an existing tag to the channel again.
+- `check`: the hwnhub GPG key and the extension's key are in place, `gh` is logged in,
+  `org.flatpak.Builder` is installed.
+- The Flatpak manifest `com.hawwwran.tasket.yaml` builds both binaries in the Freedesktop
+  SDK with its rust-stable extension, as easy-player's does: cargo fetches the crates of
+  the checked `Cargo.lock` during the build (`--locked`). The runtime and the SDK fall
+  under the 14-day rule like any other dependency.
+
+Done when, on this Zorin machine with the development install removed:
+
+- Installing the Flatpak from hwnhub and starting it from the launcher is all the user
+  does by hand, apart from the password prompt and restarting Chrome. The app sets up the
+  host `tasket`, the service, Claude Code and the extension, and pairs the extension. The
+  flows of Phases 1 to 3 then work.
+- A release made in Project Manager reaches the machine. The app offers the update; after
+  it, the host `tasket`, the service and the Claude Code plugin run the new version. Chrome
+  has the new extension within a day, or at once with *Update* on `chrome://extensions`.
+- *Remove Tasket from this computer* leaves nothing behind but the data dir, and that only
+  when the user keeps it.
 
 ### Phase 4: idle wake and Codex
 
@@ -1026,10 +1131,13 @@ session registers, shows its name in its status line and chains tasks.
 Done when: an element picked on a dev build carries file and line for both the host element
 and its call site, and the agent's first edit lands in the right file.
 
-### Phase 6: portability and packaging
+### Phase 6: macOS and Windows
 
-- CI builds for Linux, macOS and Windows with cargo-packager (deb and AppImage, dmg, NSIS
-  or MSI), plus the extension zip.
+Starts once Ubuntu and Zorin work completely (Phase 3b). Linux ships as the Flatpak.
+
+- CI builds for macOS and Windows with cargo-packager (dmg, NSIS or MSI).
+- The extension through the Chrome Web Store, unlisted: without enterprise policy,
+  neither OS installs one hosted anywhere else.
 - The service install, paths, hook commands and status line tested on macOS and Windows
   (PowerShell, no bash).
 - `tasket install` on all three.
