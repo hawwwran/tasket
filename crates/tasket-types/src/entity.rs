@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Client, CommentKind, ImageType, Millis, PairingId, Source,
-    TaskId, TaskStatus, Turn, USER_NAME,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentKind, ImageType, Millis, PairingId,
+    Source, TaskId, TaskStatus, Turn, USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -48,8 +48,8 @@ pub struct Task {
     pub position: f64,
     pub created_by: Author,
     pub source: Source,
-    /// Page and element capture from the browser extension.
-    pub context: Option<serde_json::Value>,
+    /// What the browser extension captured with the task.
+    pub context: Option<Capture>,
     /// The agent's one-line summary when it completed the task.
     pub result: Option<String>,
     pub created_at: Millis,

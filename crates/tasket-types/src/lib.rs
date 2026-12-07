@@ -5,6 +5,7 @@
 //! and in the database.
 
 mod api;
+mod capture;
 mod entity;
 mod enums;
 mod event;
@@ -13,6 +14,7 @@ mod image;
 pub mod paths;
 
 pub use api::*;
+pub use capture::*;
 pub use entity::*;
 pub use enums::*;
 pub use event::*;

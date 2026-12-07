@@ -598,3 +598,66 @@ async fn a_page_finds_its_project() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+#[tokio::test]
+async fn a_page_lists_the_tasks_filed_from_it() {
+    let app = app();
+    let capture = |url: &str| {
+        json!({
+            "page": {"url": url, "title": "Orders", "viewport": {"width": 1280, "height": 800}},
+            "element": {"selector": "main > button", "tag": "button", "text": "Save..."},
+            "source": [{"file": "src/orders/SaveButton.tsx", "line": 12, "column": 5}],
+        })
+    };
+    for (body, url) in [
+        (
+            "Remove the ... in the button",
+            "http://localhost:5173/orders?id=7#top",
+        ),
+        ("Align the totals", "HTTP://LOCALHOST:5173/orders/"),
+        ("Fix the logo", "http://localhost:5173/"),
+    ] {
+        let (status, task) = call(
+            &app,
+            request(
+                Method::POST,
+                "/tasks",
+                Some(json!({"body": body, "source": "browser", "context": capture(url)})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{task}");
+    }
+    let (status, tasks) = call(
+        &app,
+        request(
+            Method::GET,
+            "/tasks?page=http%3A%2F%2Flocalhost%3A5173%2Forders",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tasks}");
+    let bodies: Vec<_> = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(bodies, ["Remove the ... in the button", "Align the totals"]);
+    assert_eq!(
+        tasks[0]["context"]["source"][0]["file"],
+        "src/orders/SaveButton.tsx"
+    );
+
+    let (status, body) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "x", "source": "browser", "context": {"element": {}}})),
+        ),
+    )
+    .await;
+    assert!(status.is_client_error(), "{status} {body}");
+}

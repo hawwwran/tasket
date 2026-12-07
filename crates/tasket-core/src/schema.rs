@@ -105,6 +105,11 @@ INSERT INTO projects (name, created_at)
         UNION ALL SELECT project, created_at FROM tasks
     ) WHERE project IS NOT NULL GROUP BY project;
 "#,
+    // Nothing to backfill: no client wrote a page's context before this.
+    r#"
+ALTER TABLE tasks ADD COLUMN page TEXT;
+CREATE INDEX tasks_page ON tasks (page);
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

@@ -128,6 +128,7 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
         status: ls.status,
         assignee,
         project: ls.project.map(resolve_project).transpose()?,
+        page: None,
         open: !ls.all,
     };
     let tasks = client.tasks(&query).await?;
@@ -165,6 +166,19 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
     say!("\n{}", task.body.trim_end());
     if let Some(done_when) = &task.done_when {
         say!("\nDone when: {done_when}");
+    }
+    if let Some(capture) = &task.context {
+        // The page wrote these: no escape sequences or line breaks reach the terminal.
+        say!(
+            "\nPage: {}",
+            capture.page.url.replace(char::is_control, " ")
+        );
+        if let Some(element) = &capture.element {
+            say!(
+                "Element: {}",
+                element.selector.replace(char::is_control, " ")
+            );
+        }
     }
     if let Some(result) = &task.result {
         say!("\nResult: {result}");

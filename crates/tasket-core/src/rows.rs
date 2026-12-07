@@ -39,11 +39,10 @@ fn author(agent: Option<AgentId>, name: Option<String>) -> Author {
 }
 
 pub(crate) fn task(row: &Row) -> rusqlite::Result<Task> {
+    // A context of another shape, as an older server took any JSON, reads as none rather
+    // than failing every list the task is in. The stored text stays as it is.
     let context: Option<String> = row.get(12)?;
-    let context = context
-        .map(|text| serde_json::from_str(&text))
-        .transpose()
-        .map_err(|err| rusqlite::Error::FromSqlConversionFailure(12, Type::Text, err.into()))?;
+    let context = context.and_then(|text| serde_json::from_str(&text).ok());
     Ok(Task {
         id: row.get(0)?,
         title: row.get(1)?,

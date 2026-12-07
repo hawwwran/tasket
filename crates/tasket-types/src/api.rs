@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Client, SessionSource, Source, TaskBrief, TaskDetail, TaskId,
-    TaskStatus, UnknownValue,
+    AgentId, AttachmentId, AutoTake, Capture, Client, SessionSource, Source, TaskBrief, TaskDetail,
+    TaskId, TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -66,7 +66,7 @@ pub struct NewTask {
     pub project: Option<String>,
     pub source: Source,
     #[serde(default)]
-    pub context: Option<serde_json::Value>,
+    pub context: Option<Capture>,
     /// Uploads the task takes; none may be on another task.
     #[serde(default)]
     pub attachments: Vec<AttachmentId>,
@@ -161,6 +161,10 @@ pub struct TaskQuery {
     pub assignee: Option<AgentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Only the tasks filed from this page. Its query does not count, nor its fragment
+    /// unless that is a hash router's route (`#/orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
     /// Only queued, in-progress and blocked tasks.
     #[serde(default)]
     pub open: bool,

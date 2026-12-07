@@ -179,6 +179,34 @@ fn url_prefix(input: &str) -> Result<String> {
     Ok(text.trim_end_matches('/').to_owned())
 }
 
+/// What tasks filed from one page share: its URL without query, fragment or a slash at
+/// the end, with the scheme and host in lowercase. A fragment that is a hash router's
+/// route (`#/orders`, `#!/orders`) stays: it names the page.
+pub(crate) fn page_key(url: &str) -> String {
+    let url = lowercase_origin(url.trim());
+    let (url, route) = match url.split_once('#') {
+        Some((url, fragment)) if fragment.starts_with('/') || fragment.starts_with("!/") => {
+            (url, Some(fragment))
+        }
+        Some((url, _)) => (url, None),
+        None => (url.as_str(), None),
+    };
+    let path = url
+        .split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    let route = route.map(|route| {
+        let route = route.split('?').next().unwrap_or_default();
+        route.trim_end_matches('/')
+    });
+    match route {
+        // `#/` and `#!/` are the router's root: the page itself.
+        Some(route) if !matches!(route, "" | "!") => format!("{path}/#{route}"),
+        _ => path.to_owned(),
+    }
+}
+
 /// The URL with its scheme and host in lowercase, as browsers give them, so pages and
 /// prefixes compare alike.
 fn lowercase_origin(url: &str) -> String {
@@ -242,6 +270,26 @@ mod tests {
         assert_eq!(
             lowercase_origin("HTTP://LocalHost:5173/Orders?Q=1"),
             "http://localhost:5173/Orders?Q=1"
+        );
+        assert_eq!(
+            page_key("HTTP://LocalHost:5173/Orders/?id=1#top"),
+            "http://localhost:5173/Orders"
+        );
+        assert_eq!(
+            page_key("http://localhost:4200/?v=2#/users/?tab=1"),
+            "http://localhost:4200/#/users"
+        );
+        assert_eq!(
+            page_key("http://localhost:4200#!/users"),
+            "http://localhost:4200/#!/users"
+        );
+        assert_eq!(
+            page_key("http://localhost:4200/#!/"),
+            "http://localhost:4200"
+        );
+        assert_ne!(
+            page_key("http://localhost:4200/#/orders"),
+            page_key("http://localhost:4200/#/users")
         );
     }
 }

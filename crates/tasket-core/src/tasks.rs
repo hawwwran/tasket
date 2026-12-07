@@ -33,11 +33,15 @@ impl Store {
             .context
             .as_ref()
             .map(|value| serde_json::to_string(value).expect("JSON values serialize"));
+        let page = req
+            .context
+            .as_ref()
+            .map(|capture| projects::page_key(&capture.page.url));
         let at = now();
         tx.execute(
             "INSERT INTO tasks (title, body, done_when, status, assignee, project, position, \
-             created_by_agent, created_by_name, source, context, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+             created_by_agent, created_by_name, source, context, page, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
             params![
                 title,
                 body,
@@ -49,6 +53,7 @@ impl Store {
                 author_name,
                 req.source.as_str(),
                 context,
+                page,
                 at,
             ],
         )?;
@@ -96,6 +101,10 @@ impl Store {
         if let Some(project) = &query.project {
             sql.push_str(" AND t.project = ?");
             args.push(project.clone().into());
+        }
+        if let Some(page) = query.page.as_ref().filter(|page| !page.trim().is_empty()) {
+            sql.push_str(" AND t.page = ?");
+            args.push(projects::page_key(page).into());
         }
         sql.push_str(" ORDER BY t.position, t.id");
         let mut stmt = self.conn.prepare(&sql)?;
