@@ -1110,7 +1110,9 @@ then checks that URL for updates every few hours
 - The Flatpak manifest `com.hawwwran.tasket.yaml` builds both binaries in the Freedesktop
   SDK with its rust-stable extension, as easy-player's does: cargo fetches the crates of
   the checked `Cargo.lock` during the build (`--locked`). The runtime and the SDK fall
-  under the 14-day rule like any other dependency.
+  under the 14-day rule like any other dependency. The workspace's `rust-version` is the
+  extension's Rust (1.98 in SDK 26.08), below the toolchain `rust-toolchain.toml` pins
+  for development.
 
 Done when, on this Zorin machine with the development install removed:
 
