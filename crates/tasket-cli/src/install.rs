@@ -1,7 +1,6 @@
 //! `tasket install`: sets up the Claude Code plugin and status line (plan section 10),
 //! showing every change first and making them only once the user agrees.
 
-use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -130,16 +129,9 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         say!("Nothing to do.");
         return Ok(ExitCode::SUCCESS);
     }
-    if !args.yes {
-        if !io::stdin().is_terminal() {
-            bail!(
-                "nothing changed: standard input is not a terminal to ask on; pass --yes to apply"
-            );
-        }
-        if !confirm()? {
-            say!("Nothing changed.");
-            return Ok(ExitCode::FAILURE);
-        }
+    if !output::agreed("Apply these changes?", args.yes)? {
+        say!("Nothing changed.");
+        return Ok(ExitCode::FAILURE);
     }
     let writes_plugin = planned
         .changes
@@ -196,39 +188,11 @@ fn show(planned: &Plan, home: &Path) {
     }
 }
 
-fn confirm() -> anyhow::Result<bool> {
-    let mut out = io::stdout();
-    if let Err(err) = write!(out, "Apply these changes? [y/N] ").and_then(|()| out.flush()) {
-        output::unwritable(err);
-    }
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("reading the answer")?;
-    Ok(is_yes(&answer))
-}
-
-fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
-    use super::is_yes;
     use crate::Cli;
-
-    #[test]
-    fn only_yes_applies() {
-        for answer in ["y\n", "Y", " yes \n", "YES"] {
-            assert!(is_yes(answer), "{answer:?}");
-        }
-        for answer in ["", "\n", "n", "no", "yep", "y es"] {
-            assert!(!is_yes(answer), "{answer:?}");
-        }
-    }
 
     #[test]
     fn takes_a_target_or_check_but_not_both() {

@@ -1,0 +1,531 @@
+//! The systemd user unit that runs `tasket serve` from login on. Install shows its steps
+//! first, as `tasket install` does, since one of them stops the server agents use.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use tasket_client::Client;
+use tasket_install::TasketBinary;
+use tasket_types::APP_ID;
+use tasket_types::paths::{DATA_DIR_ENV, DataDir};
+
+use super::ALREADY_RUNNING;
+use crate::output::{self, say};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How long a server gets to stop, or to answer once started.
+const WAIT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(100);
+
+/// What install does, in this order.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Write,
+    Enable,
+    /// Stops the server a client started, with this pid, and starts the service.
+    Replace(u32),
+    Start,
+    /// The service runs an older unit.
+    Restart,
+}
+
+/// The unit's file and what `systemctl` says of it.
+struct Current {
+    unit: Option<String>,
+    enabled: bool,
+    active: bool,
+    /// The pid of the server the service runs.
+    main_pid: Option<u32>,
+}
+
+pub(super) fn install(yes: bool) -> anyhow::Result<ExitCode> {
+    let tasket = lasting_tasket()?;
+    let data = data_dir()?;
+    let path = unit_path()?;
+    let unit = unit(&tasket, &absolute(&data)?)?;
+    let current = Current::read(&path)?;
+    let runtime = crate::runtime()?;
+    let server = runtime.block_on(server_pid(&data));
+    let steps = plan(&current, &unit, server);
+    if steps.is_empty() {
+        if server.is_none() || server != current.main_pid {
+            bail!(
+                "the service is installed but does not run the server; see journalctl --user \
+                 -u {}",
+                unit_name()
+            );
+        }
+        say!("Nothing to do: the service runs the server and starts it at login.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("Changes:");
+    for (at, step) in steps.iter().enumerate() {
+        say!("  {}. {}", at + 1, describe(step, &path, &tasket));
+    }
+    if !output::agreed("Apply these changes?", yes)? {
+        say!("Nothing changed.");
+        return Ok(ExitCode::FAILURE);
+    }
+    let name = unit_name();
+    for step in &steps {
+        match *step {
+            Step::Write => {
+                write(&path, &unit)?;
+                systemctl(&["daemon-reload"])?;
+            }
+            Step::Enable => systemctl(&["enable", &name])?,
+            // Read again: the server may have changed while the user read the steps.
+            Step::Replace(_) => {
+                if let Some(pid) = runtime.block_on(server_pid(&data)) {
+                    runtime.block_on(stop(pid))?;
+                }
+                systemctl(&["start", &name])?;
+            }
+            Step::Start => systemctl(&["start", &name])?,
+            Step::Restart => systemctl(&["restart", &name])?,
+        }
+    }
+    let served = runtime.block_on(wait_for_server(&data));
+    match (served, Current::read(&path)?.main_pid) {
+        (Some(pid), Some(main)) if pid == main => {
+            say!("Done. The service runs the server (pid {pid}) and starts it at every login.");
+        }
+        (Some(pid), _) => say!(
+            "Done. A client started a server (pid {pid}) at the same moment, so the service \
+             runs the server from the next login on."
+        ),
+        (None, _) => bail!("the service did not start the server; see journalctl --user -u {name}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn uninstall() -> anyhow::Result<ExitCode> {
+    let path = unit_path()?;
+    let current = Current::read(&path)?;
+    // `enable` links the unit here; with the unit's file gone, systemctl no longer knows
+    // the link and leaves it.
+    let link = path
+        .with_file_name("default.target.wants")
+        .join(unit_name());
+    let linked = fs::symlink_metadata(&link).is_ok();
+    if current.unit.is_none() && !current.enabled && !current.active && !linked {
+        say!("Nothing to do: the service is not installed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let name = unit_name();
+    if current.active {
+        systemctl(&["stop", &name])?;
+    }
+    if current.unit.is_some() {
+        if current.enabled {
+            systemctl(&["disable", &name])?;
+        }
+        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    if fs::symlink_metadata(&link).is_ok() {
+        fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
+    }
+    systemctl(&["daemon-reload"])?;
+    if current.active {
+        say!("The server stopped; the next client to need it starts one.");
+    }
+    say!("Done. The server no longer starts at login.");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn status() -> anyhow::Result<ExitCode> {
+    let data = data_dir()?;
+    let path = unit_path()?;
+    let current = Current::read(&path)?;
+    // What install would write now, or why it would refuse.
+    let wanted = lasting_tasket().and_then(|tasket| unit(&tasket, &absolute(&data)?));
+    let mut set_up = current.enabled;
+    match (&current.unit, &wanted) {
+        (None, _) => {
+            say!("Unit: not installed");
+            set_up = false;
+        }
+        (Some(unit), Ok(wanted)) if unit == wanted => say!("Unit: {}", path.display()),
+        (Some(_), Err(err)) => say!(
+            "Unit: {}; not compared with what install writes, as {err:#}",
+            path.display()
+        ),
+        (Some(_), Ok(_)) => {
+            say!(
+                "Unit: {}, which differs from what tasket service install writes now; \
+                 install updates it",
+                path.display()
+            );
+            set_up = false;
+        }
+    }
+    say!(
+        "Starts at login: {}",
+        if current.enabled { "yes" } else { "no" }
+    );
+    match (
+        crate::runtime()?.block_on(server_pid(&data)),
+        current.main_pid,
+    ) {
+        (Some(pid), Some(main)) if pid == main => say!("Server: run by the service, pid {pid}"),
+        (Some(pid), _) => {
+            say!("Server: started by a client, pid {pid}");
+            set_up = false;
+        }
+        (None, _) => {
+            say!("Server: not running");
+            set_up = false;
+        }
+    }
+    Ok(if set_up {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn plan(current: &Current, unit: &str, server: Option<u32>) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let rewrite = current.unit.as_deref() != Some(unit);
+    if rewrite {
+        steps.push(Step::Write);
+    }
+    if !current.enabled {
+        steps.push(Step::Enable);
+    }
+    if current.active {
+        if rewrite {
+            steps.push(Step::Restart);
+        }
+    } else {
+        steps.push(server.map_or(Step::Start, Step::Replace));
+    }
+    steps
+}
+
+fn describe(step: &Step, path: &Path, tasket: &Path) -> String {
+    match step {
+        Step::Write => format!(
+            "Write {}: it runs {} serve from login on, and again if the server fails",
+            path.display(),
+            tasket.display()
+        ),
+        Step::Enable => "Enable it, so the server starts at login".into(),
+        Step::Replace(pid) => format!(
+            "Stop the server a client started (pid {pid}) and start the service in its \
+             place; agents and the app reconnect by themselves"
+        ),
+        Step::Start => "Start the service".into(),
+        Step::Restart => "Restart the service, so it runs the new unit".into(),
+    }
+}
+
+fn unit_name() -> String {
+    format!("{APP_ID}.service")
+}
+
+/// Where `systemctl --user` finds the user's own units.
+fn unit_path() -> anyhow::Result<PathBuf> {
+    let dirs = directories::BaseDirs::new().context("no home directory to keep the unit in")?;
+    Ok(dirs.config_dir().join("systemd/user").join(unit_name()))
+}
+
+/// The unit for `tasket`, serving `data_dir`. The data dir is spelled out, as the user
+/// manager's environment (`XDG_DATA_HOME`) may differ from the shell's.
+fn unit(tasket: &Path, data_dir: &Path) -> anyhow::Result<String> {
+    let mut text = String::from(
+        "# Written by `tasket service install`; `tasket service uninstall` removes it.\n\
+         [Unit]\n\
+         Description=Tasket, the task queue for coding agents\n\
+         \n\
+         [Service]\n",
+    );
+    text.push_str(&format!(
+        "ExecStart={} serve\n",
+        quoted(utf8(tasket)?, true)?
+    ));
+    let assignment = format!("{DATA_DIR_ENV}={}", utf8(data_dir)?);
+    text.push_str(&format!("Environment={}\n", quoted(&assignment, false)?));
+    text.push_str(&format!(
+        "Restart=on-failure\n\
+         RestartSec=2\n\
+         # A server a client started holds the data dir; the service runs it from the next\n\
+         # login on.\n\
+         RestartPreventExitStatus={ALREADY_RUNNING}\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n"
+    ));
+    Ok(text)
+}
+
+fn utf8(path: &Path) -> anyhow::Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not UTF-8, which a unit file needs", path.display()))
+}
+
+/// A word of a unit file, quoted with systemd's escapes so a path with spaces or quotes
+/// survives. `%` starts a specifier anywhere, `$` a variable on a command line.
+fn quoted(word: &str, command_line: bool) -> anyhow::Result<String> {
+    if word.chars().any(char::is_control) {
+        bail!("{word:?} holds a control character, which a unit file cannot");
+    }
+    let mut out = String::from("\"");
+    for c in word.chars() {
+        match c {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            '$' if command_line => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    Ok(out)
+}
+
+fn write(path: &Path, unit: &str) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    fs::write(path, unit).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The `tasket` the unit runs: one that lasts, as the unit outlives this command, and of
+/// this version. Another version may serve another API, or end otherwise when it finds
+/// the data dir locked.
+fn lasting_tasket() -> anyhow::Result<PathBuf> {
+    let running = std::env::current_exe().ok();
+    let tasket = TasketBinary::from_env(running.as_deref());
+    if let Some((path, reported)) = tasket
+        .path()
+        .zip(tasket.mismatched_version(running.as_deref(), VERSION))
+    {
+        bail!(
+            "{} reports version {reported}, not {VERSION} like this tasket; install this \
+             version first",
+            path.display()
+        );
+    }
+    match tasket {
+        TasketBinary::Found(path) => Ok(path),
+        TasketBinary::OnlyTemporary(path) => bail!(
+            "{} does not last (it is in a cargo target dir or an AppImage mount), and no \
+             tasket is on PATH; install tasket first",
+            path.display()
+        ),
+        TasketBinary::NotFound => bail!("found no tasket binary for the service to run"),
+    }
+}
+
+fn data_dir() -> anyhow::Result<DataDir> {
+    DataDir::locate().context("no home directory to keep Tasket's data in")
+}
+
+fn absolute(data: &DataDir) -> anyhow::Result<PathBuf> {
+    std::path::absolute(data.path()).context("resolving the data dir")
+}
+
+impl Current {
+    fn read(path: &Path) -> anyhow::Result<Self> {
+        let unit = match fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
+        };
+        let name = unit_name();
+        let shown = systemctl_output(&["show", "--property=ActiveState,MainPID", &name])?;
+        let property = |key: &str| {
+            shown
+                .lines()
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+                .unwrap_or_default()
+        };
+        Ok(Self {
+            unit,
+            enabled: systemctl_says_yes(&["is-enabled", "--quiet", &name])?,
+            // Also while it waits to restart a server that failed, which comes back, and
+            // while it stops its own.
+            active: matches!(
+                property("ActiveState"),
+                "active" | "activating" | "reloading" | "deactivating"
+            ),
+            main_pid: property("MainPID").parse().ok().filter(|&pid| pid != 0),
+        })
+    }
+}
+
+fn run_systemctl(args: &[&str]) -> anyhow::Result<Output> {
+    Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .output()
+        .context("running systemctl --user; the service needs systemd")
+}
+
+fn systemctl(args: &[&str]) -> anyhow::Result<()> {
+    let ran = run_systemctl(args)?;
+    if !ran.status.success() {
+        bail!(
+            "systemctl --user {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&ran.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// For `is-enabled` and `is-active`, which answer with their exit status.
+fn systemctl_says_yes(args: &[&str]) -> anyhow::Result<bool> {
+    Ok(run_systemctl(args)?.status.success())
+}
+
+/// Fails when systemctl does, for example with no user manager to reach (an ssh session
+/// without lingering): reading that as "not installed" would mislead.
+fn systemctl_output(args: &[&str]) -> anyhow::Result<String> {
+    let ran = run_systemctl(args)?;
+    if !ran.status.success() {
+        bail!(
+            "systemctl --user {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&ran.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
+}
+
+/// The pid of the server answering for this data dir, if one runs.
+async fn server_pid(data: &DataDir) -> Option<u32> {
+    let client = Client::connect(data).await.ok()?;
+    client.health().await.ok().map(|health| health.pid)
+}
+
+async fn wait_for_server(data: &DataDir) -> Option<u32> {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if let Some(pid) = server_pid(data).await {
+            return Some(pid);
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    None
+}
+
+/// Stops the server a client started, and waits until it has ended and so let go of the
+/// data dir's lock: a service started before then would find it held and end.
+async fn stop(pid: u32) -> anyhow::Result<()> {
+    let stopped = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .context("running kill")?;
+    // One that ended by itself in the meantime counts as stopped.
+    if !stopped.success() && !ended(pid) {
+        bail!("could not stop the server (pid {pid})");
+    }
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if ended(pid) {
+            return Ok(());
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    bail!(
+        "the server (pid {pid}) did not stop within {} s",
+        WAIT.as_secs()
+    )
+}
+
+/// Whether the process is gone or a zombie, which has closed its files. Not by taking
+/// the lock to test it: a client starting a server at that moment would find it held.
+fn ended(pid: u32) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The state follows the command name, which is in parentheses and may hold any.
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn current(unit: Option<&str>, enabled: bool, active: bool) -> Current {
+        Current {
+            unit: unit.map(Into::into),
+            enabled,
+            active,
+            main_pid: active.then_some(7),
+        }
+    }
+
+    #[test]
+    fn the_unit_quotes_what_systemd_would_read_otherwise() {
+        let text = unit(
+            Path::new("/home/a b/bin/my\"tasket%$x"),
+            Path::new("/data/50% $off"),
+        )
+        .unwrap();
+        assert!(
+            text.contains("\nExecStart=\"/home/a b/bin/my\\\"tasket%%$$x\" serve\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nEnvironment=\"TASKET_DATA_DIR=/data/50%% $off\"\n"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("\nRestartPreventExitStatus={ALREADY_RUNNING}\n")));
+        assert!(unit(Path::new("/bin/tas\nket"), Path::new("/data")).is_err());
+    }
+
+    #[test]
+    fn a_process_has_ended_once_it_is_a_zombie() {
+        assert!(!ended(std::process::id()));
+        let mut child = Command::new("true").spawn().unwrap();
+        // Not waited for yet, so it stays a zombie once it exits.
+        let deadline = Instant::now() + WAIT;
+        while !ended(child.id()) {
+            assert!(Instant::now() < deadline, "true never ended");
+            std::thread::sleep(POLL);
+        }
+        child.wait().unwrap();
+        assert!(ended(child.id()));
+    }
+
+    #[test]
+    fn the_unit_is_named_for_the_app() {
+        assert_eq!(unit_name(), "com.hawwwran.tasket.service");
+    }
+
+    #[test]
+    fn install_does_only_what_is_missing() {
+        let unit = "the unit";
+        let fresh = current(None, false, false);
+        assert_eq!(
+            plan(&fresh, unit, None),
+            [Step::Write, Step::Enable, Step::Start]
+        );
+        assert_eq!(
+            plan(&fresh, unit, Some(42)),
+            [Step::Write, Step::Enable, Step::Replace(42)]
+        );
+        assert_eq!(plan(&current(Some(unit), true, true), unit, Some(7)), []);
+        assert_eq!(
+            plan(&current(Some("an older unit"), true, true), unit, Some(7)),
+            [Step::Write, Step::Restart]
+        );
+        assert_eq!(
+            plan(&current(Some(unit), true, false), unit, None),
+            [Step::Start]
+        );
+    }
+}

@@ -145,7 +145,18 @@ and check the lock files for transitive releases.
   process means a crash there never takes the queue down.
 - **How it starts:**
   - `tasket service install` registers it to start at login: a systemd user unit on Linux,
-    a LaunchAgent on macOS, a logon task on Windows.
+    a LaunchAgent on macOS, a logon task on Windows. On Linux the unit is
+    `com.hawwwran.tasket.service` in `~/.config/systemd/user`, running the `tasket` that
+    lasts (the one on `PATH` rather than a cargo `target/` dir) with the data dir spelled
+    out, since the user manager's environment may differ from the shell's, and restarting
+    it when it fails. Install stops a server a client started and starts the service in its place;
+    it shows these steps first and applies them once the user agrees, as `tasket install`
+    does. A `tasket serve` that finds the data dir locked ends with status 75, which the
+    unit does not restart on, so a client that starts a server in that moment does not
+    send the service into a loop: the service runs the server from the next login on.
+    `tasket service status` says whether the server starts at login and who runs it.
+    Uninstall acts without asking, as its help says the server stops: the next client to
+    need one starts it again.
   - Without that, the first `tasket mcp` bridge or `tasket-app` to find no server starts one
     detached. That is enough for Phase 1.
 - One server per user. It takes a lock file in the data dir. Clients find it through the
@@ -992,8 +1003,8 @@ Found during the run:
 - `tasket-app` with the queue, task and agents views, keyboard navigation, and
   single-instance focus.
 - Desktop notifications from the server.
-- `tasket service install` for Linux (systemd user unit). macOS and Windows variants are
-  written now and tested in Phase 6.
+- `tasket service install` for Linux (systemd user unit). The macOS and Windows variants
+  wait for Phase 6, since Linux comes first.
 - The `.desktop` entry and icon.
 - The integrations banner and view (section 10), for Claude Code; Codex joins in Phase 4.
 - Written for Phase 3b's layout from the start: `tasket` on the host in
@@ -1140,7 +1151,8 @@ Starts once Ubuntu and Zorin work completely (Phase 3b). Linux ships as the Flat
 - CI builds for macOS and Windows with cargo-packager (dmg, NSIS or MSI).
 - The extension through the Chrome Web Store, unlisted: without enterprise policy,
   neither OS installs one hosted anywhere else.
-- The service install, paths, hook commands and status line tested on macOS and Windows
+- `tasket service install` for macOS (a LaunchAgent) and Windows (a logon task, which must
+  not open a console window). Paths, hook commands and the status line tested there
   (PowerShell, no bash).
 - `tasket install` on all three.
 - Decide whether the macOS build is signed and notarised. Unsigned apps need a manual

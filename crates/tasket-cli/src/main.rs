@@ -7,6 +7,7 @@ mod open;
 mod output;
 mod process;
 mod project;
+mod service;
 mod statusline;
 mod user;
 
@@ -82,13 +83,20 @@ enum Command {
     /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
     /// set up where.
     Install(install::Install),
+    /// Start the server at login, with a systemd user unit.
+    Service(service::Service),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match cli.command {
-        // Needs no server, and `--check` has an exit code of its own.
+        // These need no server and have exit codes of their own.
         Command::Install(install) => install::run(install),
+        Command::Service(service) => service::run(service),
+        Command::Serve {
+            port,
+            no_notifications,
+        } => data_dir().and_then(|data| serve(data, port, !no_notifications)),
         command => run(command).map(|()| ExitCode::SUCCESS),
     };
     match outcome {
@@ -102,10 +110,6 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::Serve {
-            port,
-            no_notifications,
-        } => serve(data_dir()?, port, !no_notifications),
         // These two run inside the user's Claude Code session, which a failure here
         // must not disturb: the hook reports it, the status line says it is offline.
         Command::Hook { event } => {
@@ -165,11 +169,12 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Serve { .. }
         | Command::Hook { .. }
         | Command::Statusline
-        | Command::Install(_) => unreachable!("main and run handle these"),
+        | Command::Install(_)
+        | Command::Service(_) => unreachable!("main and run handle these"),
     }
 }
 
-fn serve(data: DataDir, port: u16, notifications: bool) -> anyhow::Result<()> {
+fn serve(data: DataDir, port: u16, notifications: bool) -> anyhow::Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
@@ -182,6 +187,12 @@ fn serve(data: DataDir, port: u16, notifications: bool) -> anyhow::Result<()> {
         port,
         notifications,
     };
-    runtime.block_on(tasket_server::serve(config))?;
-    Ok(())
+    match runtime.block_on(tasket_server::serve(config)) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(err @ tasket_server::ServeError::AlreadyRunning(_)) => {
+            eprintln!("tasket: {err}");
+            Ok(ExitCode::from(service::ALREADY_RUNNING))
+        }
+        Err(err) => Err(err.into()),
+    }
 }
