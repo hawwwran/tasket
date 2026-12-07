@@ -11,6 +11,7 @@ use tasket_types::{
     Task, TaskId, TaskQuery, TaskStatus, Turn,
 };
 
+use crate::output::say;
 use crate::project::project_of;
 
 #[derive(Args)]
@@ -77,7 +78,7 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
         (None, Some(project)) => format!("for {project}"),
         (None, None) => "unassigned".into(),
     };
-    println!("#{} queued {whose}: {}", task.id, task.title);
+    say!("#{} queued {whose}: {}", task.id, task.title);
     Ok(())
 }
 
@@ -94,7 +95,7 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
     };
     let tasks = client.tasks(&query).await?;
     if tasks.is_empty() {
-        println!("No tasks.");
+        say!("No tasks.");
         return Ok(());
     }
     let rows: Vec<[String; 4]> = tasks
@@ -115,8 +116,8 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
 pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
     let detail = client.task(id).await?;
     let task = &detail.task;
-    println!("#{} {}", task.id, task.title);
-    println!(
+    say!("#{} {}", task.id, task.title);
+    say!(
         "{} · {} · from {} via {}, {}",
         status_label(task.status),
         owner(task),
@@ -124,12 +125,12 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
         task.source,
         ago(task.created_at)
     );
-    println!("\n{}", task.body.trim_end());
+    say!("\n{}", task.body.trim_end());
     if let Some(done_when) = &task.done_when {
-        println!("\nDone when: {done_when}");
+        say!("\nDone when: {done_when}");
     }
     if let Some(result) = &task.result {
-        println!("\nResult: {result}");
+        say!("\nResult: {result}");
     }
     for comment in &detail.comments {
         let kind = match comment.kind {
@@ -137,7 +138,7 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
             CommentKind::Question => " asks",
             CommentKind::Answer => " answers",
         };
-        println!(
+        say!(
             "\n{}{kind}, {}:\n{}",
             comment.author.name(),
             ago(comment.created_at),
@@ -166,9 +167,9 @@ pub(crate) async fn comment(client: &Client, id: TaskId, text: &str) -> anyhow::
         .is_some_and(|comment| comment.kind == CommentKind::Answer);
     if answered {
         let whose = task.assignee_name.as_deref().unwrap_or("the pool");
-        println!("Answered: #{} is first in {whose}'s queue again.", task.id);
+        say!("Answered: #{} is first in {whose}'s queue again.", task.id);
     } else {
-        println!("Comment added to #{}.", task.id);
+        say!("Comment added to #{}.", task.id);
     }
     Ok(())
 }
@@ -176,7 +177,7 @@ pub(crate) async fn comment(client: &Client, id: TaskId, text: &str) -> anyhow::
 pub(crate) async fn agents(client: &Client, all: bool) -> anyhow::Result<()> {
     let agents = client.agents(&AgentQuery { ended: all }).await?;
     if agents.is_empty() {
-        println!("No agents.");
+        say!("No agents.");
         return Ok(());
     }
     let rows: Vec<[String; 4]> = agents.iter().map(agent_row).collect();
@@ -192,12 +193,12 @@ pub(crate) async fn set_paused(client: &Client, name: &str, paused: bool) -> any
     };
     let agent = client.update_agent(agent.agent.id, &patch).await?.agent;
     if paused {
-        println!(
+        say!(
             "{} is paused: it finishes its current task and takes nothing new.",
             agent.name
         );
     } else {
-        println!("{} takes tasks again.", agent.name);
+        say!("{} takes tasks again.", agent.name);
     }
     Ok(())
 }
@@ -213,7 +214,7 @@ pub(crate) async fn auto(client: &Client, name: &str, scope: AutoTake) -> anyhow
         AutoTake::Named => "only tasks queued for it",
         AutoTake::NamedAndProject => "tasks queued for it, then its project's unassigned ones",
     };
-    println!("{} takes {what}.", agent.name);
+    say!("{} takes {what}.", agent.name);
     Ok(())
 }
 
@@ -293,7 +294,7 @@ fn print_table<const N: usize>(rows: &[[String; N]]) {
                 line.push_str(&format!("{cell:<width$}  "));
             }
         }
-        println!("{}", line.trim_end());
+        say!("{}", line.trim_end());
     }
 }
 

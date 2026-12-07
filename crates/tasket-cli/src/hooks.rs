@@ -2,7 +2,7 @@
 //! spikes 1 and 2). Each reads the hook's JSON on standard input. A hook must never break
 //! the user's session, so a failure goes to standard error and the exit code stays 0.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -183,7 +183,8 @@ fn print_context(event: &str, text: &str) {
             "additionalContext": text,
         }
     });
-    println!("{output}");
+    // A hook exits 0 whatever happens; a closed pipe means Claude Code no longer reads.
+    let _ = writeln!(std::io::stdout(), "{output}");
 }
 
 /// Whether the turn ended by asking the user something: its last non-empty line ends

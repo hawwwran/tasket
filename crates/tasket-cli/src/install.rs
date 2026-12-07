@@ -13,6 +13,8 @@ use tasket_install::{
 };
 use tasket_types::paths::DataDir;
 
+use crate::output::{self, say};
+
 /// The plugin is current when it carries this version.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -84,10 +86,10 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
 
     if args.check {
         for line in report.lines() {
-            println!("{line}");
+            say!("{line}");
         }
         if let Some((path, reported)) = &mismatch {
-            println!(
+            say!(
                 "{} reports version {reported}, not {VERSION} like this tasket",
                 path.display()
             );
@@ -125,7 +127,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
                 "nothing Install can change, but Tasket is not set up; see tasket install --check"
             );
         }
-        println!("Nothing to do.");
+        say!("Nothing to do.");
         return Ok(ExitCode::SUCCESS);
     }
     if !args.yes {
@@ -135,7 +137,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
             );
         }
         if !confirm()? {
-            println!("Nothing changed.");
+            say!("Nothing changed.");
             return Ok(ExitCode::FAILURE);
         }
     }
@@ -171,34 +173,34 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
             planned.changes.len()
         );
     }
-    println!(
-        "Done. Claude Code sessions load the plugin when they start, or after /reload-plugins."
-    );
+    say!("Done. Claude Code sessions load the plugin when they start, or after /reload-plugins.");
     Ok(ExitCode::SUCCESS)
 }
 
 fn show(planned: &Plan, home: &Path) {
     if !planned.changes.is_empty() {
-        println!("Changes:");
+        say!("Changes:");
         for (at, change) in planned.changes.iter().enumerate() {
-            println!("  {}. {}", at + 1, change.describe(home));
+            say!("  {}. {}", at + 1, change.describe(home));
         }
     }
     if !planned.skipped.is_empty() {
-        println!("Left alone:");
+        say!("Left alone:");
         for skip in &planned.skipped {
             let hint = match skip {
                 Skip::StatusLineTaken { .. } => "; --replace-status-line replaces it",
                 _ => "",
             };
-            println!("  - {}{hint}", skip.describe(home));
+            say!("  - {}{hint}", skip.describe(home));
         }
     }
 }
 
 fn confirm() -> anyhow::Result<bool> {
-    print!("Apply these changes? [y/N] ");
-    io::stdout().flush()?;
+    let mut out = io::stdout();
+    if let Err(err) = write!(out, "Apply these changes? [y/N] ").and_then(|()| out.flush()) {
+        output::unwritable(err);
+    }
     let mut answer = String::new();
     io::stdin()
         .lock()

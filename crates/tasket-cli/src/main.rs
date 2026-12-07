@@ -3,6 +3,7 @@
 mod bridge;
 mod hooks;
 mod install;
+mod output;
 mod process;
 mod project;
 mod statusline;
@@ -16,6 +17,8 @@ use clap::{Parser, Subcommand};
 use tasket_client::Client;
 use tasket_types::paths::DataDir;
 use tasket_types::{AutoTake, DEFAULT_PORT, TaskId};
+
+use crate::output::say;
 
 #[derive(Parser)]
 #[command(
@@ -104,7 +107,7 @@ fn run(command: Command) -> anyhow::Result<()> {
                 .map_or_else(statusline::offline, |(data, runtime)| {
                     runtime.block_on(statusline::line(&data))
                 });
-            println!("{line}");
+            say!("{line}");
             Ok(())
         }
         command => runtime()?.block_on(connected(command, data_dir()?, current_exe()?)),
