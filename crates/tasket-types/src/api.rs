@@ -127,6 +127,30 @@ pub struct Complete {
     pub by: Option<AgentId>,
 }
 
+/// Body of `POST /projects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProject {
+    pub name: String,
+    #[serde(default)]
+    pub urls: Vec<String>,
+}
+
+/// Body of `PATCH /projects/{name}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPatch {
+    /// Replaces its URL prefixes. A prefix another project has moves to this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urls: Option<Vec<String>>,
+}
+
+/// Query of `GET /projects`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectQuery {
+    /// Only the project this page belongs to: the one with the longest URL prefix of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// Query of `GET /tasks`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskQuery {

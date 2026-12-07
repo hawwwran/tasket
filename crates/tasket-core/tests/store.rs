@@ -1,8 +1,8 @@
 use tasket_core::{CoreError, Replay, Store};
 use tasket_types::{
     AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, NewComment,
-    NewTask, Place, ProcessRef, RegisterAgent, SessionSource, Source, TaskPatch, TaskQuery,
-    TaskStatus, Turn,
+    NewProject, NewTask, Place, ProcessRef, ProjectPatch, RegisterAgent, SessionSource, Source,
+    TaskPatch, TaskQuery, TaskStatus, Turn,
 };
 
 fn store() -> Store {
@@ -658,4 +658,101 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
             },
         )
         .unwrap();
+}
+
+#[test]
+fn projects_come_from_agents_and_tasks_and_map_pages() {
+    let mut store = store();
+    register(&mut store, "s1", Some("shop-web"));
+    add(&mut store, "Fix the docs", None, Some("docs"));
+    let names: Vec<_> = store
+        .projects()
+        .unwrap()
+        .into_iter()
+        .map(|project| project.name)
+        .collect();
+    assert_eq!(names, ["docs", "shop-web"]);
+    let announced = store
+        .take_events()
+        .into_iter()
+        .filter(|event| matches!(event.change, Change::Project { .. }))
+        .count();
+    assert_eq!(announced, 2);
+    register(&mut store, "s2", Some("shop-web"));
+    assert!(
+        !store
+            .take_events()
+            .iter()
+            .any(|event| matches!(event.change, Change::Project { .. })),
+        "a known project is announced once"
+    );
+
+    let admin = store
+        .create_project(&NewProject {
+            name: "admin".into(),
+            urls: vec!["http://localhost:5173/admin/".into()],
+        })
+        .unwrap();
+    assert_eq!(admin.urls, ["http://localhost:5173/admin"]);
+    assert!(matches!(
+        store.create_project(&NewProject {
+            name: "admin".into(),
+            urls: Vec::new(),
+        }),
+        Err(CoreError::Conflict(_))
+    ));
+    let shop = store
+        .update_project(
+            "shop-web",
+            &ProjectPatch {
+                urls: Some(vec!["HTTP://LOCALHOST:5173".into()]),
+            },
+        )
+        .unwrap();
+    assert_eq!(shop.urls, ["http://localhost:5173"]);
+
+    let owner = |store: &Store, url: &str| {
+        store
+            .project_for_url(url)
+            .unwrap()
+            .map(|project| project.name)
+    };
+    assert_eq!(
+        owner(&store, "http://localhost:5173/orders").as_deref(),
+        Some("shop-web")
+    );
+    assert_eq!(
+        owner(&store, "http://localhost:5173/admin/users").as_deref(),
+        Some("admin")
+    );
+    assert_eq!(owner(&store, "http://localhost:3000/"), None);
+
+    // The prefix moves: the latest mapping wins, and both projects are announced.
+    store.take_events();
+    store
+        .update_project(
+            "docs",
+            &ProjectPatch {
+                urls: Some(vec!["http://localhost:5173".into()]),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        owner(&store, "http://localhost:5173/orders").as_deref(),
+        Some("docs")
+    );
+    let announced: Vec<_> = store
+        .take_events()
+        .into_iter()
+        .filter_map(|event| match event.change {
+            Change::Project { project } => Some((project.name, project.urls.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [("docs".into(), 1), ("shop-web".into(), 0)]);
+    assert!(
+        store
+            .update_project("nope", &ProjectPatch::default())
+            .is_err()
+    );
 }

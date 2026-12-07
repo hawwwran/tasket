@@ -9,6 +9,7 @@ mod agents;
 mod attachments;
 mod names;
 mod pairings;
+mod projects;
 mod rows;
 mod schema;
 mod tasks;

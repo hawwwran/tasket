@@ -1,5 +1,6 @@
-//! What a directory's project is called until projects get their own table: the name
-//! of its git root, else of the directory itself.
+//! What a directory's project is called: the name of its git root, else of the
+//! directory itself. Tasks and agents carry that name, and the server's projects table
+//! is keyed by it.
 
 use std::path::Path;
 

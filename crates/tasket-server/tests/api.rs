@@ -531,3 +531,70 @@ async fn a_task_takes_an_uploaded_image() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn a_page_finds_its_project() {
+    let app = app();
+    let (status, created) = call(
+        &app,
+        request(
+            Method::POST,
+            "/projects",
+            Some(json!({"name": "shop web", "urls": ["http://localhost:5173/"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["urls"], json!(["http://localhost:5173"]));
+    let (status, _) = call(
+        &app,
+        request(Method::POST, "/projects", Some(json!({"name": "shop web"}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (_, found) = call(
+        &app,
+        request(
+            Method::GET,
+            "/projects?url=http%3A%2F%2Flocalhost%3A5173%2Forders",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(found[0]["name"], "shop web");
+    let (_, none) = call(
+        &app,
+        request(Method::GET, "/projects?url=https%3A%2F%2Fexample.org", None),
+    )
+    .await;
+    assert_eq!(none, json!([]));
+
+    let (status, patched) = call(
+        &app,
+        request(
+            Method::PATCH,
+            "/projects/shop%20web",
+            Some(json!({"urls": ["https://staging.example.org"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["urls"], json!(["https://staging.example.org"]));
+    let (status, body) = call(
+        &app,
+        request(Method::PATCH, "/projects/nope", Some(json!({"urls": []}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = call(
+        &app,
+        request(
+            Method::POST,
+            "/projects",
+            Some(json!({"name": "x", "urls": ["localhost:5173"]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}

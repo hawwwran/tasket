@@ -384,7 +384,7 @@ user's reply, newest last.
 | `attachments` | id, task (none until a task takes the upload), mime type, size, created; the file is `attachments/<id>.<ext>` |
 | `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), last_seen, created, ended |
 | `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
-| `projects` | id, root path, name, URL patterns (origins and path prefixes the browser tool maps to it) |
+| `projects` | name (the key: what tasks and agents carry, their git root's directory name), URL prefixes (origins with an optional path; each belongs to one project), created |
 | `events` | id, time, kind, payload: feeds the SSE stream with `Last-Event-ID` resume, and the history |
 
 ### Questions on a task
@@ -426,7 +426,8 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
   turn ended (the answer may hand over the next task), the session ended
 - `POST /pair` (no token; section 4); `POST /pair/codes`; `GET /pairings`;
   `DELETE /pairings/{id}`
-- `GET, POST, PATCH /projects`
+- `GET, POST /projects` (`?url=` gives the project the page belongs to);
+  `PATCH /projects/{name}` (its URL prefixes)
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
   the whole entity for every change. A client resumes with `Last-Event-ID`; `reload`
@@ -511,7 +512,9 @@ know. Pairing tells the extension the port.
 
 Projects: an origin (plus an optional path prefix) maps to a project. The first time a task
 is filed from a new origin, the panel asks which project it belongs to. The mapping orders
-the agent list and fills `task.project`.
+the agent list and fills `task.project`. The longest prefix of a page wins, and mapping a
+prefix to another project moves it there. The server lists every project a task or agent
+has named.
 
 ### Source location with React 19
 

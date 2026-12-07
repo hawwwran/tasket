@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, AgentId, Comment, EventId, Millis, Task};
+use crate::{Agent, AgentId, Comment, EventId, Millis, Project, Task};
 
 /// One entry of the server's event stream (`GET /events`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,5 +28,8 @@ pub enum Change {
     /// id themselves, as the server sends no event for each of them.
     AgentForgotten {
         id: AgentId,
+    },
+    Project {
+        project: Project,
     },
 }

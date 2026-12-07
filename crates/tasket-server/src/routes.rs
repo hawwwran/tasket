@@ -9,12 +9,12 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::ORIGIN;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, MAX_ATTACHMENT,
-    NewComment, NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing, PairingId,
-    ProcessQuery, ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
-    TaskPatch, TaskQuery,
+    NewComment, NewProject, NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing,
+    PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery, RegisterAgent,
+    StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
 
 use crate::attachments;
@@ -51,6 +51,8 @@ pub(crate) fn routes() -> Router<AppState> {
             post(attachments::upload).layer(DefaultBodyLimit::max(MAX_ATTACHMENT)),
         )
         .route("/attachments/{id}", get(attachments::download))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{name}", patch(update_project))
         .route("/pair", post(pair))
         .route("/pair/codes", post(pair_code))
         .route("/pairings", get(pairings))
@@ -120,6 +122,38 @@ async fn complete(
 ) -> Reply<Task> {
     state
         .run(move |store| store.complete(id, &req))
+        .await
+        .map(Json)
+}
+
+async fn list_projects(
+    State(state): State<AppState>,
+    Params(query): Params<ProjectQuery>,
+) -> Reply<Vec<Project>> {
+    state
+        .run(move |store| match &query.url {
+            Some(url) => Ok(store.project_for_url(url)?.into_iter().collect()),
+            None => store.projects(),
+        })
+        .await
+        .map(Json)
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    Body(req): Body<NewProject>,
+) -> Result<(StatusCode, Json<Project>), Failure> {
+    let project = state.run(move |store| store.create_project(&req)).await?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Segments(name): Segments<String>,
+    Body(patch): Body<ProjectPatch>,
+) -> Reply<Project> {
+    state
+        .run(move |store| store.update_project(&name, &patch))
         .await
         .map(Json)
 }

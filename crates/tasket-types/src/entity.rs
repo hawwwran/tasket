@@ -42,7 +42,7 @@ pub struct Task {
     pub status: TaskStatus,
     pub assignee: Option<AgentId>,
     pub assignee_name: Option<String>,
-    /// Root path of the project the task belongs to.
+    /// The project the task belongs to: the name of its git root's directory.
     pub project: Option<String>,
     /// Queue order: lower comes first.
     pub position: f64,
@@ -105,6 +105,17 @@ pub struct Attachment {
     pub created_at: Millis,
 }
 
+/// A project agents work in, by the name tasks and agents carry, with the pages that
+/// belong to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    /// URL prefixes, an origin with maybe a path, of its pages; the browser extension
+    /// files a task from one of them for this project's agents.
+    pub urls: Vec<String>,
+    pub created_at: Millis,
+}
+
 /// A browser extension the user paired: the server answers requests from its origin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pairing {
@@ -123,7 +134,7 @@ pub struct Agent {
     /// The client's session id; unique per client.
     pub session_key: String,
     pub cwd: Option<String>,
-    /// Root path of the project the agent works in.
+    /// The project the agent works in: the name of its git root's directory.
     pub project: Option<String>,
     /// One line on what the agent works on.
     pub note: Option<String>,

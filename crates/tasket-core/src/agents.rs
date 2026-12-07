@@ -8,7 +8,7 @@ use tasket_types::{
 
 use crate::rows::{self, AGENT_SELECT};
 use crate::tasks::{set_turn, task_change};
-use crate::{CoreError, Result, Store, names, non_empty, now, record};
+use crate::{CoreError, Result, Store, names, non_empty, now, projects, record};
 
 impl Store {
     /// Registers a session, or refreshes the agent it already has. Idempotent.
@@ -76,6 +76,9 @@ impl Store {
                 tx.last_insert_rowid()
             }
         };
+        if let Some(project) = project {
+            projects::note_in(&tx, project, &mut out)?;
+        }
         let agent = rows::get_agent(&tx, id)?;
         record(
             &tx,

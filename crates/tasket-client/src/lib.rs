@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, Attachment, AttachmentId, Claim,
-    Client as AgentClient, Complete, Health, NewComment, NewTask, NextRequest, PairCode, Pairing,
-    PairingId, ProcessQuery, RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail,
-    TaskId, TaskPatch, TaskQuery,
+    Client as AgentClient, Complete, Health, NewComment, NewProject, NewTask, NextRequest,
+    PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch, ProjectQuery, RegisterAgent,
+    ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -155,6 +155,18 @@ impl Client {
 
     pub async fn next(&self, req: &NextRequest) -> Result<Claim> {
         reply(self.request(Method::POST, &["tasks", "next"]).json(req)).await
+    }
+
+    pub async fn projects(&self, query: &ProjectQuery) -> Result<Vec<Project>> {
+        reply(self.request(Method::GET, &["projects"]).query(query)).await
+    }
+
+    pub async fn create_project(&self, req: &NewProject) -> Result<Project> {
+        reply(self.request(Method::POST, &["projects"]).json(req)).await
+    }
+
+    pub async fn update_project(&self, name: &str, patch: &ProjectPatch) -> Result<Project> {
+        reply(self.request(Method::PATCH, &["projects", name]).json(patch)).await
     }
 
     pub async fn agents(&self, query: &AgentQuery) -> Result<Vec<AgentView>> {

@@ -9,8 +9,8 @@ use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
     AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, MAX_ATTACHMENT, MAX_TASK_IMAGE_BYTES,
-    MAX_TASK_IMAGES, Millis, NewComment, NewTask, PairingId, Source, Task, TaskId, TaskQuery,
-    TaskStatus, Turn,
+    MAX_TASK_IMAGES, Millis, NewComment, NewTask, PairingId, ProjectQuery, Source, Task, TaskId,
+    TaskQuery, TaskStatus, Turn,
 };
 
 use crate::output::say;
@@ -230,6 +230,29 @@ pub(crate) async fn agents(client: &Client, all: bool) -> anyhow::Result<()> {
     }
     let rows: Vec<[String; 4]> = agents.iter().map(agent_row).collect();
     print_table(&rows);
+    Ok(())
+}
+
+pub(crate) async fn projects(client: &Client) -> anyhow::Result<()> {
+    let projects = client.projects(&ProjectQuery::default()).await?;
+    if projects.is_empty() {
+        say!("No projects.");
+    }
+    let width = projects
+        .iter()
+        .map(|project| project.name.chars().count())
+        .max();
+    for project in &projects {
+        let urls = match project.urls.as_slice() {
+            [] => "no pages".to_owned(),
+            urls => urls.join(", "),
+        };
+        say!(
+            "{:width$}  {urls}",
+            project.name,
+            width = width.unwrap_or(0)
+        );
+    }
     Ok(())
 }
 

@@ -90,6 +90,21 @@ CREATE TABLE attachments (
 );
 CREATE INDEX attachments_task ON attachments (task);
 "#,
+    r#"
+CREATE TABLE projects (
+    name       TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE project_urls (
+    prefix  TEXT PRIMARY KEY,
+    project TEXT NOT NULL REFERENCES projects (name) ON DELETE CASCADE
+);
+INSERT INTO projects (name, created_at)
+    SELECT project, MIN(created_at) FROM (
+        SELECT project, created_at FROM agents
+        UNION ALL SELECT project, created_at FROM tasks
+    ) WHERE project IS NOT NULL GROUP BY project;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

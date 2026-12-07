@@ -5,7 +5,7 @@ use tasket_types::{
 };
 
 use crate::rows::{self, TASK_SELECT};
-use crate::{CoreError, Result, Store, attachments, non_empty, now, record};
+use crate::{CoreError, Result, Store, attachments, non_empty, now, projects, record};
 
 const TITLE_LIMIT: usize = 80;
 
@@ -54,6 +54,9 @@ impl Store {
         )?;
         let id = tx.last_insert_rowid();
         attachments::claim(&tx, id, &req.attachments)?;
+        if let Some(project) = &project {
+            projects::note_in(&tx, project, &mut out)?;
+        }
         let task = rows::get_task(&tx, id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {
@@ -145,10 +148,14 @@ impl Store {
             }
         }
         if let Some(project) = &patch.project {
+            let project = non_empty(Some(project));
             tx.execute(
                 "UPDATE tasks SET project = ?2 WHERE id = ?1",
-                params![id, non_empty(Some(project))],
+                params![id, project],
             )?;
+            if let Some(project) = project {
+                projects::note_in(&tx, project, &mut out)?;
+            }
         }
         if let Some(status) = patch.status {
             set_status(&tx, &task, status, at)?;
