@@ -606,11 +606,13 @@ and follows `/events` in a subscription, so every view updates live.
 - **Notifications** come from the server (notify-rust), so a task done or an agent's
   question shows even with the window closed. Clicking a notification opens the task when
   the platform supports actions.
-- **One instance.** `tasket open`, the launcher entry and a second start of `tasket-app` all
-  call `POST /app/focus`. The server answers whether an app is following its event stream.
-  If one is, that app brings its window forward and the caller exits; if none is,
-  `tasket open` starts the app and a second `tasket-app` carries on as the only one. This
-  reuses the event stream the app already follows, so no second IPC mechanism is needed.
+- **One instance.** The running app holds a lock file in the data dir (`app.lock`). A
+  second `tasket-app` that finds it taken calls `POST /app/focus`, and keeps calling for a
+  few seconds while the first app is still starting. The server answers whether an app is
+  following its event stream; if one is, that app brings its window forward, and the
+  second start exits. `tasket open` calls `POST /app/focus` first and starts the app only
+  when none answers. This reuses the event stream the app already follows, so no second
+  IPC mechanism is needed.
   On Wayland Iced can neither focus an open window nor use an xdg-activation token, so the
   app closes its window and opens a new one, which GNOME 46 focuses (spike 5). The app
   runs as an Iced daemon, which exits only when the app says so, so that close does not

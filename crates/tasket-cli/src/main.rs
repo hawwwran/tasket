@@ -3,6 +3,7 @@
 mod bridge;
 mod hooks;
 mod install;
+mod open;
 mod output;
 mod process;
 mod project;
@@ -59,6 +60,8 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Bring the desktop app's window forward, or start the app.
+    Open,
     /// Pause an agent's queue: it finishes its current task and takes nothing new.
     Pause { name: String },
     /// Resume an agent's queue.
@@ -156,6 +159,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Resume { name } => user::set_paused(&client, &name, false).await,
         Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
         Command::Projects => user::projects(&client).await,
+        Command::Open => open::run(&client, &exe).await,
         Command::Pair(pair) => user::pair(&client, pair).await,
         Command::Mcp => bridge::run(client, data, exe).await,
         Command::Serve { .. }

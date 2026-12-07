@@ -1,0 +1,22 @@
+[package]
+name = "tasket-app"
+description = "The Tasket desktop app: the queue, tasks and agents, live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tasket-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+iced.workspace = true
+image.workspace = true
+tasket-client.workspace = true
+tasket-types = { workspace = true, features = ["paths"] }
+tokio.workspace = true
+
+[dev-dependencies]
+iced_test.workspace = true

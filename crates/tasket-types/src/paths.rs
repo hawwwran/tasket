@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Overrides the data dir: for tests, and for running a second, separate Tasket.
 pub const DATA_DIR_ENV: &str = "TASKET_DATA_DIR";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DataDir(PathBuf);
 
 impl DataDir {
@@ -57,6 +57,12 @@ impl DataDir {
         self.0.join("server.lock")
     }
 
+    /// Held by the running desktop app, so a second start only brings its window
+    /// forward.
+    pub fn app_lock(&self) -> PathBuf {
+        self.0.join("app.lock")
+    }
+
     /// Output of a server that a client started.
     pub fn log(&self) -> PathBuf {
         self.0.join("server.log")
@@ -66,4 +72,19 @@ impl DataDir {
     pub fn attachments(&self) -> PathBuf {
         self.0.join("attachments")
     }
+}
+
+/// The binary `name` next to `beside` (another of Tasket's binaries), else the first on
+/// `PATH`. Tasket's binaries are installed side by side.
+pub fn sibling_or_on_path(beside: &Path, name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    beside
+        .parent()
+        .map(|dir| dir.join(&name))
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join(&name))
+                .find(|path| path.is_file())
+        })
 }

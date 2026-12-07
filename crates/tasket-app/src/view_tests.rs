@@ -1,0 +1,347 @@
+//! The views, rendered headless with Iced's simulator (plan section 3: the app has no
+//! accessibility support, so the desktop's UI tools cannot drive it).
+//!
+//! `TASKET_APP_SNAPSHOTS=<dir>` also writes each screen as a PNG there, to look at.
+
+use iced::{Theme, window};
+use iced_test::simulator;
+use tasket_client::StreamItem;
+use tasket_types::paths::DataDir;
+use tasket_types::{
+    Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
+    CommentKind, Element, Event, ImageType, Page, Project, Source, Task, TaskDetail, TaskStatus,
+    Turn,
+};
+
+use crate::app::{App, Message};
+use crate::link::Signal;
+use crate::model::Snapshot;
+use crate::{agents, queue, task};
+
+fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
+    Agent {
+        id,
+        name: name.into(),
+        client: Client::ClaudeCode,
+        session_key: format!("session-{id}"),
+        cwd: None,
+        project: Some("shop-web".into()),
+        note: note.map(Into::into),
+        auto_take: AutoTake::Named,
+        paused: false,
+        turn,
+        last_seen: now() - 120_000,
+        created_at: 1,
+        ended_at: None,
+    }
+}
+
+fn task(id: i64, title: &str, status: TaskStatus, assignee: Option<(i64, &str)>) -> Task {
+    Task {
+        id,
+        title: title.into(),
+        body: title.into(),
+        done_when: None,
+        status,
+        assignee: assignee.map(|(id, _)| id),
+        assignee_name: assignee.map(|(_, name)| name.into()),
+        project: Some("shop-web".into()),
+        position: id as f64,
+        created_by: Author::User,
+        source: Source::App,
+        context: None,
+        result: None,
+        created_at: 1,
+        claimed_at: None,
+        finished_at: None,
+        updated_at: 1,
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+pub(crate) fn snapshot() -> Snapshot {
+    let paul = agent(1, "Paul", Some("working on shop-web"), Turn::Busy);
+    let mut zoe = agent(2, "Zoe", Some("checkout flow"), Turn::Idle);
+    zoe.paused = true;
+    let mut kira = agent(3, "Kira", None, Turn::Idle);
+    kira.ended_at = Some(5);
+    let mut backlog = task(17, "Try the dark theme", TaskStatus::Queued, None);
+    backlog.project = None;
+    let mut done = task(
+        18,
+        "Fix the footer links",
+        TaskStatus::Done,
+        Some((1, "Paul")),
+    );
+    done.result = Some("Pointed them at the new routes".into());
+    done.finished_at = Some(now());
+    Snapshot {
+        tasks: vec![
+            task(
+                12,
+                "Which currency on the cart page?",
+                TaskStatus::Blocked,
+                Some((1, "Paul")),
+            ),
+            task(
+                14,
+                "Remove the ... in the button",
+                TaskStatus::InProgress,
+                Some((1, "Paul")),
+            ),
+            task(
+                15,
+                "Align the totals",
+                TaskStatus::Queued,
+                Some((1, "Paul")),
+            ),
+            task(16, "Translate the error page", TaskStatus::Queued, None),
+            backlog,
+            done,
+            task(
+                19,
+                "Old task of an ended session",
+                TaskStatus::Queued,
+                Some((3, "Kira")),
+            ),
+        ],
+        agents: [paul, zoe, kira]
+            .into_iter()
+            .map(|agent| AgentView {
+                agent,
+                queued: 0,
+                questions: 0,
+                current: None,
+            })
+            .collect(),
+        projects: vec![Project {
+            name: "shop-web".into(),
+            urls: vec!["http://localhost:5173".into()],
+            created_at: 1,
+        }],
+    }
+}
+
+pub(crate) fn loaded() -> App {
+    let (mut app, _) = App::boot(DataDir::at("/nonexistent/tasket"));
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Ready(0))));
+    // The stream's Ready started the first load.
+    let _ = app.update(Message::Loaded(1, Ok(snapshot())));
+    app
+}
+
+fn png() -> Vec<u8> {
+    let mut picture = image::RgbaImage::from_pixel(240, 80, image::Rgba([240, 240, 245, 255]));
+    for x in 20..220 {
+        for y in [20, 60] {
+            picture.put_pixel(x, y, image::Rgba([229, 72, 77, 255]));
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+pub(crate) fn detail() -> TaskDetail {
+    let mut task = task(
+        14,
+        "Remove the ... in the button",
+        TaskStatus::Blocked,
+        Some((1, "Paul")),
+    );
+    task.body = "Remove the **...** in the button.\n\nIt reads *Save...* on the cart page.".into();
+    task.context = Some(Capture {
+        page: Page {
+            url: "http://localhost:5173/cart".into(),
+            title: Some("Cart".into()),
+            viewport: None,
+            device_pixel_ratio: Some(1.0),
+        },
+        element: Some(Element {
+            selector: "#save".into(),
+            tag: "button".into(),
+            name: Some("Save...".into()),
+            ..Element::default()
+        }),
+        source: vec![CodeLocation {
+            file: "src/cart/SaveButton.tsx".into(),
+            line: Some(12),
+            column: Some(5),
+        }],
+    });
+    TaskDetail {
+        task,
+        comments: vec![Comment {
+            id: 1,
+            task: 14,
+            author: Author::Agent {
+                id: Some(1),
+                name: "Paul".into(),
+            },
+            body: "There are two Save buttons on that page. Which one?".into(),
+            kind: CommentKind::Question,
+            created_at: now() - 300_000,
+        }],
+        attachments: vec![Attachment {
+            id: 7,
+            task: Some(14),
+            mime: ImageType::Png,
+            size: 100,
+            created_at: 1,
+        }],
+    }
+}
+
+/// Writes the screen as `<name>.png` into `$TASKET_APP_SNAPSHOTS`, when that is set.
+fn keep(ui: &mut iced_test::Simulator<'_, Message>, name: &str) {
+    if let Some(dir) = std::env::var_os("TASKET_APP_SNAPSHOTS") {
+        let path = std::path::Path::new(&dir).join(name);
+        let _ = std::fs::remove_file(path.with_extension("png"));
+        ui.snapshot(&Theme::Light)
+            .unwrap()
+            .matches_image(path)
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_queue_groups_tasks_by_who_they_are_for() {
+    let app = loaded();
+    let mut ui = simulator(app.view(window::Id::unique()));
+    for heading in [
+        "Questions for you",
+        "Paul",
+        "Kira",
+        "Project pool: shop-web",
+        "Backlog",
+        "Remove the ... in the button",
+        "session ended: reassign",
+    ] {
+        assert!(ui.find(heading).is_ok(), "{heading} is not on the queue");
+    }
+    assert!(
+        ui.find("Fix the footer links").is_err(),
+        "closed tasks wait behind Closed"
+    );
+    keep(&mut ui, "queue");
+}
+
+#[test]
+fn a_click_on_a_task_selects_it_and_a_second_opens_it() {
+    let mut app = loaded();
+    let mut ui = simulator(app.view(window::Id::unique()));
+    ui.click("Align the totals").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Queue(queue::Message::Click(15))]),
+        "{messages:?}"
+    );
+    for message in messages {
+        let _ = app.update(message);
+    }
+    let mut ui = simulator(app.view(window::Id::unique()));
+    keep(&mut ui, "queue-selected");
+}
+
+#[test]
+fn the_task_view_shows_the_capture_the_question_and_an_answer_box() {
+    let mut app = loaded();
+    // Paul asked on #14 after the queue loaded: the event brings the task's new status.
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+        id: 1,
+        at: now(),
+        change: Change::Task {
+            task: Box::new(detail().task),
+        },
+    }))));
+    let _ = app.update(Message::Open(14));
+    let _ = app.update(Message::Task(task::Message::Detail(
+        14,
+        Ok(Box::new(detail())),
+    )));
+    let _ = app.update(Message::Task(task::Message::Image(14, 7, Ok(png()))));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    for text in [
+        "http://localhost:5173/cart",
+        "#save",
+        "src/cart/SaveButton.tsx:12:5",
+        "There are two Save buttons on that page. Which one?",
+        "Answer",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the task view");
+    }
+    keep(&mut ui, "task");
+}
+
+#[test]
+fn the_agents_view_lists_live_agents_and_hides_ended_sessions() {
+    let mut app = loaded();
+    let _ = app.update(Message::Show(crate::app::Screen::Agents));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Paul").is_ok());
+    assert!(ui.find("Resume").is_ok(), "Zoe is paused");
+    assert!(ui.find("Show the ended session").is_ok());
+    assert!(ui.find("Kira").is_err());
+    keep(&mut ui, "agents");
+    ui.click("Show the ended session").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Agents(agents::Message::ToggleEnded)]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_late_detail_of_another_task_is_dropped() {
+    let mut app = loaded();
+    let _ = app.update(Message::Open(14));
+    let _ = app.update(Message::Back);
+    let _ = app.update(Message::Open(12));
+    let _ = app.update(Message::Task(task::Message::Detail(
+        14,
+        Ok(Box::new(detail())),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Loading...").is_ok(), "#12 still loads");
+    assert!(ui.find("src/cart/SaveButton.tsx:12:5").is_err());
+}
+
+#[test]
+fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
+    let mut app = loaded();
+    let _ = app.update(Message::Open(14));
+    let answer = Comment {
+        id: 2,
+        task: 14,
+        author: Author::User,
+        body: "The one in the footer".into(),
+        kind: CommentKind::Answer,
+        created_at: now(),
+    };
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+        id: 1,
+        at: now(),
+        change: Change::Comment { comment: answer },
+    }))));
+    let _ = app.update(Message::Task(task::Message::Detail(
+        14,
+        Ok(Box::new(detail())),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("There are two Save buttons on that page. Which one?")
+            .is_ok()
+    );
+    assert!(ui.find("The one in the footer").is_ok());
+}
