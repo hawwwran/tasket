@@ -37,6 +37,9 @@ enum Command {
     Serve {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
+        /// No desktop notifications, as for a server run by tests.
+        #[arg(long)]
+        no_notifications: bool,
     },
     /// Queue a task; without TEXT, the task is read from standard input.
     Add(user::Add),
@@ -96,7 +99,10 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
-        Command::Serve { port } => serve(data_dir()?, port),
+        Command::Serve {
+            port,
+            no_notifications,
+        } => serve(data_dir()?, port, !no_notifications),
         // These two run inside the user's Claude Code session, which a failure here
         // must not disturb: the hook reports it, the status line says it is offline.
         Command::Hook { event } => {
@@ -159,7 +165,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
     }
 }
 
-fn serve(data: DataDir, port: u16) -> anyhow::Result<()> {
+fn serve(data: DataDir, port: u16, notifications: bool) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
@@ -167,7 +173,11 @@ fn serve(data: DataDir, port: u16) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let config = tasket_server::Config { data, port };
+    let config = tasket_server::Config {
+        data,
+        port,
+        notifications,
+    };
     runtime.block_on(tasket_server::serve(config))?;
     Ok(())
 }

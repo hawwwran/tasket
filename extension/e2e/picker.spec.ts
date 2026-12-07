@@ -26,7 +26,7 @@ let context: BrowserContext;
 
 test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "tasket-e2e-"));
-  tasket = spawn(TASKET, ["serve", "--port", "0"], {
+  tasket = spawn(TASKET, ["serve", "--port", "0", "--no-notifications"], {
     env: { ...process.env, TASKET_DATA_DIR: dataDir },
     stdio: "ignore",
   });

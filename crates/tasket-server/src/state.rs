@@ -24,6 +24,8 @@ pub struct AppState {
     pub(crate) attachments: Arc<Path>,
     /// Turns true when the server shuts down.
     pub(crate) stopping: watch::Receiver<bool>,
+    /// Off unless `serve` turns it on, so tests show nothing on the desktop.
+    pub(crate) notifications: bool,
 }
 
 impl AppState {
@@ -43,6 +45,7 @@ impl AppState {
             token: token.into(),
             port,
             stopping,
+            notifications: false,
         })
     }
 

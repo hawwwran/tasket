@@ -45,3 +45,6 @@ pub const MAX_TASK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The server's port unless its config sets another (plan section 9).
 pub const DEFAULT_PORT: u16 = 7787;
+
+/// The desktop app's id: its Wayland app id, `.desktop` file and icon name.
+pub const APP_ID: &str = "com.hawwwran.tasket";

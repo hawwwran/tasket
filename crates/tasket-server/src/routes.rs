@@ -19,6 +19,7 @@ use tasket_types::{
 
 use crate::attachments;
 use crate::extract::{Body, Params, Segments};
+use crate::notify;
 use crate::pairing::{self, CODE_LIFETIME};
 use crate::secret;
 use crate::state::{AppState, Failure};
@@ -111,7 +112,11 @@ async fn comment(
     Segments(id): Segments<TaskId>,
     Body(req): Body<NewComment>,
 ) -> Result<(StatusCode, Json<TaskDetail>), Failure> {
+    let asked = req.question;
     let detail = state.run(move |store| store.comment(id, &req)).await?;
+    if asked {
+        notify::question(&state, &detail);
+    }
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
@@ -120,10 +125,13 @@ async fn complete(
     Segments(id): Segments<TaskId>,
     Body(req): Body<Complete>,
 ) -> Reply<Task> {
-    state
-        .run(move |store| store.complete(id, &req))
-        .await
-        .map(Json)
+    // The user closing a task in the app is no news to the user.
+    let by_agent = req.by.is_some();
+    let task = state.run(move |store| store.complete(id, &req)).await?;
+    if by_agent {
+        notify::finished(&state, &task);
+    }
+    Ok(Json(task))
 }
 
 async fn list_projects(

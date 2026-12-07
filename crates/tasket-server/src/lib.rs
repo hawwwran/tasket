@@ -9,6 +9,7 @@ mod attachments;
 mod extract;
 mod files;
 mod guard;
+mod notify;
 mod pairing;
 mod routes;
 mod secret;
@@ -32,6 +33,8 @@ pub use state::AppState;
 pub struct Config {
     pub data: DataDir,
     pub port: u16,
+    /// Desktop notifications of agents' questions and finished tasks.
+    pub notifications: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -81,7 +84,8 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     // Nobody follows the stream yet; the next store call would broadcast them late.
     store.take_events();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let state = AppState::new(store, token, port, stop_rx, config.data.attachments())?;
+    let mut state = AppState::new(store, token, port, stop_rx, config.data.attachments())?;
+    state.notifications = config.notifications;
     tokio::spawn(housekeeping(state.clone()));
 
     let info = ServerInfo {
