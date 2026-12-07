@@ -110,6 +110,13 @@ INSERT INTO projects (name, created_at)
 ALTER TABLE tasks ADD COLUMN page TEXT;
 CREATE INDEX tasks_page ON tasks (page);
 "#,
+    // A forgotten agent's id moves from `id`, which collided with the event's own id, to
+    // `agent`, so stored events still replay.
+    r#"
+UPDATE events
+    SET payload = json_set(json_remove(payload, '$.id'), '$.agent', json_extract(payload, '$.id'))
+    WHERE json_extract(payload, '$.kind') = 'agent_forgotten';
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {
@@ -127,4 +134,31 @@ pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tasket_types::Change;
+
+    use super::*;
+
+    #[test]
+    fn stored_forgotten_agents_move_to_their_own_field() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute(
+            "INSERT INTO events (at, payload) VALUES (1, ?1)",
+            [r#"{"kind":"agent_forgotten","id":3}"#],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let payload: String = conn
+            .query_row("SELECT payload FROM events", [], |row| row.get(0))
+            .unwrap();
+        let change: Change = serde_json::from_str(&payload).unwrap();
+        assert_eq!(change, Change::AgentForgotten { agent: 3 });
+    }
 }

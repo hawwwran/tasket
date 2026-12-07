@@ -7,4 +7,8 @@ import type { Task } from "./Task";
 /**
  * One entry of the server's event stream (`GET /events`).
  */
-export type Event = { id: number, at: number, } & ({ "kind": "task", task: Task, } | { "kind": "comment", comment: Comment, } | { "kind": "agent", agent: Agent, } | { "kind": "agent_forgotten", id: number, } | { "kind": "project", project: Project, });
+export type Event = { id: number, at: number, } & ({ "kind": "task", task: Task, } | { "kind": "comment", comment: Comment, } | { "kind": "agent", agent: Agent, } | { "kind": "agent_forgotten", 
+/**
+ * Not `id`: an `Event` flattens its change, and has an `id` of its own.
+ */
+agent: number, } | { "kind": "project", project: Project, });

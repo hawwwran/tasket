@@ -1,8 +1,8 @@
 use tasket_core::{CoreError, Replay, Store};
 use tasket_types::{
-    AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, NewComment,
-    NewProject, NewTask, Place, ProcessRef, ProjectPatch, RegisterAgent, SessionSource, Source,
-    TaskPatch, TaskQuery, TaskStatus, Turn,
+    AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, Event,
+    NewComment, NewProject, NewTask, Place, ProcessRef, ProjectPatch, RegisterAgent, SessionSource,
+    Source, TaskPatch, TaskQuery, TaskStatus, Turn,
 };
 
 fn store() -> Store {
@@ -385,6 +385,12 @@ fn forgetting_an_agent_requeues_its_task() {
     let task = store.task(id).unwrap().task;
     assert_eq!(task.status, TaskStatus::Queued);
     assert_eq!(task.assignee, None);
+    let events = store.take_events();
+    let forgotten = events.last().unwrap();
+    assert_eq!(forgotten.change, Change::AgentForgotten { agent: paul.id });
+    // The stream sends it as JSON: one `id`, the event's, and it reads back the same.
+    let json = serde_json::to_string(forgotten).unwrap();
+    assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), *forgotten);
 }
 
 #[test]

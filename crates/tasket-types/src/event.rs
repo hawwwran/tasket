@@ -29,7 +29,8 @@ pub enum Change {
     /// Tasks and comments it wrote keep its name but lose its id; clients drop the
     /// id themselves, as the server sends no event for each of them.
     AgentForgotten {
-        id: AgentId,
+        /// Not `id`: an `Event` flattens its change, and has an `id` of its own.
+        agent: AgentId,
     },
     Project {
         project: Project,

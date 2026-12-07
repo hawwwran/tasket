@@ -291,7 +291,7 @@ pub(crate) fn forget_in(tx: &Transaction, id: AgentId, out: &mut Vec<Event>) -> 
     for task in tasks {
         record(tx, task_change(&rows::get_task(tx, task)?), out)?;
     }
-    record(tx, Change::AgentForgotten { id }, out)
+    record(tx, Change::AgentForgotten { agent: id }, out)
 }
 
 fn move_after_clear(
