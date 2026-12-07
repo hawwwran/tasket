@@ -5,6 +5,9 @@
 //! than what the client loaded is overwritten by a later one. A client that lost the
 //! connection resumes with `Last-Event-ID` (or `?after=`); `reload` tells it that
 //! events it missed are gone, so it loads everything again.
+//!
+//! The desktop app follows it with `?app=true`, which also brings it `focus`, with no id
+//! and never stored: another start of the app asks it to bring its window forward.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -30,6 +33,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 #[derive(Deserialize)]
 pub(crate) struct Resume {
     after: Option<EventId>,
+    #[serde(default)]
+    app: bool,
 }
 
 /// Data of `ready` and `reload`: the id the client is now up to date with.
@@ -56,11 +61,13 @@ pub(crate) async fn events(
     if !matches!(queue.back(), Some(Out::Reload(_))) {
         queue.push_back(Out::Ready(last));
     }
+    let is_app = resume.app && matches!(caller, Caller::User);
     let feed = Feed {
         paired: match caller {
             Caller::Paired(id) => Some(id),
             Caller::Open | Caller::User => None,
         },
+        focus: is_app.then(|| state.app_focus.subscribe()),
         stopping: state.stopping.clone(),
         state,
         live,
@@ -75,6 +82,7 @@ enum Out {
     Ready(EventId),
     Change(Event),
     Reload(EventId),
+    Focus,
 }
 
 impl Out {
@@ -83,6 +91,8 @@ impl Out {
             Self::Ready(last) => ("ready", *last, json(&Mark { last: *last })),
             Self::Change(event) => ("change", event.id, json(event)),
             Self::Reload(last) => ("reload", *last, json(&Mark { last: *last })),
+            // No id: a client resuming after it must not skip a change.
+            Self::Focus => return sse::Event::default().event("focus").data("{}"),
         };
         sse::Event::default()
             .event(name)
@@ -100,6 +110,8 @@ struct Feed {
     /// The pairing whose extension opened the stream. The guard checks a token only when
     /// a request arrives, so the stream checks before each event it sends.
     paired: Option<PairingId>,
+    /// The app's stream only.
+    focus: Option<broadcast::Receiver<()>>,
     live: broadcast::Receiver<Event>,
     stopping: watch::Receiver<bool>,
     queue: VecDeque<Out>,
@@ -116,6 +128,7 @@ async fn next(mut feed: Feed) -> Option<(Result<sse::Event, Infallible>, Feed)> 
         }
         tokio::select! {
             () = shutdown(&mut feed.stopping) => return None,
+            () = focus_asked(&mut feed.focus) => feed.queue.push_back(Out::Focus),
             received = feed.live.recv() => match received {
                 Ok(event) if event.id <= feed.last => {}
                 Ok(event) => {
@@ -131,6 +144,18 @@ async fn next(mut feed: Feed) -> Option<(Result<sse::Event, Infallible>, Feed)> 
                 Err(RecvError::Closed) => return None,
             },
         }
+    }
+}
+
+async fn focus_asked(focus: &mut Option<broadcast::Receiver<()>>) {
+    match focus {
+        // Lagged is a focus request too; the sender lives as long as the server.
+        Some(focus) => {
+            if let Err(RecvError::Closed) = focus.recv().await {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending::<()>().await,
     }
 }
 

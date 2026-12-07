@@ -12,6 +12,8 @@ use crate::pairing::Pairings;
 
 /// Events a slow stream may fall behind by before it is told to reload.
 const EVENT_BUFFER: usize = 1024;
+/// Focus requests an app's stream may fall behind by; a lagging one still focuses once.
+const FOCUS_BUFFER: usize = 4;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -26,6 +28,9 @@ pub struct AppState {
     pub(crate) stopping: watch::Receiver<bool>,
     /// Off unless `serve` turns it on, so tests show nothing on the desktop.
     pub(crate) notifications: bool,
+    /// Asks the desktop app to bring its window forward. Each app's event stream holds
+    /// a receiver, so the receivers tell whether an app runs.
+    pub(crate) app_focus: broadcast::Sender<()>,
 }
 
 impl AppState {
@@ -46,6 +51,7 @@ impl AppState {
             port,
             stopping,
             notifications: false,
+            app_focus: broadcast::channel(FOCUS_BUFFER).0,
         })
     }
 

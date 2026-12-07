@@ -11,10 +11,10 @@ use axum::http::StatusCode;
 use axum::http::header::ORIGIN;
 use axum::routing::{delete, get, patch, post};
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, MAX_ATTACHMENT,
-    NewComment, NewProject, NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing,
-    PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery, RegisterAgent,
-    StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
+    AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health,
+    MAX_ATTACHMENT, NewComment, NewProject, NewTask, NextRequest, PairCode, PairReply, PairRequest,
+    Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
+    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
 
 use crate::attachments;
@@ -59,7 +59,15 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/pairings", get(pairings))
         .route("/pairings/{id}", delete(unpair))
         .route("/events", get(stream::events))
+        .route("/app/focus", post(app_focus))
         .fallback(|| async { Failure::not_found("no such route") })
+}
+
+/// `tasket open` and a second `tasket-app` ask here before they open a window.
+async fn app_focus(State(state): State<AppState>) -> Json<AppFocus> {
+    Json(AppFocus {
+        running: state.app_focus.send(()).is_ok(),
+    })
 }
 
 async fn health() -> Json<Health> {

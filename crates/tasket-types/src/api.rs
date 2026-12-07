@@ -39,6 +39,13 @@ pub struct Health {
     pub pid: u32,
 }
 
+/// Answer of `POST /app/focus` (plan section 10, One instance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppFocus {
+    /// An app follows the event stream and was asked to bring its window forward.
+    pub running: bool,
+}
+
 /// `server.json` in the data dir: how clients find the running server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {

@@ -1,17 +1,19 @@
 //! The HTTP client of the Tasket server, for every process but the server: the CLI,
 //! the MCP bridge, hooks, the status line and the desktop app.
 
+mod events;
 mod start;
 
 use std::path::Path;
 use std::time::Duration;
 
+pub use events::{EventStream, StreamItem};
 use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, Attachment, AttachmentId, Claim,
-    Client as AgentClient, Complete, Health, NewComment, NewProject, NewTask, NextRequest,
+    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
+    Claim, Client as AgentClient, Complete, Health, NewComment, NewProject, NewTask, NextRequest,
     PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch, ProjectQuery, RegisterAgent,
     ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
@@ -43,6 +45,8 @@ pub enum ClientError {
     StartTimeout { seconds: u64, log: String },
     #[error("the Tasket server stopped as it started; its log {log} says why")]
     StartFailed { log: String },
+    #[error("following the Tasket server's events: {0}")]
+    Stream(String),
 }
 
 impl ClientError {
@@ -98,6 +102,11 @@ impl Client {
 
     pub async fn health(&self) -> Result<Health> {
         reply(self.request(Method::GET, &["health"])).await
+    }
+
+    /// Asks a running desktop app to bring its window forward.
+    pub async fn focus_app(&self) -> Result<AppFocus> {
+        reply(self.request(Method::POST, &["app", "focus"])).await
     }
 
     pub async fn tasks(&self, query: &TaskQuery) -> Result<Vec<Task>> {
@@ -255,13 +264,19 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &[&str]) -> RequestBuilder {
+        self.http
+            .request(method, self.url(path))
+            .bearer_auth(&self.token)
+    }
+
+    fn url(&self, path: &[&str]) -> Url {
         let mut url = self.base.clone();
         // Each segment is percent-encoded: names may hold spaces ("Paul 2").
         url.path_segments_mut()
             .expect("an http URL has a path")
             .pop_if_empty()
             .extend(path);
-        self.http.request(method, url).bearer_auth(&self.token)
+        url
     }
 }
 

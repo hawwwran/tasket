@@ -287,7 +287,11 @@ async fn a_paired_extension_gets_the_token_and_is_answered() {
     );
     let (status, _) = call(&app, from(EXTENSION, pair(&code))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a code works once");
-    for (method, path) in [(Method::POST, "/pair/codes"), (Method::GET, "/pairings")] {
+    for (method, path) in [
+        (Method::POST, "/pair/codes"),
+        (Method::GET, "/pairings"),
+        (Method::POST, "/app/focus"),
+    ] {
         let managing = Request::builder()
             .method(method)
             .uri(path)
@@ -660,4 +664,45 @@ async fn a_page_lists_the_tasks_filed_from_it() {
     )
     .await;
     assert!(status.is_client_error(), "{status} {body}");
+}
+
+#[tokio::test]
+async fn a_second_start_reaches_the_running_app() {
+    let app = app();
+    let focus = || request(Method::POST, "/app/focus", None);
+    assert_eq!(call(&app, focus()).await.1, json!({"running": false}));
+
+    let open = |uri: &str| app.clone().oneshot(request(Method::GET, uri, None));
+    let mut plain = open("/events")
+        .await
+        .unwrap()
+        .into_body()
+        .into_data_stream();
+    assert!(next_frame(&mut plain).await.contains("event: ready"));
+    assert_eq!(call(&app, focus()).await.1, json!({"running": false}));
+
+    let mut stream = open("/events?app=true")
+        .await
+        .unwrap()
+        .into_body()
+        .into_data_stream();
+    assert!(next_frame(&mut stream).await.contains("event: ready"));
+    assert_eq!(call(&app, focus()).await.1, json!({"running": true}));
+    let asked = next_frame(&mut stream).await;
+    assert!(asked.contains("event: focus"), "{asked:?}");
+    assert!(!asked.contains("id:"), "{asked:?}");
+
+    drop(stream);
+    assert_eq!(call(&app, focus()).await.1, json!({"running": false}));
+}
+
+async fn next_frame(
+    body: &mut (impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
+) -> String {
+    let mut text = String::new();
+    while !text.contains("\n\n") {
+        let chunk = body.next().await.unwrap().unwrap();
+        text.push_str(std::str::from_utf8(&chunk).unwrap());
+    }
+    text
 }
