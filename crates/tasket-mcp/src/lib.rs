@@ -1,0 +1,505 @@
+//! The MCP tools Tasket offers agents (plan section 8), defined once against
+//! [`TasketApi`]. The `tasket mcp` bridge implements it over HTTP; the server can
+//! implement it in-process once it serves `/mcp`.
+
+pub mod brief;
+mod params;
+
+use std::future::Future;
+use std::sync::Arc;
+
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolResult, ContentBlock, Implementation, RequestMetaObject, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
+use tasket_types::{
+    AgentId, AgentPatch, AgentView, Claim, Complete, NewComment, NewTask, NextRequest, Place,
+    Source, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus,
+};
+
+use params::{
+    CommentParams, CompleteParams, CreateParams, NextParams, NoteParams, TaskParams, TasksParams,
+    UpdateParams,
+};
+
+/// A failure the agent reads as the tool's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure(pub String);
+
+pub type ApiResult<T> = Result<T, Failure>;
+
+/// What a tool call itself says about who makes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Call {
+    /// `_meta.sessionId`, which Codex sends on every call (plan section 5).
+    pub session_id: Option<String>,
+}
+
+/// The server's API as the tools need it.
+pub trait TasketApi: Send + Sync + 'static {
+    /// The agent making the call, registered first when it is new.
+    fn caller(&self, call: &Call) -> impl Future<Output = ApiResult<AgentView>> + Send;
+    fn agents(&self) -> impl Future<Output = ApiResult<Vec<AgentView>>> + Send;
+    fn agent_by_name(&self, name: &str) -> impl Future<Output = ApiResult<AgentView>> + Send;
+    fn update_agent(
+        &self,
+        id: AgentId,
+        patch: &AgentPatch,
+    ) -> impl Future<Output = ApiResult<AgentView>> + Send;
+    fn next(&self, req: &NextRequest) -> impl Future<Output = ApiResult<Claim>> + Send;
+    fn tasks(&self, query: &TaskQuery) -> impl Future<Output = ApiResult<Vec<Task>>> + Send;
+    fn task(&self, id: TaskId) -> impl Future<Output = ApiResult<TaskDetail>> + Send;
+    fn create_task(&self, req: &NewTask) -> impl Future<Output = ApiResult<Task>> + Send;
+    fn update_task(
+        &self,
+        id: TaskId,
+        patch: &TaskPatch,
+    ) -> impl Future<Output = ApiResult<Task>> + Send;
+    fn comment(
+        &self,
+        id: TaskId,
+        req: &NewComment,
+    ) -> impl Future<Output = ApiResult<TaskDetail>> + Send;
+    fn complete(&self, id: TaskId, req: &Complete) -> impl Future<Output = ApiResult<Task>> + Send;
+}
+
+const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. Call `register` \
+    at the start of a session to learn your agent name, then `set_note` with one line on what \
+    you work on. Take tasks with `next`. Finish each with `complete` and a one-line summary. \
+    When a task is unclear, ask on it with `comment` and question: true, then call `next` \
+    instead of waiting: the answer brings the task back to you. When the user asks you to stop \
+    after the current task, call `pause`.";
+
+pub struct TasketTools<A> {
+    api: Arc<A>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl<A> Clone for TasketTools<A> {
+    fn clone(&self) -> Self {
+        Self {
+            api: Arc::clone(&self.api),
+            tool_router: self.tool_router.clone(),
+        }
+    }
+}
+
+type ToolResult = Result<CallToolResult, ErrorData>;
+
+/// Failures go back as an error result the agent reads, not as a protocol error.
+fn reply(outcome: ApiResult<String>) -> ToolResult {
+    Ok(match outcome {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(Failure(message)) => CallToolResult::error(vec![ContentBlock::text(message)]),
+    })
+}
+
+fn call_of(meta: &RequestMetaObject) -> Call {
+    Call {
+        session_id: meta
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+// Every tool resolves its caller first, even when the answer does not depend on who
+// asks: that call is the agent's sign of life, and where the bridge restarts a server
+// that went away.
+#[tool_router]
+impl<A: TasketApi> TasketTools<A> {
+    pub fn new(api: A) -> Self {
+        Self {
+            api: Arc::new(api),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Register with Tasket, or look up who you are: your agent name and how \
+                       tasks reach you. Safe to call again."
+    )]
+    async fn register(&self, meta: RequestMetaObject) -> ToolResult {
+        reply(
+            self.api
+                .caller(&call_of(&meta))
+                .await
+                .map(|me| brief::welcome(&me)),
+        )
+    }
+
+    #[tool(description = "Set the one-line note others see on what you work on.")]
+    async fn set_note(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<NoteParams>,
+    ) -> ToolResult {
+        let patch = AgentPatch {
+            note: Some(params.note),
+            ..AgentPatch::default()
+        };
+        reply(
+            self.patch_me(&meta, patch)
+                .await
+                .map(|me| format!("Note set: {}", me.agent.note.unwrap_or_default())),
+        )
+    }
+
+    #[tool(
+        description = "Pause your queue when the user asks you to stop after the current task: \
+                       you finish it, and get nothing new until resumed."
+    )]
+    async fn pause(&self, meta: RequestMetaObject) -> ToolResult {
+        let patch = AgentPatch {
+            paused: Some(true),
+            ..AgentPatch::default()
+        };
+        reply(self.patch_me(&meta, patch).await.map(|_| {
+            "Your queue is paused: finish your current task; nothing new comes until it is \
+             resumed."
+                .to_owned()
+        }))
+    }
+
+    #[tool(description = "Resume your queue when the user asks you to take tasks again.")]
+    async fn resume(&self, meta: RequestMetaObject) -> ToolResult {
+        let patch = AgentPatch {
+            paused: Some(false),
+            ..AgentPatch::default()
+        };
+        reply(
+            self.patch_me(&meta, patch)
+                .await
+                .map(|_| "Your queue runs again.".to_owned()),
+        )
+    }
+
+    #[tool(
+        description = "Take your next task: answered questions first, then your queue in \
+                       order. Says when there is none, or when your queue is paused."
+    )]
+    async fn next(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<NextParams>,
+    ) -> ToolResult {
+        reply(self.take(&meta, params).await)
+    }
+
+    #[tool(description = "List tasks: yours by default, your project's, all, or an agent's.")]
+    async fn tasks(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<TasksParams>,
+    ) -> ToolResult {
+        reply(self.list(&meta, params).await)
+    }
+
+    #[tool(description = "Show one task with its body, captured context and discussion.")]
+    async fn task(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<TaskParams>,
+    ) -> ToolResult {
+        if let Err(failure) = self.me(&meta).await {
+            return reply(Err(failure));
+        }
+        reply(
+            self.api
+                .task(params.task)
+                .await
+                .map(|detail| brief::task(&detail)),
+        )
+    }
+
+    #[tool(
+        description = "Queue a task for yourself (to: \"me\"), another agent by name, or a \
+                       project's agents."
+    )]
+    async fn create(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<CreateParams>,
+    ) -> ToolResult {
+        reply(self.file(&meta, params).await)
+    }
+
+    #[tool(
+        description = "Change a task: title, body, done-when, status, assignee or place in the \
+                       queue. Clarify a task this way after the user answered your question."
+    )]
+    async fn update(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<UpdateParams>,
+    ) -> ToolResult {
+        if let Err(failure) = self.me(&meta).await {
+            return reply(Err(failure));
+        }
+        reply(self.change(params).await)
+    }
+
+    #[tool(
+        description = "Comment on a task. With question: true the task waits for the user; call \
+                       `next` right after. With answer: true, record an answer the user gave \
+                       you in the conversation."
+    )]
+    async fn comment(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<CommentParams>,
+    ) -> ToolResult {
+        reply(self.discuss(&meta, params).await)
+    }
+
+    #[tool(description = "Mark a task done, with a one-line summary of what you did.")]
+    async fn complete(
+        &self,
+        meta: RequestMetaObject,
+        Parameters(params): Parameters<CompleteParams>,
+    ) -> ToolResult {
+        reply(self.finish(&meta, params).await)
+    }
+
+    #[tool(description = "List the agents: who is online, what they work on, their queues.")]
+    async fn agents(&self, meta: RequestMetaObject) -> ToolResult {
+        if let Err(failure) = self.me(&meta).await {
+            return reply(Err(failure));
+        }
+        reply(self.api.agents().await.map(|agents| {
+            if agents.is_empty() {
+                "No agents.".to_owned()
+            } else {
+                agents
+                    .iter()
+                    .map(brief::agent_line)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }))
+    }
+}
+
+impl<A: TasketApi> TasketTools<A> {
+    async fn me(&self, meta: &RequestMetaObject) -> ApiResult<AgentView> {
+        self.api.caller(&call_of(meta)).await
+    }
+
+    async fn patch_me(&self, meta: &RequestMetaObject, patch: AgentPatch) -> ApiResult<AgentView> {
+        let me = self.me(meta).await?;
+        self.api.update_agent(me.agent.id, &patch).await
+    }
+
+    async fn take(&self, meta: &RequestMetaObject, params: NextParams) -> ApiResult<String> {
+        let me = self.me(meta).await?;
+        let claim = self
+            .api
+            .next(&NextRequest {
+                agent: me.agent.id,
+                user_asked: params.user_asked,
+                task: params.task,
+            })
+            .await?;
+        Ok(match claim {
+            Claim::Claimed { task } => brief::claimed(&task),
+            Claim::Empty => "No task for you right now.".into(),
+            Claim::Paused => "Your queue is paused. When the user asks you for a task, call \
+                              `next` with user_asked: true."
+                .into(),
+            Claim::Holding { task } => format!(
+                "You still hold #{} {}: finish it with `complete`, or ask on it with \
+                 `comment` and question: true.",
+                task.id, task.title
+            ),
+        })
+    }
+
+    async fn list(&self, meta: &RequestMetaObject, params: TasksParams) -> ApiResult<String> {
+        let me = self.me(meta).await?;
+        let mut query = TaskQuery {
+            status: params.status,
+            open: true,
+            ..TaskQuery::default()
+        };
+        let whose = params
+            .whose
+            .as_deref()
+            .map_or_else(|| "mine".to_owned(), |whose| whose.trim().to_lowercase());
+        match whose.as_str() {
+            "all" => {}
+            "mine" | "me" | "" => query.assignee = Some(me.agent.id),
+            "project" => {
+                let project = me.agent.project.ok_or_else(|| {
+                    Failure("you have no project; name an agent or ask for all".into())
+                })?;
+                query.project = Some(project);
+            }
+            name => query.assignee = Some(self.api.agent_by_name(name).await?.agent.id),
+        }
+        let tasks = self.api.tasks(&query).await?;
+        if tasks.is_empty() {
+            return Ok("No tasks.".into());
+        }
+        Ok(tasks
+            .iter()
+            .map(|task| {
+                format!(
+                    "#{} [{}, {}] {}",
+                    task.id,
+                    brief::status_word(task.status),
+                    brief::holder(task),
+                    task.title
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    async fn file(&self, meta: &RequestMetaObject, params: CreateParams) -> ApiResult<String> {
+        let me = self.me(meta).await?;
+        let assignee = match params.to.as_deref().map(str::trim) {
+            Some(name) if name.eq_ignore_ascii_case("me") => Some(me.agent.name.clone()),
+            Some("") | None => None,
+            Some(name) => Some(name.to_owned()),
+        };
+        let task = self
+            .api
+            .create_task(&NewTask {
+                title: params.title,
+                body: params.body,
+                done_when: params.done_when,
+                assignee,
+                project: params.project,
+                source: Source::Mcp,
+                context: None,
+                by: Some(me.agent.id),
+            })
+            .await?;
+        let whose = match (&task.assignee_name, &task.project) {
+            (Some(agent), _) if *agent == me.agent.name => "for you".to_owned(),
+            (Some(agent), _) => format!("for {agent}"),
+            (None, Some(project)) => format!("for {project}"),
+            (None, None) => "unassigned".into(),
+        };
+        Ok(format!("Queued #{} {whose}: {}", task.id, task.title))
+    }
+
+    async fn change(&self, params: UpdateParams) -> ApiResult<String> {
+        let place = params.position.as_deref().map(parse_place).transpose()?;
+        let task = self
+            .api
+            .update_task(
+                params.task,
+                &TaskPatch {
+                    title: params.title,
+                    body: params.body,
+                    done_when: params.done_when,
+                    status: params.status,
+                    assignee: params.assignee,
+                    project: None,
+                    place,
+                },
+            )
+            .await?;
+        Ok(format!(
+            "Updated #{} [{}, {}] {}",
+            task.id,
+            brief::status_word(task.status),
+            brief::holder(&task),
+            task.title
+        ))
+    }
+
+    async fn discuss(&self, meta: &RequestMetaObject, params: CommentParams) -> ApiResult<String> {
+        let me = self.me(meta).await?;
+        let detail = self
+            .api
+            .comment(
+                params.task,
+                &NewComment {
+                    body: params.body,
+                    by: Some(me.agent.id),
+                    question: params.question,
+                    answer: params.answer,
+                },
+            )
+            .await?;
+        let id = detail.task.id;
+        Ok(if params.question {
+            format!(
+                "Asked on #{id}. It waits for the user's answer and then comes back to you \
+                 first. Call `next` now to go on with your queue."
+            )
+        } else if params.answer && detail.task.status == TaskStatus::Queued {
+            let whose = detail.task.assignee_name.as_deref().unwrap_or("the pool");
+            format!("Answer recorded; #{id} is queued for {whose}.")
+        } else if params.answer {
+            format!("Answer recorded on #{id}.")
+        } else {
+            format!("Comment added to #{id}.")
+        })
+    }
+
+    async fn finish(&self, meta: &RequestMetaObject, params: CompleteParams) -> ApiResult<String> {
+        let me = self.me(meta).await?;
+        let task = self
+            .api
+            .complete(
+                params.task,
+                &Complete {
+                    summary: params.summary,
+                    by: Some(me.agent.id),
+                },
+            )
+            .await?;
+        Ok(format!("Done: #{} {}.", task.id, task.title))
+    }
+}
+
+#[tool_handler]
+impl<A: TasketApi> ServerHandler for TasketTools<A> {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("tasket", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// "front", "back", "before:14" or "after:14".
+fn parse_place(text: &str) -> ApiResult<Place> {
+    let lowered = text.trim().to_lowercase();
+    let text = lowered.as_str();
+    let anchor = |rest: &str| {
+        rest.trim()
+            .trim_start_matches('#')
+            .parse::<TaskId>()
+            .map_err(|_| Failure(format!("{text:?} names no task number")))
+    };
+    match text.split_once(':') {
+        None if text == "front" => Ok(Place::Front),
+        None if text == "back" => Ok(Place::Back),
+        Some(("before", rest)) => anchor(rest).map(Place::Before),
+        Some(("after", rest)) => anchor(rest).map(Place::After),
+        _ => Err(Failure(format!(
+            "position is \"front\", \"back\", \"before:<task>\" or \"after:<task>\", not {text:?}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_parse() {
+        assert_eq!(parse_place("front"), Ok(Place::Front));
+        assert_eq!(parse_place(" back "), Ok(Place::Back));
+        assert_eq!(parse_place("before:#12"), Ok(Place::Before(12)));
+        assert_eq!(parse_place("after: 3"), Ok(Place::After(3)));
+        assert!(parse_place("after:x").is_err());
+        assert!(parse_place("sideways").is_err());
+    }
+}

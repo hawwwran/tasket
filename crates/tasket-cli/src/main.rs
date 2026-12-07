@@ -1,5 +1,7 @@
 //! The `tasket` command (plan section 8, CLI).
 
+mod bridge;
+mod process;
 mod project;
 mod user;
 
@@ -54,6 +56,8 @@ enum Command {
     /// Set what an agent takes by itself: `named` (tasks for it) or
     /// `named_and_project` (also its project's unassigned tasks).
     Auto { name: String, scope: AutoTake },
+    /// The MCP server an agent's client runs over standard input and output.
+    Mcp,
 }
 
 fn main() -> ExitCode {
@@ -88,6 +92,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             Command::Pause { name } => user::set_paused(&client, &name, true).await,
             Command::Resume { name } => user::set_paused(&client, &name, false).await,
             Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
+            Command::Mcp => bridge::run(client, data.clone(), exe.clone()).await,
         }
     })
 }

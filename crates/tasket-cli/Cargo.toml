@@ -13,7 +13,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+getrandom.workspace = true
+rmcp.workspace = true
 tasket-client.workspace = true
+tasket-mcp.workspace = true
 tasket-server.workspace = true
 tasket-types = { workspace = true, features = ["paths"] }
 tokio.workspace = true
