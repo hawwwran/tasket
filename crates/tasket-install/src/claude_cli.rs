@@ -178,6 +178,23 @@ mod tests {
         SystemClaude::new(program)
     }
 
+    /// Runs the fake, again while it is busy. Another test thread that forks while
+    /// `fake_claude` writes the script hands its child the open file, until the child
+    /// execs; running the script meanwhile fails with ETXTBSY.
+    fn run(claude: &SystemClaude, dir: &ConfigDir, args: &[&str]) -> Result<String> {
+        for _ in 0..50 {
+            match claude.run(dir, args) {
+                Err(InstallError::ClaudeStart { source, .. })
+                    if source.kind() == std::io::ErrorKind::ExecutableFileBusy =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other,
+            }
+        }
+        claude.run(dir, args)
+    }
+
     #[test]
     fn sets_the_config_dir_or_removes_it_for_the_default_one() {
         let temp = tempfile::tempdir().unwrap();
@@ -190,8 +207,8 @@ mod tests {
         // environment through libc.
         unsafe { std::env::set_var(CONFIG_ENV, "/somewhere/else") };
 
-        let for_default = claude.run(&default, &["plugin", "list"]).unwrap();
-        let for_other = claude.run(&other, &["plugin", "list"]).unwrap();
+        let for_default = run(&claude, &default, &["plugin", "list"]).unwrap();
+        let for_other = run(&claude, &other, &["plugin", "list"]).unwrap();
 
         assert_eq!(for_default.trim(), "args=plugin list config=unset");
         assert_eq!(
@@ -208,7 +225,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let claude = fake_claude(temp.path());
         let dir = ConfigDir::new(temp.path().join(".claude-x"), temp.path());
-        match claude.run(&dir, &["fail"]) {
+        match run(&claude, &dir, &["fail"]) {
             Err(InstallError::ClaudeFailed {
                 command, stderr, ..
             }) => {
