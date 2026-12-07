@@ -1,7 +1,7 @@
 # 01: Tasket architecture and roadmap
 
-Status: proposal, 2026-12-07, with the Phase 0 results (section 12) added the same day.
-Nothing is built yet. Facts about Claude Code, Codex and the libraries were checked against
+Status: Phase 1 built and accepted on 2026-12-07 (results in section 12); Phases 2 to 6
+are the proposal. Facts about Claude Code, Codex and the libraries were checked against
 their docs and registries on this date; the sources are linked where a decision depends on
 them.
 
@@ -887,6 +887,42 @@ Done when:
 - Told "stop after this task", Paul pauses its queue and takes nothing more until resumed.
 - `tasket install claude-code` sets up both Claude accounts, and `tasket install --check`
   then lists both as set up.
+
+### Phase 1 results
+
+Accepted on 2026-12-07 with Claude Code 2.1.337 running Sonnet 5.5. After
+`tasket install claude-code` had set up both accounts, one session per account (Yuri in the
+personal one, Lou in the work one) ran in its own scratch git repository, each in a
+terminal of its own.
+
+- **Status line:** `Tasket  Yuri · working on shop-web` and `Tasket  Lou · working on api`.
+- **A task for a busy agent:** a task added during Yuri's turn came with the Stop hook when
+  the turn ended. Yuri did it, commented and completed it, and `tasket ls` showed it done
+  with the summary. Lou did the same in the work account.
+- **An unclear task:** Yuri asked on #6 and took #7. The answer, given while #7 was in
+  progress, brought #6 back before #8.
+- **Pause:** told "stop after this task", Yuri paused, finished the task and took nothing
+  at the next turn end. Told to carry on, Yuri resumed, and the next turn end handed over
+  the waiting task.
+- **Install:** `tasket install --check` listed both accounts as set up. The `claude plugin`
+  commands wrote to the shared `settings.json` through the symlink, which stayed a symlink.
+
+Found and fixed during the run:
+
+- The task came as "Stop hook says: ..." and the agent asked "Shall I go ahead?" before
+  starting. A handed-over task now opens with who queued it, and one the user queued counts
+  as their go-ahead (section 6).
+- `tasket agents | head -1` panicked on the closed pipe. The commands now exit with 141,
+  as a process SIGPIPE ended would; a hook ignores the closed pipe and exits 0.
+
+Open:
+
+- `claude plugin marketplace update` on the local directory marketplace runs only on an
+  upgrade and has not run yet.
+- Every Claude Code session started after the install registers, also the user's sessions
+  that have nothing to do with Tasket: two of them showed up during the run. They stay
+  listed until their session ends; the app's agents view (Phase 3) should keep that list
+  readable.
 
 ### Phase 2: the browser picker
 
