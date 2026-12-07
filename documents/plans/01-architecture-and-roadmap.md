@@ -1,8 +1,9 @@
 # 01: Tasket architecture and roadmap
 
-Status: proposal, 2026-12-07. Nothing is built yet. Facts about Claude Code, Codex and the
-libraries were checked against their docs and registries on this date; the sources are
-linked where a decision depends on them.
+Status: proposal, 2026-12-07, with the Phase 0 results (section 12) added the same day.
+Nothing is built yet. Facts about Claude Code, Codex and the libraries were checked against
+their docs and registries on this date; the sources are linked where a decision depends on
+them.
 
 ## 1. What Tasket is for
 
@@ -47,7 +48,7 @@ and the desktop app. TypeScript only in the browser extension.
 | Server | axum, tokio, rusqlite with bundled SQLite | One binary per OS, no runtime to install. SQLite in WAL mode in the user's data dir. |
 | MCP | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) (official Rust SDK): stdio bridge first, streamable HTTP on the server later | Same binary as the rest. |
 | CLI, hooks, status line | Subcommands of the `tasket` binary | The status line runs after every assistant message and on a timer: a native binary starts in milliseconds, and hooks need no bash, so Windows works. |
-| Desktop app | [Iced](https://github.com/iced-rs/iced) 0.14, separate `tasket-app` binary | Rust end to end: the app uses the server's types and HTTP client crate directly. Native window on Linux (Wayland and X11), macOS and Windows; GPU rendering through wgpu, with a software fallback. |
+| Desktop app | [Iced](https://github.com/iced-rs/iced) 0.14, separate `tasket-app` binary | Rust end to end: the app uses the server's types and HTTP client crate directly. Native window on Linux (Wayland and X11), macOS and Windows. Software rendering through tiny-skia: a sixth of wgpu's memory at the same start time (spike 5); wgpu can come back if drawing gets slow. |
 | HTTP client | reqwest, in a `tasket-client` crate | Shared by the CLI, the MCP bridge and the app. |
 | Desktop notifications | notify-rust, sent by the server | They arrive with the app window closed. |
 | Browser extension | [WXT](https://wxt.dev), Manifest V3, TypeScript | One codebase for Chrome and Firefox. |
@@ -75,6 +76,9 @@ Gaps, and how the plan handles them:
   tray later if it is missed.
 - **No drag-and-drop list.** Reordering starts with the keyboard (Alt+Up/Down) and move
   buttons; drag can come later as a custom widget.
+- **No window focus on Wayland.** `gain_focus` does nothing there, and an activation token
+  cannot be passed in. The app reopens its window instead (section 10; Phase 0 results,
+  spike 5).
 - **No accessibility support** (no AccessKit or AT-SPI). Screen readers cannot read the app,
   and the gtk-a11y tools on this machine cannot drive it. UI tests use Iced's own headless
   tester instead.
@@ -206,8 +210,8 @@ agents by client and session key:
 
 | Client | Session key | Notes |
 |---|---|---|
-| Claude Code | `CLAUDE_CODE_SESSION_ID`, set in the environment of stdio MCP servers and hooks; equals the `session_id` hooks and the status line receive | The bridge reads it once at spawn. On `--resume` without an explicit id the MCP server may keep the startup id ([env vars](https://code.claude.com/docs/en/env-vars.md)): Phase 0 checks it. |
-| Codex | `_meta.threadId` on every `tools/call` ([PR #18093](https://github.com/openai/codex/pull/18093)); hooks get `session_id` | Codex shares MCP connections across chats, so identity comes from each call, not from the connection. `CODEX_THREAD_ID` reaches shell commands but not MCP servers. |
+| Claude Code | The `session_id` that hooks and the status line receive; `CLAUDE_CODE_SESSION_ID` in the environment of stdio MCP servers and hooks | The bridge keeps the id it was spawned with, also after `/clear`. The server counts its calls for the current session of its Claude Code process, which hooks report as `CLAUDE_PID` (Phase 0 results, spike 1). |
+| Codex | `_meta.sessionId` on every `tools/call` ([PR #18093](https://github.com/openai/codex/pull/18093)), equal to the `session_id` hooks get | Codex shares MCP connections across chats, so identity comes from each call, not from the connection. `sessionId` is the root thread's id; `_meta.threadId` differs from it only inside a subagent (spike 4). `CODEX_THREAD_ID` reaches shell commands but not MCP servers. |
 | Other MCP clients | A UUID per bridge process | |
 
 This is why the first MCP transport is a stdio bridge (`tasket mcp`) and not the server's
@@ -219,15 +223,19 @@ own HTTP endpoint: only a process Claude Code spawns sees the session id.
   id. The MCP server's `instructions` tell the agent to call it at start and to set a
   one-line note on what it works on.
 - For Claude Code and Codex a SessionStart hook (`tasket hook session-start`) also registers
-  the session before the first prompt and injects context ("You are Tasket agent Paul;
-  tasks reach you ..."). The model does not have to remember to register, and the name is
-  in the status line from the first frame.
+  the session and injects context ("You are Tasket agent Paul; tasks reach you ..."). The
+  model does not have to remember to register. Claude Code fires it when the session
+  opens, so the name is in the status line from the first frame; Codex fires it with the
+  first prompt (spike 4), so a new Codex session shows no name until then.
 - The note starts as "working on <repo>" (the git root of `cwd`), and the agent refines it
   with `set_note`.
-- A SessionEnd hook marks the agent offline. MCP calls and hooks refresh `last_seen`;
-  status-line reads do not, because the status line also runs on a timer while the session
-  waits. Agents not seen for a while show as idle.
-- Resuming a session keeps its name, because the session key is the same.
+- A SessionEnd hook marks the agent offline, except with `reason: clear` (Phase 0
+  results, spike 1). MCP calls and hooks refresh `last_seen`; status-line reads do not,
+  because the status line also runs on a timer while the session waits. Agents not seen
+  for a while show as idle.
+- Resuming a session keeps its name, because the session key is the same. After a
+  `/clear` the name has moved to the new session, so resuming the one from before it
+  registers a new agent.
 
 ### Names
 
@@ -259,9 +267,9 @@ Tasket  Paul · working on shop-web · 2 queued · #14 in progress
 
 **Codex.** 0.174.0 has the experimental `tui_extensions_statusline` feature: an MCP server
 provides the status line, and the Tasket bridge can be that provider
-([0.171.0 notes](https://github.com/openai/codex/releases/tag/rust-v0.171.0)). Its exact
-contract comes from a third-party write-up so far; Phase 0 checks it against the Codex
-source. Fallback: the built-in `thread-name` item, if Tasket can name the thread.
+([0.171.0 notes](https://github.com/openai/codex/releases/tag/rust-v0.171.0)). Its
+contract, read from the Codex source, is in the Phase 0 results (spike 4). Fallback: the
+built-in `thread-name` item, if Tasket can name the thread.
 
 ## 6. Getting tasks to agents
 
@@ -297,39 +305,44 @@ source. Fallback: the built-in `thread-name` item, if Tasket can name the thread
    `{"decision": "block", "reason": "..."}`. The agent then continues with the reason as its
    next instruction ([Claude](https://code.claude.com/docs/en/hooks.md),
    [Codex](https://learn.chatgpt.com/docs/hooks)). `tasket hook stop` claims the next task for
-   this agent and returns it as the reason, so the agent finishes #13 and starts #14 without
-   the user.
+   this agent and returns it, so the agent finishes #13 and starts #14 without the user.
+   Claude Code gets it as `hookSpecificOutput.additionalContext`, which it shows as "Stop
+   hook says" rather than "Stop hook reported a problem"; Codex gets it as the block reason
+   (spikes 2 and 4).
    - It only returns a task it claimed in that same call, so nothing is handed out twice.
    - It claims only when the agent holds no `in_progress` task, so an unfinished task is
      never pushed aside.
    - It chains nothing while the agent's queue is paused.
    - Questions about a task go on the task, and the chain goes on. A turn that ends with a
      question to the user in the conversation must still end; chaining would bury it.
-     Spike 2 settles how the hook tells, for example from the last message in the
-     transcript.
+     The hook claims nothing when the last non-empty line of `last_assistant_message`,
+     part of its input, ends with "?" once trailing Markdown emphasis, quotes and brackets
+     are stripped (spike 2).
    - A per-agent *auto-take* scope, set in the app or with `tasket auto Paul <scope>`:
      `named` (default) chains tasks assigned to the agent by name, `named_and_project` adds
      the project pool.
    - Claude Code stops honouring a Stop hook after 8 blocks in a row with no tool call in
      between. Real tasks involve tool calls, so this cap does not bite.
 3. **Wake an idle agent.** The Stop hook does not fire while a session waits for input.
-   Phase 0 tests the candidates:
+   Phase 0 picked the plugin monitor for Claude Code (spike 3). The candidates were:
    - **Claude Code plugin monitor** (`monitors/monitors.json`). `tasket watch` prints one line
      per new task for the session, and monitor output reaches Claude as notifications.
-     Interactive sessions only. Open questions: does the monitor see the session id, and
-     does an idle session act on the line?
+     Interactive sessions only. The monitor finds its agent through `CLAUDE_PID`, and an
+     idle session acts on the line.
    - **Claude Code channel.** The bridge declares `claude/channel` and sends
      `notifications/claude/channel` ([reference](https://code.claude.com/docs/en/channels-reference.md)).
      - Research preview.
      - A custom server needs `claude --dangerously-load-development-channels server:tasket`
        at every start, with a confirmation dialog.
      - Team and Enterprise orgs must enable channels, which may block it on the work account.
+     - Dropped: it works, but the monitor does the same without the flag.
    - **`/loop` as a fallback.** The user starts `/loop check Tasket for my tasks`; it polls
      every 1 to 60 minutes.
    - **Codex.** MCP notifications are only logged
      ([#54683](https://github.com/openai/codex/issues/54683)). `codex queue --thread <id>
-     --message ...` posts into a thread through the app-server daemon. Whether it reaches a
-     thread held by the interactive TUI is unverified.
+     --message ...` posts into a thread through the app-server daemon. Per the Codex source
+     it wakes an idle thread of a TUI that runs on that daemon, the default; not yet tried
+     live (spike 4).
 
 Rejected: a long-poll `wait_for_task` tool. Claude Code cuts HTTP MCP requests at 60 s by
 default and moves calls longer than 2 minutes to the background. Codex's
@@ -359,7 +372,8 @@ user's reply, newest last.
 | `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps |
 | `comments` | id, task, author (user or agent), body, kind (`note`, `question`, `answer`), created |
 | `attachments` | id, task, kind (screenshot), file path, mime type |
-| `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), last_seen, created, ended |
+| `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), last_seen, created, ended |
+| `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
 | `projects` | id, root path, name, URL patterns (origins and path prefixes the browser tool maps to it) |
 | `events` | id, time, kind, payload: feeds the SSE stream with `Last-Event-ID` resume, and the history |
 
@@ -391,7 +405,8 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
   `POST /tasks/{id}/complete`; `POST /tasks/next` (claim the next task for the calling agent)
 - `POST /attachments`; `GET /attachments/{id}`
 - `GET /agents`; `POST /agents/register`; `PATCH, DELETE /agents/{id}`;
-  `GET /agents/by-session/{client}/{key}`
+  `GET /agents/by-session/{client}/{key}`; `GET /agents/by-process` (pid, start time and
+  spawn-time session key: the agent of that process's current session)
 - `POST /pair` (no token; section 4)
 - `GET, POST, PATCH /projects`
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
@@ -531,14 +546,15 @@ and follows `/events` in a subscription, so every view updates live.
   the platform supports actions.
 - **One instance.** `tasket open`, the launcher entry and a second start of `tasket-app` all
   call `POST /app/focus`. The server answers whether an app is following its event stream.
-  If one is, that app raises its window and the caller exits; if none is, `tasket open`
-  starts the app and a second `tasket-app` carries on as the only one. This reuses the
-  event stream the app already follows, so no second IPC mechanism is needed. On Wayland a
-  window may take focus only with an xdg-activation token from whatever launched the
-  request, so `tasket open` passes `XDG_ACTIVATION_TOKEN` along with `/app/focus`. Whether
-  Iced lets the app use it is part of spike 5; without it, GNOME shows "Tasket is ready"
-  instead of raising the window.
-- **Closing the window ends the app.** The server keeps running.
+  If one is, that app brings its window forward and the caller exits; if none is,
+  `tasket open` starts the app and a second `tasket-app` carries on as the only one. This
+  reuses the event stream the app already follows, so no second IPC mechanism is needed.
+  On Wayland Iced can neither focus an open window nor use an xdg-activation token, so the
+  app closes its window and opens a new one, which GNOME 46 focuses (spike 5). The app
+  runs as an Iced daemon, which exits only when the app says so, so that close does not
+  end it.
+- **Closing the window ends the app** when the user closes it (a close request), not when
+  the app closes it to reopen. The server keeps running.
 - **Hotkey.** On Linux the `global-hotkey` crate supports X11 only, so on GNOME Wayland
   `tasket open` is bound as a GNOME custom shortcut. macOS and Windows can use the crate
   later; the GlobalShortcuts desktop portal of newer GNOME releases is a later option on
@@ -562,7 +578,7 @@ tasket/
   extension/                  WXT browser extension (types generated by ts-rs)
   integrations/
     claude-code/              plugin: .claude-plugin/plugin.json, .mcp.json, hooks, skill, monitor
-    codex/                    config.toml and hooks.json snippets
+    codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
   documents/plans/
 ```
@@ -606,6 +622,197 @@ Short experiments. Each answer picks a branch of the design above.
 Done when: the results are added to this plan as a "Phase 0 results" section and the
 branches are chosen.
 
+### Phase 0 results
+
+Run on 2026-12-07 on this Zorin OS 18 machine (GNOME, Wayland) with Claude Code 2.1.337,
+Codex 0.174.0 and Iced 0.14.0. The probe was a throwaway stdio MCP server, hook and
+status-line loggers and a monitor plugin, loaded for one session with `--mcp-config`,
+`--strict-mcp-config`, `--settings` and `--plugin-dir` (Codex: `-c` overrides). Codex facts
+cite its source at tag `rust-v0.174.0` (commit `2d42293`); the ones marked live were also
+seen in a session.
+
+#### 1. Session id (Claude Code)
+
+- At startup the stdio MCP server's `CLAUDE_CODE_SESSION_ID`, the `session_id` of hooks and
+  of the status line, and the variable in Bash are one id. They stay equal after
+  `--resume <id>`, and in this version after `--continue` too (the docs only promise
+  "may").
+- `/clear` fires SessionEnd (`reason: clear`) and SessionStart (`source: clear`) with a new
+  id, and the status line follows. The MCP server is not restarted and keeps the old id.
+  Plugin monitors are not restarted either.
+- `tools/call` carries no session id: its `_meta` holds `claudecode/toolUseId` and
+  `progressToken` only.
+- What survives `/clear`: hooks and monitors get `CLAUDE_PID`, the pid of the Claude Code
+  process ([env vars](https://code.claude.com/docs/en/env-vars.md)), and the stdio MCP
+  server is a direct child of that process.
+- Claude Code first sends `server/discover` (MCP `2026-07-28`) and falls back to
+  `initialize` with `2025-11-25` when the server answers "method not found".
+
+Branch:
+
+- Agents stay keyed by client and session id. SessionStart also reports `CLAUDE_PID`.
+- The server keys a Claude Code process by its pid and start time, so a reused pid counts
+  as a new process. Every SessionStart sets that process's current session, so an
+  in-session `/resume` switches it too.
+- `/clear` keeps the agent: a SessionStart with `source: clear` moves the agent of the
+  process's previous session (name, queue, the task it holds) to the new session id, and
+  its context says which task the agent holds. `tasket hook session-end` ignores
+  `reason: clear`, so the agent is never marked ended in between.
+- The bridge and `tasket watch` send the session id they were spawned with and their
+  Claude Code process: `CLAUDE_PID` for the monitor; for the bridge its parent, or the
+  nearest ancestor the server knows when `CLAUDE_CODE_SHELL_PREFIX` wraps it. Their calls
+  count for that process's current session; until its first SessionStart arrives, for the
+  spawn id, so a call racing the hook at startup still lands right.
+- rmcp 3.11 answers `server/discover` by default, so Claude Code and Codex will speak
+  protocol `2026-07-28` with the bridge, where the probe spoke the older `initialize`
+  flow. Phase 1 repeats the checks of spikes 1 and 4 against the rmcp bridge, and adds an
+  in-session `/resume`.
+
+#### 2. Stop hook (Claude Code)
+
+- `decision: block` with a `reason` makes the agent carry on with the reason, shown as
+  "Stop hook reported a problem" above the text. `hookSpecificOutput.additionalContext`
+  makes it carry on too, shown as "Stop hook says: ...". `stop_hook_active` is true for
+  every chained turn either way.
+- A message the user types while the agent works on a chained task is delivered into the
+  running turn (UserPromptSubmit fires). The agent answered it and finished the task.
+- Stop input carries `last_assistant_message`. Without a check, a turn ending "What is
+  your favourite colour?" chained the next task: the agent claimed it, held it back and
+  asked again, so the task sat claimed with no work on it. With the check (the last
+  non-empty line ends with "?") the turn ended, the task stayed queued, and the chain took
+  it after the user answered.
+- Given an unclear task, the agent called `comment` with `question: true`, then `next`, and
+  did the next task in the same turn.
+
+Branch: `tasket hook stop` hands over the task as `additionalContext`. It claims nothing
+when the last non-empty line of `last_assistant_message` ends with "?", ignoring trailing
+Markdown emphasis, quotes and brackets; the server then marks the agent as waiting for the
+user. `tasket hook user-prompt-submit` marks the agent
+busy and clears the wait, so wake leaves it alone until the user answers.
+
+#### 3. Idle wake (Claude Code)
+
+- **Plugin monitor.** A line written while the session sat idle arrived as a
+  `<task-notification>` prompt. The agent called `next`, did the task and completed it,
+  and the turn ended with an ordinary Stop, so the chain carries on from there. The
+  monitor process gets the `CLAUDE_CODE_SESSION_ID` of its start and `CLAUDE_PID`.
+- **Development channel.** Also wakes an idle session (a `<channel source="...">` prompt),
+  but needs `--dangerously-load-development-channels` and a confirmation at every start.
+  For a server from `--mcp-config` the startup notice says "no MCP server configured with
+  that name", yet events arrive. Claude Code sets the tag's `source` attribute itself, so a
+  `source` meta key comes out twice.
+
+Branch: the plugin monitor. `tasket watch` finds its agent through `CLAUDE_PID`, like the
+bridge, and prints a line only when the agent is idle (its last hook was SessionStart, or a
+Stop that handed over no task), not paused, not waiting for the user, and has a task it can
+claim. The line reaches the agent as a prompt, so UserPromptSubmit marks it busy. Channels
+are dropped, and with them spike 6. `/loop` stays the fallback for a session without the
+plugin.
+
+#### 4. Codex 0.174.0
+
+- Every MCP `tools/call` carries `_meta.threadId` and `_meta.sessionId`, whatever the
+  transport (`core/src/mcp_tool_call.rs`, `with_mcp_tool_call_ids_meta`). Live through a
+  stdio server: both present, same value.
+- `sessionId` is the root thread's id, kept on resume and inherited by subagent threads
+  (`core/src/session/session.rs`). Hooks receive the same value as `session_id` (live).
+  `threadId` differs from it only inside a subagent.
+- Codex passes no `CODEX_*` variable to a stdio MCP server. The hooks and the MCP server
+  share the Codex process as parent.
+- SessionStart fires with the first prompt, not when the TUI opens.
+- Stop with `decision: block` continues the same turn with the reason as a hook prompt
+  (`core/src/session/turn.rs`), shown as "Blocked by hook", with no cap on consecutive
+  blocks. Live, it chained a task. Its input carries `last_assistant_message` too
+  (`hooks/src/schema.rs`). A subagent's turn ends with `SubagentStop` instead
+  (`core/src/hook_runtime.rs`), so a Stop hook runs for root threads only.
+- Each MCP tool call asks for approval unless the config approves the tool.
+- A hook can also be `type = "mcp_tool"`: Codex calls a tool on an MCP server instead of
+  running a command.
+- **`codex queue`** sends `thread/queue/add` to the shared app-server daemon. Queueing wakes
+  the thread when it is loaded, idle and not interrupted (`ext/queue/src/service.rs`).
+  The TUI runs on that daemon by default (`daemon_auto_start`, stable), but `-c` overrides
+  other than feature switches, `--profile`, `--no-daemon` and
+  `--dangerously-bypass-hook-trust` put it on an embedded server that `codex queue` cannot
+  reach (`tui/src/daemon_startup.rs`). The daemon reads `config.toml` when it starts. Not
+  tried live: it needs the Tasket entries in `~/.codex/config.toml`.
+- **Status line provider** (`tui_extensions_statusline`, experimental, off by default):
+  - An MCP tool advertises it in `_meta["openai/ui"].entrypoints` with
+    `{"type": "statusline", "resourceUri": "ui://..."}`. The user picks it in
+    `/statusline`, saved as `[tui] status_line_provider = { server, tool }`. A server
+    defined in a project's config is ignored.
+  - The TUI reads that resource with `resources/read` every second, with a one-second
+    deadline. `_meta["com.openai/codex-statusline-state"]` carries a snapshot of the
+    displayed thread: `thread.id`, `thread.name`, `thread.agent.state` (`starting`,
+    `ready`, `working`, `waiting`, `thinking`), the cwd, model and usage.
+  - The answer is one text content with the same `uri` and `mimeType: application/json`:
+    a UI tree of `text`, `row`, `badge` and other elements, at most 64 KiB and 256 nodes.
+  - From the source only, not tried live.
+
+Branch:
+
+- Codex agents are keyed by `_meta.sessionId` and the hooks' `session_id`, so a
+  subagent's calls count for its root agent.
+- `tasket hook stop` uses `decision: block` for Codex.
+- `tasket install codex` writes the MCP entry and the hooks to `~/.codex/config.toml`,
+  approves Tasket's tools there, and tells the user to restart the daemon.
+- The bridge is the status-line provider. It answers for the agent of the snapshot's
+  `thread.id`, through the root session when that thread is a subagent's (tool calls carry
+  both ids). A subagent thread that has not called Tasket yet shows nothing.
+- Phase 4 tries `codex queue` on a TUI thread before relying on it. Without it, an idle
+  Codex agent gets new tasks when asked, or at its next Stop.
+
+#### 5. Iced 0.14.0
+
+- **Build.** The lock file held 380 crates. 26 were less than 14 days old and were pinned
+  back with `cargo update --precise`. `pin-project-lite` went to the yanked 0.2.18: every
+  release from 0.2.7 to 0.2.18 was yanked for macro-parsing soundness bugs fixed in 0.2.19
+  (2026-12-02), and dependents need at least 0.2.11. 0.2.19 passes the 14-day rule from
+  2026-12-16. The release build took 2 min 47 s with `-j 2`, its largest process peaking at
+  830 MiB; the binary with both renderers is 22 MB.
+- **Start and memory** (a 480×240 window, AMD GPU, GNOME 46 on Wayland):
+
+  | Renderer | Process start to first frame | Resident memory |
+  |---|---|---|
+  | wgpu | about 125 ms; 776 ms on the very first run, with cold caches | about 107 MiB |
+  | tiny-skia | 85 to 130 ms | about 18 MiB |
+
+- **App id.** `PlatformSpecific::application_id` becomes
+  `xdg_toplevel.set_app_id("com.hawwwran.tasket")` in the Wayland trace. The dock matches
+  it to a `.desktop` file of that name, which comes in Phase 3, so the dock was not
+  checked.
+- **Raising a running window**, tested with another app's window focused and the Wayland
+  trace recording keyboard focus:
+  - `window::gain_focus` sends nothing on Wayland: winit 0.30.13's `focus_window` is empty.
+  - `window::request_user_attention` makes winit request an activation token for its own
+    surface and activate with it. The window did not get focus.
+  - Iced 0.14 cannot hand a received token to winit. winit has `with_activation_token`
+    for a new window, but Iced's window settings do not reach it, so the
+    `XDG_ACTIVATION_TOKEN` that `tasket open` could pass is of no use.
+  - Closing the window and opening a new one worked: the new window got keyboard focus
+    although another app had it.
+
+Branch:
+
+- `tasket-app` uses Iced's tiny-skia renderer only (`default-features = false`): a sixth
+  of the memory, no GPU driver in the process, 198 instead of 239 crates on Linux, and the
+  same start time. wgpu can come back if drawing gets slow.
+- One instance: on `POST /app/focus` the running app closes its window and opens a new
+  one, and `tasket open` passes no token. The app runs as an Iced daemon (`iced::daemon`),
+  as the spike did, so closing its only window does not end it. Phase 3 checks this again
+  from the launcher and the GNOME shortcut, since it rests on Mutter's focus-stealing
+  rules. Fallback: the running app exits and the new process opens the window.
+
+#### 6. Channels on the work account
+
+Not needed: spike 3 picked the monitor.
+
+#### 7. Port
+
+7787 stays. Nothing listens on it on this machine, and dev servers use other ports (3000,
+4200, 5173, 8000, 8080, 8787 for wrangler). IANA registers it for "Popup Reminders
+Receive" (2006). Other recorded uses: Unreal Tournament 2004, Synology router firmware
+(on the router itself) and GFI EventsManager (Windows servers).
+
 ### Phase 1: core and the Claude Code loop (first useful result)
 
 - `tasket-core` (schema, migrations, claim) and `tasket-server` (REST, SSE, token, host and
@@ -614,7 +821,8 @@ branches are chosen.
   `pause`, `resume`, `auto`.
 - The `tasket mcp` stdio bridge with the tools in section 8. It starts the server when none
   is running.
-- Hooks `session-start`, `stop` and `session-end`, and `tasket statusline`.
+- Hooks `session-start`, `user-prompt-submit`, `stop` and `session-end`, and
+  `tasket statusline`.
 - The Claude Code plugin in `integrations/claude-code`: MCP entry, hooks, and a short skill
   on the workflow. Installed for both Claude accounts.
 
@@ -655,14 +863,14 @@ Done when, after login:
 
 ### Phase 4: idle wake and Codex
 
-- **Claude Code:** the wake mechanism Phase 0 picked, shipped in the plugin, with `/loop`
-  documented as the fallback.
+- **Claude Code:** the plugin monitor Phase 0 picked (`tasket watch`), shipped in the
+  plugin, with `/loop` documented as the fallback.
 - **Codex:**
   - the MCP entry in `config.toml`;
-  - `hooks.json` with session start and stop;
-  - identity from `_meta.threadId`;
+  - the hooks for session start, user prompt submit and stop, in the same file;
+  - identity from `_meta.sessionId`;
   - the status line through the MCP provider;
-  - waking through `codex queue`, if Phase 0 confirmed it.
+  - waking through `codex queue`, once a live test confirms what its source says.
 - `tasket install codex`.
 
 Done when: a task assigned to an idle Claude session starts with nobody typing. A Codex
@@ -730,8 +938,10 @@ Ideas, not planned yet:
   - pnpm: `minimumReleaseAge: 20160` (minutes) in `pnpm-workspace.yaml`.
   - Cargo: exact `=` versions in the workspace, and `cargo update -p <crate> --precise <v>`
     for a transitive crate that is too new.
-  - Check the lock files after every resolve. Iced pulls in a large tree (wgpu, winit,
-    cosmic-text), so its lock check matters most.
+  - tokio needs `pin-project-lite` 0.2.11 or later, and until 0.2.19 turns 14 days old on
+    2026-12-16 the only such release is the yanked 0.2.18 (spike 5). Move to 0.2.19 then.
+  - Check the lock files after every resolve. Iced pulls in a large tree (winit, cosmic-text,
+    zbus; about 200 crates on Linux even without wgpu), so its lock check matters most.
 - **Rust gate:** `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`. Cargo
   runs with `-j 2`.
 - **Identifiers:** app id `com.hawwwran.tasket`. Git identity set per repo (hawwwran).
