@@ -1,7 +1,8 @@
-//! What `tasket install --check --json` and `tasket install <client> --dry-run --json`
-//! print. The desktop app reads it from the host's `tasket` rather than running this
-//! crate's checks itself, as inside the Flatpak it sees neither `~/.claude*` nor `claude`
-//! (plan, Phase 3b).
+//! The JSON the CLI prints for the desktop app: `tasket install --check --json`,
+//! `tasket install <client> --dry-run --json`, `tasket service status --json` and
+//! `tasket service install --dry-run --json`. The app reads it from the host's `tasket`
+//! rather than running the checks itself, as inside the Flatpak it sees neither
+//! `~/.claude*`, `claude` nor the host's systemd (plan, Phase 3b).
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,7 @@ pub struct ClientSummary {
     pub lines: Vec<String>,
 }
 
+/// What Install, or the service's install, would do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSummary {
     /// What Install changes, in order.
@@ -41,6 +43,15 @@ pub struct SkippedSummary {
     pub blocking: bool,
     /// Another tool's status line, which `--replace-status-line` replaces.
     pub status_line_taken: bool,
+}
+
+/// Whether the server starts at login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceSummary {
+    /// The unit is the one install writes and is enabled, and the service runs the server.
+    pub set_up: bool,
+    /// What `tasket service status` prints.
+    pub lines: Vec<String>,
 }
 
 impl Report {

@@ -41,7 +41,7 @@ pub use report::{
     StatusLineReport, check,
 };
 pub use status_line::StatusLineState;
-pub use summary::{CheckSummary, ClientSummary, PlanSummary, SkippedSummary};
+pub use summary::{CheckSummary, ClientSummary, PlanSummary, ServiceSummary, SkippedSummary};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {

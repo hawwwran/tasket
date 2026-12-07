@@ -140,7 +140,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
                 None => {}
             }
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(dry_run_status(shortfall.is_some()));
     }
     show(&planned, &home);
     if planned.is_empty() {
@@ -185,6 +185,15 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
     }
     say!("Done. Claude Code sessions load the plugin when they start, or after /reload-plugins.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// A dry run exits as the install would: with 1 when Tasket would stay not set up.
+pub(crate) fn dry_run_status(falls_short: bool) -> ExitCode {
+    if falls_short {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn show(planned: &Plan, home: &Path) {

@@ -6,7 +6,7 @@
 use iced::{Theme, window};
 use iced_test::simulator;
 use tasket_client::StreamItem;
-use tasket_install::{CheckSummary, ClientSummary, PlanSummary, SkippedSummary};
+use tasket_install::{CheckSummary, ClientSummary, PlanSummary, ServiceSummary, SkippedSummary};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
@@ -15,6 +15,7 @@ use tasket_types::{
 };
 
 use crate::app::{App, Message, Screen};
+use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::Snapshot;
 use crate::{agents, integrations, queue, task};
@@ -327,23 +328,54 @@ fn integrations(message: integrations::Message) -> Message {
     Message::Integrations(message)
 }
 
-#[test]
-fn a_banner_offers_to_set_up_claude_code_while_it_is_not() {
-    let mut app = loaded();
-    // Boot started the first check.
+fn service_set_up() -> ServiceSummary {
+    ServiceSummary {
+        set_up: true,
+        lines: vec![
+            "Unit: /home/user/.config/systemd/user/com.hawwwran.tasket.service".into(),
+            "Starts at login: yes".into(),
+            "Server: run by the service, pid 4242".into(),
+        ],
+    }
+}
+
+/// Boot checked the service in the first run and Claude Code in the second.
+fn checked(app: &mut App, service: ServiceSummary, claude_code: CheckSummary) {
     let _ = app.update(integrations(integrations::Message::Checked(
+        Part::Service,
         1,
-        Ok(not_set_up()),
+        Ok(service.into()),
     )));
+    let _ = app.update(integrations(integrations::Message::Checked(
+        Part::ClaudeCode,
+        2,
+        Ok(claude_code.into()),
+    )));
+}
+
+#[test]
+fn a_banner_offers_to_set_up_what_is_not() {
+    let mut app = loaded();
+    let mut stopped = service_set_up();
+    stopped.set_up = false;
+    checked(&mut app, stopped, not_set_up());
     let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("The server at login is not set up yet.").is_ok());
     assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
     keep(&mut ui, "banner");
+
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("The server at login is not set up yet.").is_err());
     ui.click("Set up").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
         matches!(
             messages[..],
-            [Message::Integrations(integrations::Message::SetUp)]
+            [Message::Integrations(integrations::Message::SetUp(
+                Part::ClaudeCode
+            ))]
         ),
         "{messages:?}"
     );
@@ -352,12 +384,9 @@ fn a_banner_offers_to_set_up_claude_code_while_it_is_not() {
 #[test]
 fn setting_up_shows_the_changes_before_making_them() {
     let mut app = loaded();
-    let _ = app.update(integrations(integrations::Message::Checked(
-        1,
-        Ok(not_set_up()),
-    )));
-    // The dry run is the second run, and coming to the screen starts a third, a check.
-    let _ = app.update(integrations(integrations::Message::SetUp));
+    checked(&mut app, service_set_up(), not_set_up());
+    // The dry run is the third run; coming to the screen checks both parts again.
+    let _ = app.update(integrations(integrations::Message::SetUp(Part::ClaudeCode)));
     let _ = app.update(Message::Show(Screen::Integrations));
     let plan = PlanSummary {
         changes: vec![
@@ -371,9 +400,15 @@ fn setting_up_shows_the_changes_before_making_them() {
         }],
         shortfall: None,
     };
-    let _ = app.update(integrations(integrations::Message::Planned(2, Ok(plan))));
+    let _ = app.update(integrations(integrations::Message::Planned(
+        Part::ClaudeCode,
+        3,
+        Ok(plan),
+    )));
     let mut ui = simulator(app.view(window::Id::unique()));
     for text in [
+        "Server at login",
+        "Starts at login: yes",
         "Not set up",
         "  plugin: not installed",
         "Changes:",
@@ -397,7 +432,9 @@ fn setting_up_shows_the_changes_before_making_them() {
     assert!(
         matches!(
             messages[..],
-            [Message::Integrations(integrations::Message::Apply)]
+            [Message::Integrations(integrations::Message::Apply(
+                Part::ClaudeCode
+            ))]
         ),
         "{messages:?}"
     );

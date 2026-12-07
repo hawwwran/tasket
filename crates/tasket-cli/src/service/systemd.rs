@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use tasket_client::Client;
-use tasket_install::TasketBinary;
+use tasket_install::{PlanSummary, ServiceSummary, TasketBinary};
 use tasket_types::APP_ID;
 use tasket_types::paths::{DATA_DIR_ENV, DataDir};
 
@@ -43,7 +43,7 @@ struct Current {
     main_pid: Option<u32>,
 }
 
-pub(super) fn install(yes: bool) -> anyhow::Result<ExitCode> {
+pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
     let tasket = lasting_tasket()?;
     let data = data_dir()?;
     let path = unit_path()?;
@@ -52,21 +52,46 @@ pub(super) fn install(yes: bool) -> anyhow::Result<ExitCode> {
     let runtime = crate::runtime()?;
     let server = runtime.block_on(server_pid(&data));
     let steps = plan(&current, &unit, server);
-    if steps.is_empty() {
-        if server.is_none() || server != current.main_pid {
-            bail!(
+    let changes: Vec<String> = steps
+        .iter()
+        .map(|step| describe(step, &path, &tasket))
+        .collect();
+    // In place and enabled, yet not running the server, which none of the steps mends.
+    let shortfall =
+        (steps.is_empty() && (server.is_none() || server != current.main_pid)).then(|| {
+            format!(
                 "the service is installed but does not run the server; see journalctl --user \
                  -u {}",
                 unit_name()
-            );
+            )
+        });
+    if dry_run {
+        let falls_short = shortfall.is_some();
+        if json {
+            let summary = PlanSummary {
+                changes,
+                skipped: Vec::new(),
+                shortfall,
+            };
+            say!("{}", serde_json::to_string(&summary)?);
+        } else {
+            show(&changes);
+            match shortfall {
+                Some(why) => say!("{why}"),
+                None if changes.is_empty() => say!("{NOTHING_TO_DO}"),
+                None => {}
+            }
         }
-        say!("Nothing to do: the service runs the server and starts it at login.");
+        return Ok(crate::install::dry_run_status(falls_short));
+    }
+    if steps.is_empty() {
+        if let Some(why) = shortfall {
+            bail!("{why}");
+        }
+        say!("{NOTHING_TO_DO}");
         return Ok(ExitCode::SUCCESS);
     }
-    say!("Changes:");
-    for (at, step) in steps.iter().enumerate() {
-        say!("  {}. {}", at + 1, describe(step, &path, &tasket));
-    }
+    show(&changes);
     if !output::agreed("Apply these changes?", yes)? {
         say!("Nothing changed.");
         return Ok(ExitCode::FAILURE);
@@ -138,48 +163,65 @@ pub(super) fn uninstall() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) fn status() -> anyhow::Result<ExitCode> {
+pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     let data = data_dir()?;
     let path = unit_path()?;
     let current = Current::read(&path)?;
     // What install would write now, or why it would refuse.
     let wanted = lasting_tasket().and_then(|tasket| unit(&tasket, &absolute(&data)?));
     let mut set_up = current.enabled;
+    let mut lines = Vec::new();
     match (&current.unit, &wanted) {
         (None, _) => {
-            say!("Unit: not installed");
+            lines.push("Unit: not installed".to_owned());
             set_up = false;
         }
-        (Some(unit), Ok(wanted)) if unit == wanted => say!("Unit: {}", path.display()),
-        (Some(_), Err(err)) => say!(
+        (Some(unit), Ok(wanted)) if unit == wanted => {
+            lines.push(format!("Unit: {}", path.display()));
+        }
+        (Some(_), Err(err)) => lines.push(format!(
             "Unit: {}; not compared with what install writes, as {err:#}",
             path.display()
-        ),
+        )),
         (Some(_), Ok(_)) => {
-            say!(
+            lines.push(format!(
                 "Unit: {}, which differs from what tasket service install writes now; \
                  install updates it",
                 path.display()
-            );
+            ));
             set_up = false;
         }
     }
-    say!(
+    lines.push(format!(
         "Starts at login: {}",
         if current.enabled { "yes" } else { "no" }
+    ));
+    lines.push(
+        match (
+            crate::runtime()?.block_on(server_pid(&data)),
+            current.main_pid,
+        ) {
+            (Some(pid), Some(main)) if pid == main => {
+                format!("Server: run by the service, pid {pid}")
+            }
+            (Some(pid), _) => {
+                set_up = false;
+                format!("Server: started by a client, pid {pid}")
+            }
+            (None, _) => {
+                set_up = false;
+                "Server: not running".to_owned()
+            }
+        },
     );
-    match (
-        crate::runtime()?.block_on(server_pid(&data)),
-        current.main_pid,
-    ) {
-        (Some(pid), Some(main)) if pid == main => say!("Server: run by the service, pid {pid}"),
-        (Some(pid), _) => {
-            say!("Server: started by a client, pid {pid}");
-            set_up = false;
-        }
-        (None, _) => {
-            say!("Server: not running");
-            set_up = false;
+    if json {
+        say!(
+            "{}",
+            serde_json::to_string(&ServiceSummary { set_up, lines })?
+        );
+    } else {
+        for line in &lines {
+            say!("{line}");
         }
     }
     Ok(if set_up {
@@ -206,6 +248,17 @@ fn plan(current: &Current, unit: &str, server: Option<u32>) -> Vec<Step> {
         steps.push(server.map_or(Step::Start, Step::Replace));
     }
     steps
+}
+
+const NOTHING_TO_DO: &str = "Nothing to do: the service runs the server and starts it at login.";
+
+fn show(changes: &[String]) {
+    if !changes.is_empty() {
+        say!("Changes:");
+        for (at, change) in changes.iter().enumerate() {
+            say!("  {}. {change}", at + 1);
+        }
+    }
 }
 
 fn describe(step: &Step, path: &Path, tasket: &Path) -> String {

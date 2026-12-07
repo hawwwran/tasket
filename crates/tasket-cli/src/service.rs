@@ -29,19 +29,29 @@ enum Action {
         /// Apply the changes without asking.
         #[arg(long)]
         yes: bool,
+        /// Show the changes and make none.
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+        /// Print the dry run as JSON, for the desktop app.
+        #[arg(long, requires = "dry_run")]
+        json: bool,
     },
     /// Stop starting the server at login. The server stops; the next client starts one.
     Uninstall,
     /// Whether the server starts at login, and whether the service runs it now. Exits
     /// with 0 when both are so.
-    Status,
+    Status {
+        /// Print it as JSON, for the desktop app.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub(crate) fn run(service: Service) -> anyhow::Result<ExitCode> {
     match service.action {
-        Action::Install { yes } => platform::install(yes),
+        Action::Install { yes, dry_run, json } => platform::install(yes, dry_run, json),
         Action::Uninstall => platform::uninstall(),
-        Action::Status => platform::status(),
+        Action::Status { json } => platform::status(json),
     }
 }
 
@@ -51,7 +61,7 @@ mod platform {
 
     const LATER: &str = "tasket service runs on Linux only so far; macOS and Windows follow";
 
-    pub(super) fn install(_yes: bool) -> anyhow::Result<ExitCode> {
+    pub(super) fn install(_yes: bool, _dry_run: bool, _json: bool) -> anyhow::Result<ExitCode> {
         anyhow::bail!(LATER)
     }
 
@@ -59,7 +69,25 @@ mod platform {
         anyhow::bail!(LATER)
     }
 
-    pub(super) fn status() -> anyhow::Result<ExitCode> {
+    pub(super) fn status(_json: bool) -> anyhow::Result<ExitCode> {
         anyhow::bail!(LATER)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::Cli;
+
+    #[test]
+    fn json_goes_with_a_dry_run_or_the_status() {
+        let parses =
+            |args: &[&str]| Cli::try_parse_from(["tasket", "service"].iter().chain(args)).is_ok();
+        assert!(parses(&["install"]));
+        assert!(parses(&["install", "--dry-run", "--json"]));
+        assert!(parses(&["status", "--json"]));
+        assert!(!parses(&["install", "--json"]));
+        assert!(!parses(&["install", "--dry-run", "--yes"]));
     }
 }

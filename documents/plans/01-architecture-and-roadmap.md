@@ -590,6 +590,8 @@ and follows `/events` in a subscription, so every view updates live.
   restart the Codex daemon, which reads its config only at start. The app runs the host's
   `tasket` for all of it: `tasket install --check --json` for the report,
   `tasket install claude-code --dry-run --json` for the changes, and `--yes` to make them.
+  The view and the banner cover the server at login the same way, with
+  `tasket service status --json` and `tasket service install --dry-run --json`.
   - **Config dirs:** `~/.claude`, every `~/.claude-*` dir with a `.credentials.json` or
     `.claude.json` in it, and any dir the user adds. Dirs whose `settings.json` resolve to
     one file count as one for the status line, and writes go through symlinks to the file
