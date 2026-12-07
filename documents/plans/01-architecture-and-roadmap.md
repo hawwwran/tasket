@@ -261,9 +261,9 @@ Tasket  Paul · working on shop-web · 2 queued · #14 in progress
   count current while the session is idle.
 - When the server is down it prints a dim "Tasket offline" within ~150 ms and never fails.
 - Plugins cannot ship a status line (not documented), so `tasket install claude-code` sets
-  the `statusLine` entry in the `settings.json` of `$CLAUDE_CONFIG_DIR`, or of `~/.claude`
-  when that is unset, after showing the change. It accepts a config dir to set up a second
-  account. On the user's Linux machine both accounts share one file through a symlink.
+  the `statusLine` entry in the `settings.json` of every Claude Code config dir it finds
+  (section 10), after showing the change; given a config dir, it sets up only that one. On
+  the user's Linux machine both accounts share one file through a symlink.
 
 **Codex.** 0.174.0 has the experimental `tui_extensions_statusline` feature: an MCP server
 provides the status line, and the Tasket bridge can be that provider
@@ -443,8 +443,8 @@ needs field X" for the agent in the backend repo.
   `tasket pause|resume Paul`, `tasket auto Paul <scope>`, `tasket open`, `tasket pair`,
   `tasket service install|uninstall`.
 - **For integrations:** `tasket mcp`, `tasket hook <event>`, `tasket statusline`,
-  `tasket watch`, and `tasket install claude-code|codex` (prints the changes, applies them
-  after confirmation).
+  `tasket watch`, `tasket install claude-code|codex` (prints the changes, applies them
+  after confirmation), and `tasket install --check` (what is set up where).
 
 ## 9. Browser extension
 
@@ -539,6 +539,36 @@ and follows `/events` in a subscription, so every view updates live.
   agent's question.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
+- **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
+  (the plugin and the status line) and in Codex (MCP entry, hooks and tool approvals in
+  `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, marked with a
+  `# tasket <version>` comment). When a part is missing, broken or written by an older
+  `tasket`, a banner says so and offers to install it. Install shows the changes first and
+  applies them with the same code as `tasket install`; after a Codex install it says to
+  restart the Codex daemon, which reads its config only at start.
+  - **Config dirs:** `~/.claude`, every `~/.claude-*` dir with a `.credentials.json` or
+    `.claude.json` in it, and any dir the user adds. Dirs whose `settings.json` resolve to
+    one file count as one for the status line, and writes go through symlinks to the file
+    they point at.
+  - **Plugin:** `integrations/claude-code` is a one-plugin marketplace named `tasket`,
+    written to `integrations/claude-code` in the data dir and rewritten there on update.
+    Install runs `claude plugin marketplace add` on that dir and
+    `claude plugin install tasket@tasket`; an outdated one gets
+    `claude plugin marketplace update tasket` and `claude plugin update tasket@tasket`.
+    The check reads `claude plugin list --json`, compares the plugin's version with the
+    running `tasket`'s, so it covers only what that version ships (the monitor from Phase 4
+    on), and checks that the `tasket` path the plugin calls exists. Each command runs with
+    `CLAUDE_CONFIG_DIR` set to the dir, and without it for `~/.claude`, whose state lives
+    in `~/.claude.json`.
+  - **Status line:** set up when its command runs `tasket statusline` from a path that
+    exists. Other changes the user made to that entry are kept. A status line of another
+    tool shows as taken, and Install asks before replacing it.
+  - **Binaries.** The `tasket` the written files call: the CLI's own path; for the app,
+    the `tasket` next to `tasket-app`, else the one on `PATH`. A path that does not last
+    (inside an AppImage mount or a cargo `target/` dir) gives way to the one on `PATH`.
+    `claude` and `codex` come from `PATH`, then `~/.local/bin`. When no lasting one is
+    found, its part of Install is off and the view says why. The banner only covers
+    clients that are present, so a Claude-only user hears nothing about Codex.
 - **Keyboard first:** j/k to move, Enter to open, n for a new task, c to comment, a to
   assign, p to pause or resume the agent, Esc back.
 - **Notifications** come from the server (notify-rust), so a task done or an agent's
@@ -573,11 +603,13 @@ tasket/
     tasket-server/            axum REST + SSE, auth, host/origin checks, notifications, (/mcp later)
     tasket-client/            typed HTTP + SSE client, discovery, token
     tasket-mcp/               MCP tool definitions over a TasketApi trait
+    tasket-install/           detects and installs the Claude Code and Codex integrations
     tasket-cli/               the `tasket` binary: serve, mcp, hook, statusline, watch, user commands
     tasket-app/               the `tasket-app` binary (Iced)
   extension/                  WXT browser extension (types generated by ts-rs)
   integrations/
-    claude-code/              plugin: .claude-plugin/plugin.json, .mcp.json, hooks, skill, monitor
+    claude-code/              one-plugin marketplace: .claude-plugin/marketplace.json, and the
+                              plugin: plugin.json, .mcp.json, hooks, skill, monitor
     codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
   documents/plans/
@@ -586,8 +618,11 @@ tasket/
 - `tasket-mcp` defines the tools once, against a `TasketApi` trait. The bridge implements the
   trait with `tasket-client`; the server can implement it in-process when it gains `/mcp`.
   Tool definitions are never duplicated.
-- `tasket-app` depends on `tasket-client` and `tasket-types` only, never on `tasket-core`,
-  so it cannot open the database.
+- `tasket-app` depends on `tasket-client`, `tasket-types` and `tasket-install` only, never
+  on `tasket-core`, so it cannot open the database.
+- `tasket-install` embeds the files under `integrations/` and writes them out at install
+  time with the path of the installed `tasket` binary, so the CLI and the app install the
+  same thing and need no checkout of this repository.
 
 ## 12. Roadmap
 
@@ -687,8 +722,8 @@ Branch:
 Branch: `tasket hook stop` hands over the task as `additionalContext`. It claims nothing
 when the last non-empty line of `last_assistant_message` ends with "?", ignoring trailing
 Markdown emphasis, quotes and brackets; the server then marks the agent as waiting for the
-user. `tasket hook user-prompt-submit` marks the agent
-busy and clears the wait, so wake leaves it alone until the user answers.
+user. `tasket hook user-prompt-submit` marks the agent busy and clears the wait, so wake
+leaves it alone until the user answers.
 
 #### 3. Idle wake (Claude Code)
 
@@ -824,7 +859,8 @@ Receive" (2006). Other recorded uses: Unreal Tournament 2004, Synology router fi
 - Hooks `session-start`, `user-prompt-submit`, `stop` and `session-end`, and
   `tasket statusline`.
 - The Claude Code plugin in `integrations/claude-code`: MCP entry, hooks, and a short skill
-  on the workflow. Installed for both Claude accounts.
+  on the workflow. `tasket install claude-code` (`tasket-install`) installs it, for both
+  Claude accounts, and `tasket install --check` lists what is set up where.
 
 Done when:
 
@@ -835,6 +871,8 @@ Done when:
   `tasket comment` answers, Paul takes the task again before its other queued tasks. (An
   idle Paul gets it back only with Phase 4's wake.)
 - Told "stop after this task", Paul pauses its queue and takes nothing more until resumed.
+- `tasket install claude-code` sets up both Claude accounts, and `tasket install --check`
+  then lists both as set up.
 
 ### Phase 2: the browser picker
 
@@ -853,6 +891,7 @@ change to that app.
 - `tasket service install` for Linux (systemd user unit). macOS and Windows variants are
   written now and tested in Phase 6.
 - The `.desktop` entry and icon.
+- The integrations banner and view (section 10), for Claude Code; Codex joins in Phase 4.
 
 Done when, after login:
 
@@ -860,6 +899,8 @@ Done when, after login:
 - The user can create, reorder, reassign, comment on and close tasks, answer an agent's
   question, and pause or resume an agent. Every view updates live.
 - An agent's question arrives as a notification with the window closed.
+- A Claude Code config dir without Tasket shows as not set up, and Install in the app sets
+  it up.
 
 ### Phase 4: idle wake and Codex
 
@@ -871,7 +912,7 @@ Done when, after login:
   - identity from `_meta.sessionId`;
   - the status line through the MCP provider;
   - waking through `codex queue`, once a live test confirms what its source says.
-- `tasket install codex`.
+- `tasket install codex`, which the app offers as well.
 
 Done when: a task assigned to an idle Claude session starts with nobody typing. A Codex
 session registers, shows its name in its status line and chains tasks.
