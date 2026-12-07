@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tasket
+GenericName=Task queue
+Comment=Queue tasks for your coding agents and answer their questions
+Exec=tasket-app
+Icon=com.hawwwran.tasket
+Terminal=false
+Categories=Development;ProjectManagement;
+Keywords=tasks;queue;agents;claude;codex;
+StartupNotify=false
+StartupWMClass=com.hawwwran.tasket

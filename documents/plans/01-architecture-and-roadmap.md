@@ -658,6 +658,9 @@ tasket/
                               plugin: plugin.json, .mcp.json, hooks, skill, monitor
     codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
+  data/                       the launcher entry and icon (com.hawwwran.tasket.*), and
+                              install-local.sh, which puts them in the launcher for a
+                              cargo install until the Flatpak brings them
   documents/plans/
   com.hawwwran.tasket.yaml    the Flatpak manifest (Phase 3b)
   .project-manager/release    the release script Project Manager runs (Phase 3b)
@@ -1005,7 +1008,8 @@ Found during the run:
 - Desktop notifications from the server.
 - `tasket service install` for Linux (systemd user unit). The macOS and Windows variants
   wait for Phase 6, since Linux comes first.
-- The `.desktop` entry and icon.
+- The `.desktop` entry and icon, in `data/`. Until the Flatpak brings them,
+  `data/install-local.sh` puts them in the launcher for `tasket-app` installed with cargo.
 - The integrations banner and view (section 10), for Claude Code; Codex joins in Phase 4.
 - Written for Phase 3b's layout from the start: `tasket` on the host in
   `~/.local/share/tasket/bin`, the data dir by its host path, and every step that acts on
