@@ -662,10 +662,11 @@ tasket/
                               plugin: plugin.json, .mcp.json, hooks, skill, monitor
     codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
-  data/                       the launcher entry and icon (com.hawwwran.tasket.*), and
-                              install-local.sh, which puts them in the launcher for a
-                              cargo install until the Flatpak brings them
+  data/                       the launcher entry, icon and AppStream metainfo
+                              (com.hawwwran.tasket.*), and install-local.sh, which puts
+                              the first two in the launcher for a cargo install
   documents/plans/
+  scripts/build-flatpak       builds the Flatpak (Phase 3b)
   com.hawwwran.tasket.yaml    the Flatpak manifest (Phase 3b)
   .project-manager/release    the release script Project Manager runs (Phase 3b)
 ```
@@ -1039,9 +1040,11 @@ and calls `tasket` for the MCP bridge, the hooks and the status line. A `tasket`
 sandbox will not do: the hooks follow Claude Code's process id, which the sandbox's own
 process namespace hides, and every status line refresh would start a sandbox.
 
-- The Flatpak holds `tasket-app` and a portable `tasket`, one that runs on the host's
-  libraries: a static musl build, or one linked against a glibc no newer than Ubuntu
-  24.04's. A spike decides which.
+- The Flatpak holds `tasket-app` and a `tasket` that runs on the host's libraries. Built
+  in the SDK against its glibc 2.44, it asks for glibc 2.34; the only newer symbols, two
+  of 2.39, are weak references the standard library uses when they exist (checked on
+  2026-12-07). `scripts/build-flatpak` fails when it asks for one newer than Ubuntu
+  24.04's 2.39, so no musl build is needed.
 - At its first start, and whenever its version differs from the host's, the app copies its
   `tasket` to `~/.local/share/tasket/bin/tasket`. It writes a new file and renames it over
   the old one, so bridges already running keep the binary they started with. It offers a
@@ -1104,20 +1107,22 @@ then checks that URL for updates every few hours
 - Chrome updates the extension from its update URL by itself.
 
 **Release.** `.project-manager/release`, per Project Manager's spec
-(`~/git/project-manager/docs/project-folder.md`), on the model of easy-player's:
+(`~/git/project-manager/docs/project-folder.md`), on the model of bakkit's:
 
-- `release`: bumps the version in the workspace and the extension, tags `v{version}`,
-  builds the Flatpak and publishes it with hwnhub's `publish.sh`, packs and signs the CRX
-  and publishes it with its update manifest, and makes the GitHub release.
+- `release`: runs the tests, bumps the version in the workspace and the extension, tags
+  `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, and makes
+  the GitHub release. Packing and signing the CRX, and publishing it with its update
+  manifest, join once hwnhub serves them.
 - `hwnhub`: publishes an existing tag to the channel again.
-- `check`: the hwnhub GPG key and the extension's key are in place, `gh` is logged in,
-  `org.flatpak.Builder` is installed.
-- The Flatpak manifest `com.hawwwran.tasket.yaml` builds both binaries in the Freedesktop
-  SDK with its rust-stable extension, as easy-player's does: cargo fetches the crates of
-  the checked `Cargo.lock` during the build (`--locked`). The runtime and the SDK fall
-  under the 14-day rule like any other dependency. The workspace's `rust-version` is the
-  extension's Rust (1.98 in SDK 26.08), below the toolchain `rust-toolchain.toml` pins
-  for development.
+- `check`: the hwnhub GPG key is in place (later the extension's key too), `gh` is logged
+  in, and the build's tools are installed.
+- `scripts/build-flatpak` builds the manifest `com.hawwwran.tasket.yaml` as bakkit's
+  does, without `org.flatpak.Builder`: in a Flatpak installation of its own that holds
+  the runtime and the SDK at the commits the manifest pins, without network, from the
+  vendored crates of `Cargo.lock` and the official archives of the Rust that
+  `rust-toolchain.toml` names. The runtime and the SDK fall under the 14-day rule like
+  any other dependency, and a branch moves whenever Flathub publishes, so the manifest
+  pins commits. `publish.sh` then signs the build with the channel's key.
 
 Done when, on this Zorin machine with the development install removed:
 

@@ -1,0 +1,71 @@
+# The desktop app as a Flatpak (plan, Phase 3b). scripts/build-flatpak prepares the two
+# local directories below and builds it without network; flatpak-builder reads it as it is.
+id: com.hawwwran.tasket
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+# freedesktop-sdk 26.08.4, published on 2026-10-26: the newest build that was 14 days old
+# when this was pinned. Runtime and SDK of one release.
+runtime-commit: df26daaf9d07610b4a72cc4585566194051275ac68396597b06474396f66427c
+sdk: org.freedesktop.Sdk
+sdk-commit: a1b744b072d9f55d061e35382547ae80dad8d92abecc1da7dc1818de2daabfd3
+command: tasket-app
+finish-args:
+  # The server on the host's 127.0.0.1: without this the sandbox has a loopback of its own.
+  - --share=network
+  # The window.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # Drawing with the GPU; without it Iced draws in software.
+  - --device=dri
+  # The host's data dir: the server's token and address, and the host's tasket.
+  - --filesystem=xdg-data/tasket:create
+  # flatpak-spawn --host, which runs the host's tasket for the server, the service and
+  # Claude Code.
+  - --talk-name=org.freedesktop.Flatpak
+modules:
+  - name: tasket
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/tasket/cargo-home
+        CARGO_NET_OFFLINE: "true"
+        CARGO_PROFILE_RELEASE_STRIP: symbols
+        CARGO_BUILD_JOBS: "2"
+    build-commands:
+      # The compiler of rust-toolchain.toml, installed into the build directory: it is not
+      # part of /app.
+      - for part in rustc cargo rust-std; do toolchain/$part/install.sh --prefix="$PWD/toolchain/installed" --disable-ldconfig >/dev/null; done
+      - PATH="$PWD/toolchain/installed/bin:$PATH" cargo build --offline --locked --release -p tasket-app -p tasket-cli
+      # tasket goes to the host as it is, so scripts/build-flatpak checks that it runs on
+      # the host's glibc.
+      - install -Dm755 -t /app/bin target/release/tasket-app target/release/tasket
+      - install -Dm644 -t /app/share/applications data/com.hawwwran.tasket.desktop
+      - install -Dm644 -t /app/share/metainfo data/com.hawwwran.tasket.metainfo.xml
+      - install -Dm644 -t /app/share/icons/hicolor/scalable/apps data/icons/com.hawwwran.tasket.svg
+    sources:
+      # The files git tracks, as they are in the working tree, with the vendored crates
+      # named in .cargo/config.toml.
+      - type: dir
+        path: target/flatpak/source
+      # Every crate of Cargo.lock.
+      - type: dir
+        path: target/flatpak/vendor
+        dest: vendor
+      # Rust 1.100.0, the official archives (channel-rust-1.100.0.toml), published on
+      # 2026-11-12.
+      - type: archive
+        only-arches: [x86_64]
+        url: https://static.rust-lang.org/dist/2026-11-12/rustc-1.100.0-x86_64-unknown-linux-gnu.tar.xz
+        sha256: f1d0b1dec81dab6f523cd098507763487b0d4bd7fd2c87582f154128719be03b
+        dest: toolchain/rustc
+      - type: archive
+        only-arches: [x86_64]
+        url: https://static.rust-lang.org/dist/2026-11-12/cargo-1.100.0-x86_64-unknown-linux-gnu.tar.xz
+        sha256: 7e29ce07d7c6e92d1826870575ba27d57fff6cb3e754aa57d99099cb88fab35d
+        dest: toolchain/cargo
+      - type: archive
+        only-arches: [x86_64]
+        url: https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-x86_64-unknown-linux-gnu.tar.xz
+        sha256: 4591b6486594ded52ecd6135db95bf9355bbd3ca7a380888b141528bbcf9a5d4
+        dest: toolchain/rust-std

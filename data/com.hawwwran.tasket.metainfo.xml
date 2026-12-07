@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.hawwwran.tasket</id>
+  <name>Tasket</name>
+  <summary>A task queue for your coding agents</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+
+  <developer id="com.hawwwran">
+    <name>hawwwran</name>
+  </developer>
+
+  <description>
+    <p>
+      Tasket keeps one queue of tasks for the coding agents working on your projects.
+      Queue a task for an agent, a project or the backlog, and an agent takes it when it
+      is free. When an agent needs an answer, the question comes to you as a notification.
+    </p>
+    <p>
+      File a task from the browser, with the page, the element you picked and a
+      screenshot attached, so the agent knows exactly what you mean.
+    </p>
+    <ul>
+      <li>Works with Claude Code sessions: each one is an agent with a name</li>
+      <li>Queue, reorder and reassign tasks; answer questions; pause an agent</li>
+      <li>Sets up Claude Code and the server at login from within the app</li>
+      <li>Everything stays on your computer</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.hawwwran.tasket.desktop</launchable>
+
+  <url type="homepage">https://github.com/hawwwran/tasket</url>
+  <url type="bugtracker">https://github.com/hawwwran/tasket/issues</url>
+  <url type="vcs-browser">https://github.com/hawwwran/tasket</url>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#b9bdfb</color>
+    <color type="primary" scheme_preference="dark">#3a42b8</color>
+  </branding>
+
+  <categories>
+    <category>Development</category>
+    <category>ProjectManagement</category>
+  </categories>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+  </releases>
+</component>

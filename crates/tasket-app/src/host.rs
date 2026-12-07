@@ -32,7 +32,18 @@ impl Host {
         }
         let tasket = data.host_tasket();
         data.create()
-            .and_then(|()| provide(&exe.with_file_name("tasket"), &tasket))
+            .map_err(|err| format!("creating {}: {err}", data.path().display()))?;
+        // A dir the user named keeps its permissions, as DataDir::create keeps them. One
+        // that cannot be narrowed still works.
+        if !DataDir::chosen_by_user()
+            && let Err(err) = data.make_private()
+        {
+            eprintln!(
+                "tasket-app: narrowing {} to you: {err}",
+                data.path().display()
+            );
+        }
+        provide(&exe.with_file_name("tasket"), &tasket)
             .map_err(|err| format!("putting tasket in {}: {err}", tasket.display()))?;
         Ok(Self::Flatpak {
             tasket,

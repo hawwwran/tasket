@@ -5,11 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# The Rust of the Flatpak SDK's rust-stable extension, which builds the release (plan,
-# Phase 3b). Development uses the newer one in rust-toolchain.toml. Clippy's
-# incompatible_msrv lint flags standard library calls newer than this one; newer syntax
-# only the Flatpak build finds.
-rust-version = "1.98"
+rust-version = "1.100"
 publish = false
 
 # Every version is pinned exactly and was at least 14 days old when chosen

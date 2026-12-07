@@ -20,12 +20,11 @@ impl DataDir {
     /// the Flatpak that is the host's dir, not the sandbox's own: the server, the token and
     /// the host's `tasket` are there (plan, Phase 3b).
     pub fn locate() -> Option<Self> {
-        let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        if let Some(dir) = var(DATA_DIR_ENV) {
+        if let Some(dir) = Self::chosen() {
             return Some(Self(dir.into()));
         }
         if in_flatpak() {
-            return Self::on_host(var);
+            return Self::on_host(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
         }
         let dirs = directories::ProjectDirs::from("com", "hawwwran", "tasket")?;
         Some(Self(dirs.data_dir().to_owned()))
@@ -59,6 +58,30 @@ impl DataDir {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&self.0)
+    }
+
+    /// Narrows an existing dir to the user alone, as [`create`](Self::create) makes a new
+    /// one. For the Flatpak, whose `--filesystem=xdg-data/tasket:create` makes the dir
+    /// before the app runs, readable by everyone like any other dir it makes.
+    pub fn make_private(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&self.0)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `TASKET_DATA_DIR` names the data dir, as in [`locate`](Self::locate).
+    pub fn chosen_by_user() -> bool {
+        Self::chosen().is_some()
+    }
+
+    fn chosen() -> Option<OsString> {
+        std::env::var_os(DATA_DIR_ENV).filter(|dir| !dir.is_empty())
     }
 
     pub fn database(&self) -> PathBuf {
@@ -154,5 +177,20 @@ mod tests {
             Some(DataDir::at("/home/u/.local/share/tasket"))
         );
         assert_eq!(DataDir::on_host(env(&[])), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dir_made_by_someone_else_is_narrowed_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = DataDir::at(temp.path().join("tasket"));
+        std::fs::create_dir(dir.path()).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        dir.make_private().unwrap();
+
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }
