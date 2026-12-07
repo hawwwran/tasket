@@ -17,3 +17,9 @@ directories = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The TypeScript types of the browser extension come from the derives this enables in
+# test builds; a test checks they match extension/src/api.
+tempfile.workspace = true
+ts-rs.workspace = true

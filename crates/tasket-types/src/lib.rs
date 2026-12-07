@@ -12,6 +12,8 @@ mod event;
 mod image;
 #[cfg(feature = "paths")]
 pub mod paths;
+#[cfg(test)]
+mod typescript;
 
 pub use api::*;
 pub use capture::*;

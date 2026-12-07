@@ -4,6 +4,7 @@ use crate::{Agent, AgentId, Comment, EventId, Millis, Project, Task};
 
 /// One entry of the server's event stream (`GET /events`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Event {
     pub id: EventId,
     pub at: Millis,
@@ -13,6 +14,7 @@ pub struct Event {
 
 /// What changed. Each carries the entity as it is after the change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
     Task {

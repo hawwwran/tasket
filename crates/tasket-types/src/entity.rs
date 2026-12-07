@@ -7,6 +7,7 @@ use crate::{
 
 /// Who wrote a task or comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Author {
     User,
@@ -32,6 +33,7 @@ impl Author {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Task {
     pub id: TaskId,
     pub title: String,
@@ -68,12 +70,14 @@ impl Task {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TaskBrief {
     pub id: TaskId,
     pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Comment {
     pub id: i64,
     pub task: TaskId,
@@ -85,6 +89,7 @@ pub struct Comment {
 
 /// A task with its discussion, oldest comment first, and its images.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
@@ -95,6 +100,7 @@ pub struct TaskDetail {
 /// An image on a task, such as the screenshot of the element the user picked. It is
 /// uploaded before the task that takes it, so it is in place when an agent reads the task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Attachment {
     pub id: AttachmentId,
     /// None until a task takes it.
@@ -108,6 +114,7 @@ pub struct Attachment {
 /// A project agents work in, by the name tasks and agents carry, with the pages that
 /// belong to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Project {
     pub name: String,
     /// URL prefixes, an origin with maybe a path, of its pages; the browser extension
@@ -127,6 +134,7 @@ pub struct Pairing {
 
 /// One agent session: a Claude Code session or a Codex thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Agent {
     pub id: AgentId,
     pub name: String,
@@ -159,6 +167,7 @@ impl Agent {
 
 /// An agent with what its status line shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentView {
     #[serde(flatten)]
     pub agent: Agent,

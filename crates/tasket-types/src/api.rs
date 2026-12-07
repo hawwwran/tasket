@@ -19,16 +19,19 @@ pub struct PairCode {
 
 /// Body of `POST /pair`, sent by the extension.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PairRequest {
     pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct PairReply {
     pub token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Health {
     pub name: String,
     pub version: String,
@@ -46,12 +49,15 @@ pub struct ServerInfo {
 
 /// Body of every error answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ApiError {
     pub code: String,
     pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 pub struct NewTask {
     /// The first line of the body when left out.
     #[serde(default)]
@@ -69,6 +75,7 @@ pub struct NewTask {
     pub context: Option<Capture>,
     /// Uploads the task takes; none may be on another task.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub attachments: Vec<AttachmentId>,
     /// The agent filing it; the user when left out.
     #[serde(default)]
@@ -129,14 +136,17 @@ pub struct Complete {
 
 /// Body of `POST /projects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct NewProject {
     pub name: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub urls: Vec<String>,
 }
 
 /// Body of `PATCH /projects/{name}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectPatch {
     /// Replaces its URL prefixes. A prefix another project has moves to this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
