@@ -1,13 +1,16 @@
 //! `tasket serve`: the one process that owns the database (plan section 4).
 //!
 //! It listens on 127.0.0.1 only, checks the `Host` header against DNS rebinding,
-//! refuses requests that carry an `Origin`, and wants the bearer token from the data
-//! dir on everything but `/health`.
+//! refuses requests from any `Origin` but a paired extension's, and wants a bearer
+//! token (the data dir's, or a paired extension's own) on everything but `/health`
+//! and `/pair`.
 
 mod extract;
 mod files;
 mod guard;
+mod pairing;
 mod routes;
+mod secret;
 mod state;
 mod stream;
 
@@ -69,12 +72,13 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .local_addr()
         .map_err(io_error("reading the bound port"))?
         .port();
+    files::private_database(&config.data)?;
     let mut store = Store::open(&config.data.database())?;
     store.housekeeping()?;
     // Nobody follows the stream yet; the next store call would broadcast them late.
     store.take_events();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let state = AppState::new(store, token, port, stop_rx);
+    let state = AppState::new(store, token, port, stop_rx)?;
     tokio::spawn(housekeeping(state.clone()));
 
     let info = ServerInfo {

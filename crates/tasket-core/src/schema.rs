@@ -2,7 +2,8 @@
 
 use rusqlite::Connection;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE agents (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -70,7 +71,16 @@ CREATE TABLE events (
     at      INTEGER NOT NULL,
     payload TEXT NOT NULL
 );
-"#];
+"#,
+    r#"
+CREATE TABLE pairings (
+    id        INTEGER PRIMARY KEY,
+    origin    TEXT NOT NULL,
+    token     TEXT NOT NULL,
+    paired_at INTEGER NOT NULL
+);
+"#,
+];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {
     let applied: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;

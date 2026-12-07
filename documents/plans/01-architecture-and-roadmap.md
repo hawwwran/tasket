@@ -196,7 +196,10 @@ Measures:
   extension's options page sends the code to `POST /pair` on that port, the one route that
   needs no token. It accepts only a `chrome-extension://` or `moz-extension://` Origin, and
   a code valid once, for two minutes, with a few attempts, so a page cannot guess one. It
-  answers with the token and records the extension's origin for the Origin check.
+  answers with a token of the extension's own and records its origin for the Origin check.
+  `tasket pair --remove` revokes the token, and the origin with the last pairing that has
+  it: a store extension has the same origin in every browser profile. Only the data dir's
+  token manages pairings.
 - **Page content is data.** Text captured from a page (text, HTML, attributes) is untrusted.
   What an agent receives keeps it apart from the user's comment, which is the instruction,
   and says so.
@@ -417,7 +420,8 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
   process's current session)
 - `POST /agents/{id}/prompt`, `/stop` and `/end`, for the hooks: a prompt arrived, the
   turn ended (the answer may hand over the next task), the session ended
-- `POST /pair` (no token; section 4)
+- `POST /pair` (no token; section 4); `POST /pair/codes`; `GET /pairings`;
+  `DELETE /pairings/{id}`
 - `GET, POST, PATCH /projects`
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with

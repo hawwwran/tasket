@@ -19,6 +19,7 @@ pub use event::*;
 pub type TaskId = i64;
 pub type AgentId = i64;
 pub type EventId = i64;
+pub type PairingId = i64;
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
 

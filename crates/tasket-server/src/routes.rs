@@ -1,17 +1,24 @@
 //! The REST routes of plan section 8 that Phase 1 needs.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::http::header::ORIGIN;
+use axum::routing::{delete, get, post};
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, NewComment,
-    NewTask, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task,
-    TaskDetail, TaskId, TaskPatch, TaskQuery,
+    NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing, PairingId, ProcessQuery,
+    ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch,
+    TaskQuery,
 };
 
 use crate::extract::{Body, Params, Segments};
+use crate::pairing::{self, CODE_LIFETIME};
+use crate::secret;
 use crate::state::{AppState, Failure};
 use crate::stream;
 
@@ -37,6 +44,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
         .route("/agents/{id}/end", post(agent_end))
+        .route("/pair", post(pair))
+        .route("/pair/codes", post(pair_code))
+        .route("/pairings", get(pairings))
+        .route("/pairings/{id}", delete(unpair))
         .route("/events", get(stream::events))
         .fallback(|| async { Failure::not_found("no such route") })
 }
@@ -204,4 +215,70 @@ async fn agent_end(
     Segments(id): Segments<AgentId>,
 ) -> Reply<AgentView> {
     state.run(move |store| store.agent_end(id)).await.map(Json)
+}
+
+async fn pair_code(State(state): State<AppState>) -> Reply<PairCode> {
+    let code = state
+        .pairing
+        .issue()
+        .map_err(|err| Failure::internal(format!("generating a pairing code: {err}")))?;
+    Ok(Json(PairCode {
+        code,
+        port: state.port,
+        expires_in: CODE_LIFETIME.as_secs(),
+    }))
+}
+
+async fn pair(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Body(req): Body<PairRequest>,
+) -> Reply<PairReply> {
+    // The guard let only an extension's origin through to here.
+    let origin = headers
+        .get(ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .filter(|origin| pairing::is_extension(origin))
+        .ok_or_else(|| Failure::invalid("pairing needs the extension's Origin"))?
+        .to_owned();
+    // Made before the code is taken, so that failing to make it leaves the code valid.
+    let token = secret::new_token()
+        .map_err(|err| Failure::internal(format!("generating a token: {err}")))?;
+    if !state.pairing.redeem(&req.code, &origin) {
+        return Err(Failure::new(
+            StatusCode::FORBIDDEN,
+            "pair_refused",
+            "that code is wrong, used, expired or cancelled after wrong tries; run \
+             `tasket pair` for a new one",
+        ));
+    }
+    let pairing = Arc::clone(&state.pairing);
+    let given = token.clone();
+    state
+        .run(move |store| {
+            let paired = store.pair(&origin, &given)?;
+            pairing.add(paired, given);
+            Ok(())
+        })
+        .await?;
+    Ok(Json(PairReply { token }))
+}
+
+async fn pairings(State(state): State<AppState>) -> Reply<Vec<Pairing>> {
+    state.run(|store| store.pairings()).await.map(Json)
+}
+
+async fn unpair(
+    State(state): State<AppState>,
+    Segments(id): Segments<PairingId>,
+) -> Reply<Pairing> {
+    let pairing = Arc::clone(&state.pairing);
+    state
+        .run(move |store| {
+            let removed = store.unpair(id)?;
+            pairing.remove(removed.id);
+            Ok(removed)
+        })
+        .await
+        .map(Json)
 }

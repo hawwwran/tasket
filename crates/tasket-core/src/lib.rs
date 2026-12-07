@@ -7,6 +7,7 @@
 
 mod agents;
 mod names;
+mod pairings;
 mod rows;
 mod schema;
 mod tasks;

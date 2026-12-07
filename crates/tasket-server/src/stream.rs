@@ -10,17 +10,19 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::sse::{self, KeepAlive, Sse};
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use tasket_core::Replay;
-use tasket_types::{Event, EventId};
+use tasket_types::{Event, EventId, PairingId};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
 use crate::extract::Params;
+use crate::guard::Caller;
 use crate::state::{AppState, Failure};
 
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -38,6 +40,7 @@ struct Mark {
 
 pub(crate) async fn events(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     headers: HeaderMap,
     Params(resume): Params<Resume>,
 ) -> Result<Sse<impl Stream<Item = Result<sse::Event, Infallible>>>, Failure> {
@@ -54,6 +57,10 @@ pub(crate) async fn events(
         queue.push_back(Out::Ready(last));
     }
     let feed = Feed {
+        paired: match caller {
+            Caller::Paired(id) => Some(id),
+            Caller::Open | Caller::User => None,
+        },
         stopping: state.stopping.clone(),
         state,
         live,
@@ -90,6 +97,9 @@ fn json(value: &impl Serialize) -> String {
 
 struct Feed {
     state: AppState,
+    /// The pairing whose extension opened the stream. The guard checks a token only when
+    /// a request arrives, so the stream checks before each event it sends.
+    paired: Option<PairingId>,
     live: broadcast::Receiver<Event>,
     stopping: watch::Receiver<bool>,
     queue: VecDeque<Out>,
@@ -98,6 +108,9 @@ struct Feed {
 
 async fn next(mut feed: Feed) -> Option<(Result<sse::Event, Infallible>, Feed)> {
     loop {
+        if feed.paired.is_some_and(|id| !feed.state.pairing.has(id)) {
+            return None;
+        }
         if let Some(out) = feed.queue.pop_front() {
             return Some((Ok(out.to_sse()), feed));
         }

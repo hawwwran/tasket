@@ -13,12 +13,15 @@ const HOST: &str = "127.0.0.1:7787";
 
 fn app() -> Router {
     let (_, stopping) = watch::channel(false);
-    router(AppState::new(
-        Store::open_in_memory().unwrap(),
-        TOKEN.into(),
-        7787,
-        stopping,
-    ))
+    router(
+        AppState::new(
+            Store::open_in_memory().unwrap(),
+            TOKEN.into(),
+            7787,
+            stopping,
+        )
+        .unwrap(),
+    )
 }
 
 fn request(method: Method, uri: &str, body: Option<Value>) -> Request<Body> {
@@ -217,4 +220,181 @@ async fn the_event_stream_replays_and_reports_gaps() {
 
     let lost = frames(&app, "/events?after=50", 1).await;
     assert!(lost[0].contains("event: reload"), "{lost:?}");
+}
+
+fn from(origin: &str, mut request: Request<Body>) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    request
+}
+
+#[tokio::test]
+async fn a_paired_extension_gets_the_token_and_is_answered() {
+    let app = app();
+    const EXTENSION: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+    let tasks = || request(Method::GET, "/tasks", None);
+    assert_eq!(
+        call(&app, from(EXTENSION, tasks())).await.1["code"],
+        "forbidden_origin"
+    );
+
+    let (status, issued) = call(&app, request(Method::POST, "/pair/codes", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(issued["port"], 7787);
+    let code = issued["code"].as_str().unwrap().to_owned();
+
+    // No token on /pair, and only an extension may knock.
+    let pair = |code: &str| {
+        Request::post("/pair")
+            .header("host", HOST)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "code": code }).to_string()))
+            .unwrap()
+    };
+    let (status, body) = call(&app, from("https://example.org", pair(&code))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "forbidden_origin");
+    assert_eq!(
+        call(&app, pair(&code)).await.0,
+        StatusCode::FORBIDDEN,
+        "a native client does not pair"
+    );
+
+    let (status, body) = call(&app, from(EXTENSION, pair(&code))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let own = body["token"].as_str().unwrap().to_owned();
+    assert_ne!(own, TOKEN, "an extension gets a token of its own");
+    let with_own = || {
+        Request::get("/tasks")
+            .header("host", HOST)
+            .header("authorization", format!("Bearer {own}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        call(&app, from(EXTENSION, with_own())).await.0,
+        StatusCode::OK
+    );
+    let (status, _) = call(&app, from(EXTENSION, pair(&code))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a code works once");
+    for (method, path) in [(Method::POST, "/pair/codes"), (Method::GET, "/pairings")] {
+        let managing = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", HOST)
+            .header("authorization", format!("Bearer {own}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            call(&app, from(EXTENSION, managing)).await.0,
+            StatusCode::UNAUTHORIZED,
+            "an extension does not manage pairings: {path}"
+        );
+    }
+
+    assert_eq!(call(&app, from(EXTENSION, tasks())).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&app, from("chrome-extension://otherextension", tasks()))
+            .await
+            .1["code"],
+        "forbidden_origin"
+    );
+
+    // A store extension has the same origin in every browser profile.
+    let (_, issued) = call(&app, request(Method::POST, "/pair/codes", None)).await;
+    let (_, second) = call(
+        &app,
+        from(EXTENSION, pair(issued["code"].as_str().unwrap())),
+    )
+    .await;
+    let other_profile = second["token"].as_str().unwrap().to_owned();
+    assert_ne!(other_profile, own);
+
+    let (_, pairings) = call(&app, request(Method::GET, "/pairings", None)).await;
+    assert_eq!(pairings.as_array().unwrap().len(), 2);
+    assert_eq!(pairings[0]["origin"], EXTENSION);
+    let unpair = |id: &Value| {
+        request(
+            Method::DELETE,
+            &format!("/pairings/{}", id.as_i64().unwrap()),
+            None,
+        )
+    };
+    assert_eq!(
+        call(&app, unpair(&pairings[0]["id"])).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(call(&app, with_own()).await.0, StatusCode::UNAUTHORIZED);
+    let in_other_profile = Request::get("/tasks")
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {other_profile}"))
+        .header("origin", EXTENSION)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        call(&app, in_other_profile).await.0,
+        StatusCode::OK,
+        "the other profile stays paired"
+    );
+    assert_eq!(
+        call(&app, unpair(&pairings[1]["id"])).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, from(EXTENSION, tasks())).await.1["code"],
+        "forbidden_origin",
+        "unpairing shuts the extension out again"
+    );
+    assert_eq!(
+        call(&app, with_own()).await.0,
+        StatusCode::UNAUTHORIZED,
+        "also without an Origin: its token is gone"
+    );
+}
+
+#[tokio::test]
+async fn unpairing_ends_the_extensions_event_stream() {
+    const EXTENSION: &str = "chrome-extension://abcdefghijklmnop";
+    let app = app();
+    let (_, issued) = call(&app, request(Method::POST, "/pair/codes", None)).await;
+    let pair = Request::post("/pair")
+        .header("host", HOST)
+        .header("origin", EXTENSION)
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "code": issued["code"] }).to_string()))
+        .unwrap();
+    let (_, paired) = call(&app, pair).await;
+    let token = paired["token"].as_str().unwrap();
+
+    let open = Request::get("/events")
+        .header("host", HOST)
+        .header("origin", EXTENSION)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(open).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let ready = body.next().await.unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&ready)
+            .unwrap()
+            .contains("event: ready")
+    );
+
+    call(&app, request(Method::DELETE, "/pairings/1", None)).await;
+    call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "after unpairing", "source": "cli"})),
+        ),
+    )
+    .await;
+    let after = tokio::time::timeout(std::time::Duration::from_secs(5), body.next())
+        .await
+        .expect("the stream ends instead of waiting");
+    assert!(after.is_none(), "{after:?}");
 }

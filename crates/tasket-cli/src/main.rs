@@ -63,6 +63,8 @@ enum Command {
     /// Set what an agent takes by itself: `named` (tasks for it) or
     /// `named_and_project` (also its project's unassigned tasks).
     Auto { name: String, scope: AutoTake },
+    /// Pair the browser extension: prints the port and a code to enter in its options.
+    Pair(user::Pair),
     /// The MCP server an agent's client runs over standard input and output.
     Mcp,
     /// A Claude Code hook, with the hook's JSON on standard input.
@@ -145,6 +147,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Pause { name } => user::set_paused(&client, &name, true).await,
         Command::Resume { name } => user::set_paused(&client, &name, false).await,
         Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
+        Command::Pair(pair) => user::pair(&client, pair).await,
         Command::Mcp => bridge::run(client, data, exe).await,
         Command::Serve { .. }
         | Command::Hook { .. }

@@ -7,8 +7,8 @@ use anyhow::{Context, bail};
 use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
-    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, Millis, NewComment, NewTask, Source,
-    Task, TaskId, TaskQuery, TaskStatus, Turn,
+    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, Millis, NewComment, NewTask,
+    PairingId, Source, Task, TaskId, TaskQuery, TaskStatus, Turn,
 };
 
 use crate::output::say;
@@ -304,6 +304,48 @@ fn indent(text: &str) -> String {
         .map(|line| format!("  {line}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[derive(Args)]
+pub(crate) struct Pair {
+    /// List the paired extensions instead.
+    #[arg(long, conflicts_with = "remove")]
+    list: bool,
+    /// Unpair the extension with this id, as `--list` shows it.
+    #[arg(long, value_name = "ID")]
+    remove: Option<PairingId>,
+}
+
+pub(crate) async fn pair(client: &Client, pair: Pair) -> anyhow::Result<()> {
+    if let Some(id) = pair.remove {
+        let gone = client.unpair(id).await?;
+        say!("Unpaired {}.", gone.origin);
+    } else if pair.list {
+        let pairings = client.pairings().await?;
+        if pairings.is_empty() {
+            say!("No paired extensions.");
+        }
+        for paired in pairings {
+            say!(
+                "{}  {}  paired {}",
+                paired.id,
+                paired.origin,
+                ago(paired.paired_at)
+            );
+        }
+    } else {
+        let code = client.pair_code().await?;
+        say!(
+            "In the Tasket extension's options, enter port {} and code {}.",
+            code.port,
+            code.code
+        );
+        say!(
+            "The code works once, within {} minutes.",
+            code.expires_in.div_ceil(60)
+        );
+    }
+    Ok(())
 }
 
 fn ago(at: Millis) -> String {

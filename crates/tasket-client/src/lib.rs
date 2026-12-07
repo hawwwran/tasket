@@ -11,8 +11,9 @@ use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, Claim, Client as AgentClient, Complete,
-    Health, NewComment, NewTask, NextRequest, ProcessQuery, RegisterAgent, ServerInfo, StopOutcome,
-    StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
+    Health, NewComment, NewTask, NextRequest, PairCode, Pairing, PairingId, ProcessQuery,
+    RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch,
+    TaskQuery,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -181,6 +182,19 @@ impl Client {
                 .json(patch),
         )
         .await
+    }
+
+    /// A code for the browser extension to pair with.
+    pub async fn pair_code(&self) -> Result<PairCode> {
+        reply(self.request(Method::POST, &["pair", "codes"])).await
+    }
+
+    pub async fn pairings(&self) -> Result<Vec<Pairing>> {
+        reply(self.request(Method::GET, &["pairings"])).await
+    }
+
+    pub async fn unpair(&self, id: PairingId) -> Result<Pairing> {
+        reply(self.request(Method::DELETE, &["pairings", &id.to_string()])).await
     }
 
     pub async fn forget_agent(&self, id: AgentId) -> Result<()> {

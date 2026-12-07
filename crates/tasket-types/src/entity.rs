@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AutoTake, Client, CommentKind, Millis, Source, TaskId, TaskStatus, Turn, USER_NAME,
+    AgentId, AutoTake, Client, CommentKind, Millis, PairingId, Source, TaskId, TaskStatus, Turn,
+    USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -87,6 +88,15 @@ pub struct Comment {
 pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
+}
+
+/// A browser extension the user paired: the server answers requests from its origin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pairing {
+    pub id: PairingId,
+    /// `chrome-extension://<id>` or `moz-extension://<id>`.
+    pub origin: String,
+    pub paired_at: Millis,
 }
 
 /// One agent session: a Claude Code session or a Codex thread.

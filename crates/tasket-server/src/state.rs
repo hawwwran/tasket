@@ -7,6 +7,8 @@ use tasket_core::{CoreError, Store};
 use tasket_types::{ApiError, Event};
 use tokio::sync::{broadcast, watch};
 
+use crate::pairing::Pairings;
+
 /// Events a slow stream may fall behind by before it is told to reload.
 const EVENT_BUFFER: usize = 1024;
 
@@ -16,19 +18,27 @@ pub struct AppState {
     events: broadcast::Sender<Event>,
     pub(crate) token: Arc<str>,
     pub(crate) port: u16,
+    pub(crate) pairing: Arc<Pairings>,
     /// Turns true when the server shuts down.
     pub(crate) stopping: watch::Receiver<bool>,
 }
 
 impl AppState {
-    pub fn new(store: Store, token: String, port: u16, stopping: watch::Receiver<bool>) -> Self {
-        Self {
+    pub fn new(
+        store: Store,
+        token: String,
+        port: u16,
+        stopping: watch::Receiver<bool>,
+    ) -> Result<Self, CoreError> {
+        let extensions = store.pairing_tokens()?;
+        Ok(Self {
+            pairing: Arc::new(Pairings::new(extensions)),
             store: Arc::new(Mutex::new(store)),
             events: broadcast::channel(EVENT_BUFFER).0,
             token: token.into(),
             port,
             stopping,
-        }
+        })
     }
 
     /// Runs `work` on the store off the async threads, then broadcasts the events it
@@ -94,7 +104,7 @@ impl Failure {
         Self::new(status, code, message)
     }
 
-    fn internal(message: String) -> Self {
+    pub(crate) fn internal(message: String) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
     }
 }

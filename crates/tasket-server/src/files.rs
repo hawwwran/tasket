@@ -7,9 +7,7 @@ use std::path::Path;
 use tasket_types::ServerInfo;
 use tasket_types::paths::DataDir;
 
-use crate::{ServeError, io_error};
-
-const TOKEN_BYTES: usize = 32;
+use crate::{ServeError, io_error, secret};
 
 /// Held until the returned file is dropped; the OS lets it go if the server dies.
 pub(crate) fn lock(data: &DataDir) -> Result<File, ServeError> {
@@ -37,12 +35,10 @@ pub(crate) fn load_or_create_token(data: &DataDir) -> Result<String, ServeError>
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(io_error(format!("reading {}", path.display()))(err)),
     }
-    let mut bytes = [0u8; TOKEN_BYTES];
-    getrandom::fill(&mut bytes).map_err(|err| ServeError::Io {
+    let token = secret::new_token().map_err(|err| ServeError::Io {
         what: "generating the token".into(),
         source: io::Error::other(err.to_string()),
     })?;
-    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     write_private(&path, token.as_bytes())
         .map_err(io_error(format!("writing {}", path.display())))?;
     Ok(token)
@@ -68,6 +64,40 @@ pub(crate) fn remove_server_info(data: &DataDir, info: &ServerInfo) {
     if ours {
         let _ = fs::remove_file(path);
     }
+}
+
+/// Makes the database readable by the user only before SQLite opens it: it holds the
+/// paired extensions' tokens, and the tasks. SQLite gives the `-wal` and `-shm` files
+/// it creates the database's mode; ones a crash left behind keep theirs.
+pub(crate) fn private_database(data: &DataDir) -> Result<(), ServeError> {
+    let path = data.database();
+    let what = format!("making {} private", path.display());
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        options.open(&path).map_err(io_error(what))?;
+        let mut files = vec![path.clone()];
+        for suffix in ["-wal", "-shm"] {
+            let mut name = path.clone().into_os_string();
+            name.push(suffix);
+            files.push(name.into());
+        }
+        for file in files {
+            // Some filesystems have no modes to set; the server still runs there.
+            match fs::set_permissions(&file, fs::Permissions::from_mode(0o600)) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!("could not make {} private: {err}", file.display());
+                }
+                _ => {}
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    options.open(&path).map_err(io_error(what))?;
+    Ok(())
 }
 
 /// Creates the file readable by the user only, replacing any file there.

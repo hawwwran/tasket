@@ -6,19 +6,46 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use tasket_types::PairingId;
+
+use crate::pairing;
+use crate::secret::same;
 use crate::state::{AppState, Failure};
 
 /// Answers without a token, so a client can tell whether Tasket runs on the port.
 const OPEN_PATH: &str = "/health";
+/// Where the extension trades a code for the token, which it does not have yet.
+const PAIR_PATH: &str = "/pair";
+/// Only the data dir's token manages pairings: an extension that could pair itself
+/// again would outlive being unpaired.
+const USER_ONLY: [&str; 2] = ["/pair/codes", "/pairings"];
 
-pub(crate) async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+/// Who sent a request, as the guard found out. Routes behind it read it as an extension.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Caller {
+    /// A route that needs no token: `/health` and `/pair`.
+    Open,
+    /// The data dir's token.
+    User,
+    /// A paired extension's own token.
+    Paired(PairingId),
+}
+
+pub(crate) async fn guard(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     match check(&state, request.headers(), request.uri().path()) {
-        Ok(()) => next.run(request).await,
+        Ok(caller) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
         Err(failure) => failure.into_response(),
     }
 }
 
-fn check(state: &AppState, headers: &HeaderMap, path: &str) -> Result<(), Failure> {
+fn check(state: &AppState, headers: &HeaderMap, path: &str) -> Result<Caller, Failure> {
     // DNS rebinding: a foreign domain resolved to 127.0.0.1 arrives with its own Host.
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
     let port = state.port.to_string();
@@ -36,23 +63,35 @@ fn check(state: &AppState, headers: &HeaderMap, path: &str) -> Result<(), Failur
         ));
     }
     // Native clients send no Origin; browsers always do on the requests that matter.
-    // The paired extension's origin is let through once pairing exists (Phase 2).
-    if headers.contains_key(ORIGIN) {
-        return Err(Failure::new(
-            StatusCode::FORBIDDEN,
-            "forbidden_origin",
-            "Tasket does not answer web pages",
+    let origin = headers
+        .get(ORIGIN)
+        .map(|value| value.to_str().unwrap_or_default());
+    if path == PAIR_PATH {
+        return match origin {
+            Some(origin) if pairing::is_extension(origin) => Ok(Caller::Open),
+            _ => Err(forbidden_origin("only a browser extension pairs")),
+        };
+    }
+    if origin.is_some_and(|origin| !state.pairing.allows(origin)) {
+        return Err(forbidden_origin(
+            "Tasket answers no web page, and no extension that is not paired",
         ));
     }
     if path == OPEN_PATH {
-        return Ok(());
+        return Ok(Caller::Open);
     }
     let presented = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    match presented {
-        Some(token) if same(token.as_bytes(), state.token.as_bytes()) => Ok(()),
+    let user_only = USER_ONLY.iter().any(|prefix| path.starts_with(prefix));
+    let paired = presented
+        .filter(|_| !user_only)
+        .and_then(|token| state.pairing.owner(token));
+    match (presented, paired) {
+        (Some(token), _) if same(token.as_bytes(), state.token.as_bytes()) => Ok(Caller::User),
+        // A paired extension has a token of its own, so unpairing takes its access back.
+        (_, Some(id)) => Ok(Caller::Paired(id)),
         _ => Err(Failure::new(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -61,7 +100,6 @@ fn check(state: &AppState, headers: &HeaderMap, path: &str) -> Result<(), Failur
     }
 }
 
-/// Compares in time independent of where the inputs differ.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+fn forbidden_origin(message: &str) -> Failure {
+    Failure::new(StatusCode::FORBIDDEN, "forbidden_origin", message)
 }

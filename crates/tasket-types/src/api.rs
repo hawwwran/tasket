@@ -7,6 +7,27 @@ use crate::{
     UnknownValue,
 };
 
+/// Reply of `POST /pair/codes`: what the user types into the extension's options.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCode {
+    /// Eight digits in two groups of four.
+    pub code: String,
+    pub port: u16,
+    /// Seconds the code stays valid.
+    pub expires_in: u64,
+}
+
+/// Body of `POST /pair`, sent by the extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairReply {
+    pub token: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     pub name: String,
