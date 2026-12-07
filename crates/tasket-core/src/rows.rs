@@ -6,7 +6,8 @@ use std::str::FromStr;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row};
 use tasket_types::{
-    Agent, AgentId, AgentView, Author, Comment, Task, TaskBrief, TaskDetail, TaskId, UnknownValue,
+    Agent, AgentId, AgentView, Attachment, Author, Comment, Task, TaskBrief, TaskDetail, TaskId,
+    UnknownValue,
 };
 
 use crate::{CoreError, Result};
@@ -105,7 +106,29 @@ pub(crate) fn get_detail(conn: &Connection, id: TaskId) -> Result<TaskDetail> {
     let comments = stmt
         .query_map([id], comment)?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(TaskDetail { task, comments })
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ATTACHMENT_COLUMNS} FROM attachments WHERE task = ?1 ORDER BY id"
+    ))?;
+    let attachments = stmt
+        .query_map([id], attachment)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(TaskDetail {
+        task,
+        comments,
+        attachments,
+    })
+}
+
+pub(crate) const ATTACHMENT_COLUMNS: &str = "id, task, mime, size, created_at";
+
+pub(crate) fn attachment(row: &Row) -> rusqlite::Result<Attachment> {
+    Ok(Attachment {
+        id: row.get(0)?,
+        task: row.get(1)?,
+        mime: text_enum(row, 2)?,
+        size: row.get(3)?,
+        created_at: row.get(4)?,
+    })
 }
 
 pub(crate) fn get_comment(conn: &Connection, id: i64) -> Result<Comment> {

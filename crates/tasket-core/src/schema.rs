@@ -80,6 +80,16 @@ CREATE TABLE pairings (
     paired_at INTEGER NOT NULL
 );
 "#,
+    r#"
+CREATE TABLE attachments (
+    id         INTEGER PRIMARY KEY,
+    task       INTEGER REFERENCES tasks (id) ON DELETE CASCADE,
+    mime       TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX attachments_task ON attachments (task);
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

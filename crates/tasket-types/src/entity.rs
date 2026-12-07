@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AutoTake, Client, CommentKind, Millis, PairingId, Source, TaskId, TaskStatus, Turn,
-    USER_NAME,
+    AgentId, AttachmentId, AutoTake, Client, CommentKind, ImageType, Millis, PairingId, Source,
+    TaskId, TaskStatus, Turn, USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -83,11 +83,26 @@ pub struct Comment {
     pub created_at: Millis,
 }
 
-/// A task with its discussion, oldest comment first.
+/// A task with its discussion, oldest comment first, and its images.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// An image on a task, such as the screenshot of the element the user picked. It is
+/// uploaded before the task that takes it, so it is in place when an agent reads the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: AttachmentId,
+    /// None until a task takes it.
+    pub task: Option<TaskId>,
+    pub mime: ImageType,
+    /// In bytes.
+    pub size: i64,
+    pub created_at: Millis,
 }
 
 /// A browser extension the user paired: the server answers requests from its origin.

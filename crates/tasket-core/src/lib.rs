@@ -6,6 +6,7 @@
 //! `take_events` and streams them to clients.
 
 mod agents;
+mod attachments;
 mod names;
 mod pairings;
 mod rows;
@@ -16,7 +17,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Transaction};
-use tasket_types::{Change, Event, EventId, Millis};
+use tasket_types::{Attachment, Change, Event, EventId, Millis};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -119,8 +120,10 @@ impl Store {
         )?)
     }
 
-    /// Forgets agents and processes unseen for 30 days and drops old events.
-    pub fn housekeeping(&mut self) -> Result<()> {
+    /// Forgets agents and processes unseen for 30 days, drops old events, and drops
+    /// uploads no task took within a day. Returns those uploads: the caller removes
+    /// their files.
+    pub fn housekeeping(&mut self) -> Result<Vec<Attachment>> {
         let now = now();
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
@@ -140,9 +143,10 @@ impl Store {
             [now - FORGET_AFTER],
         )?;
         tx.execute("DELETE FROM events WHERE at < ?1", [now - KEEP_EVENTS])?;
+        let dropped = attachments::drop_unclaimed(&tx, now)?;
         tx.commit()?;
         self.events.extend(out);
-        Ok(())
+        Ok(dropped)
     }
 }
 

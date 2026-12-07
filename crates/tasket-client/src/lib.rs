@@ -10,10 +10,10 @@ use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, Claim, Client as AgentClient, Complete,
-    Health, NewComment, NewTask, NextRequest, PairCode, Pairing, PairingId, ProcessQuery,
-    RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch,
-    TaskQuery,
+    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, Attachment, AttachmentId, Claim,
+    Client as AgentClient, Complete, Health, NewComment, NewTask, NextRequest, PairCode, Pairing,
+    PairingId, ProcessQuery, RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail,
+    TaskId, TaskPatch, TaskQuery,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -110,6 +110,23 @@ impl Client {
 
     pub async fn task(&self, id: TaskId) -> Result<TaskDetail> {
         reply(self.request(Method::GET, &["tasks", &id.to_string()])).await
+    }
+
+    /// Uploads an image for a task to take. The server tells its type from the bytes.
+    pub async fn upload_attachment(&self, bytes: Vec<u8>) -> Result<Attachment> {
+        reply(self.request(Method::POST, &["attachments"]).body(bytes)).await
+    }
+
+    pub async fn attachment_file(&self, id: AttachmentId) -> Result<Vec<u8>> {
+        let response = self
+            .request(Method::GET, &["attachments", &id.to_string()])
+            .send()
+            .await?;
+        if response.status().is_success() {
+            Ok(response.bytes().await?.to_vec())
+        } else {
+            Err(failure(response).await)
+        }
     }
 
     pub async fn update_task(&self, id: TaskId, patch: &TaskPatch) -> Result<Task> {

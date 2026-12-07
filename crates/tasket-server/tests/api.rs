@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
@@ -12,6 +14,12 @@ const TOKEN: &str = "secret";
 const HOST: &str = "127.0.0.1:7787";
 
 fn app() -> Router {
+    // A path no write succeeds at: only the test that uploads stores files, in a
+    // directory of its own.
+    app_at(PathBuf::from("/dev/null/attachments"))
+}
+
+fn app_at(attachments: PathBuf) -> Router {
     let (_, stopping) = watch::channel(false);
     router(
         AppState::new(
@@ -19,6 +27,7 @@ fn app() -> Router {
             TOKEN.into(),
             7787,
             stopping,
+            attachments,
         )
         .unwrap(),
     )
@@ -397,4 +406,128 @@ async fn unpairing_ends_the_extensions_event_stream() {
         .await
         .expect("the stream ends instead of waiting");
     assert!(after.is_none(), "{after:?}");
+}
+
+/// The start of a PNG: enough for the server to tell its type and size.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend(b"pixels");
+    bytes.extend([0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+    bytes
+}
+
+fn upload(bytes: Vec<u8>) -> Request<Body> {
+    Request::post("/attachments")
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .body(Body::from(bytes))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_task_takes_an_uploaded_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_at(dir.path().join("attachments"));
+    let tall = png(1280, 2400);
+    let png = png(1280, 800);
+    let (status, image) = call(&app, upload(png.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{image}");
+    assert_eq!(image["mime"], "image/png");
+    assert_eq!(image["task"], Value::Null);
+    let id = image["id"].as_i64().unwrap();
+
+    let (status, body) = call(&app, upload(b"<svg onload=alert(1)>".to_vec())).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(body["code"], "unsupported_media_type");
+    let too_big = [png.as_slice(), &vec![0; tasket_types::MAX_ATTACHMENT]].concat();
+    let (status, body) = call(&app, upload(too_big)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "invalid");
+    let (status, body) = call(&app, upload(tall)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "image_too_large");
+
+    let new_task = || {
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "Fix this", "source": "browser", "attachments": [id]})),
+        )
+    };
+    let (status, task) = call(&app, new_task()).await;
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+    let (_, detail) = call(
+        &app,
+        request(Method::GET, &format!("/tasks/{}", task["id"]), None),
+    )
+    .await;
+    assert_eq!(detail["attachments"][0]["id"], id);
+    assert_eq!(detail["attachments"][0]["task"], task["id"]);
+
+    let response = app
+        .clone()
+        .oneshot(request(Method::GET, &format!("/attachments/{id}"), None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(bytes.as_ref(), png.as_slice());
+
+    let (status, body) = call(&app, new_task()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("another task"),
+        "{body}"
+    );
+    assert_eq!(
+        call(&app, request(Method::GET, "/attachments/99", None))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let mut five = Vec::new();
+    for _ in 0..5 {
+        five.push(call(&app, upload(png.clone())).await.1["id"].clone());
+    }
+    let (status, body) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "Too many", "source": "cli", "attachments": five})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("at most 4"),
+        "{body}"
+    );
+
+    let big = [png.as_slice(), &vec![0; 5 << 19]].concat();
+    let mut two = Vec::new();
+    for _ in 0..2 {
+        let (status, body) = call(&app, upload(big.clone())).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        two.push(body["id"].clone());
+    }
+    let (status, body) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "Too big together", "source": "cli", "attachments": two})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("together"),
+        "{body}"
+    );
 }

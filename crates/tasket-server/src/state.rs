@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Json;
@@ -19,6 +20,8 @@ pub struct AppState {
     pub(crate) token: Arc<str>,
     pub(crate) port: u16,
     pub(crate) pairing: Arc<Pairings>,
+    /// Created at the first upload.
+    pub(crate) attachments: Arc<Path>,
     /// Turns true when the server shuts down.
     pub(crate) stopping: watch::Receiver<bool>,
 }
@@ -29,10 +32,12 @@ impl AppState {
         token: String,
         port: u16,
         stopping: watch::Receiver<bool>,
+        attachments: PathBuf,
     ) -> Result<Self, CoreError> {
         let extensions = store.pairing_tokens()?;
         Ok(Self {
             pairing: Arc::new(Pairings::new(extensions)),
+            attachments: attachments.into(),
             store: Arc::new(Mutex::new(store)),
             events: broadcast::channel(EVENT_BUFFER).0,
             token: token.into(),

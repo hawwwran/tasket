@@ -2,10 +2,10 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use tasket_types::ServerInfo;
 use tasket_types::paths::DataDir;
+use tasket_types::{Attachment, ServerInfo};
 
 use crate::{ServeError, io_error, secret};
 
@@ -98,6 +98,47 @@ pub(crate) fn private_database(data: &DataDir) -> Result<(), ServeError> {
     #[cfg(not(unix))]
     options.open(&path).map_err(io_error(what))?;
     Ok(())
+}
+
+/// Writes the file of an attachment just recorded, readable by the user only. It
+/// appears whole or not at all, as `GET /attachments/{id}` may already ask for it.
+pub(crate) fn write_attachment(dir: &Path, of: &Attachment, bytes: &[u8]) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    let path = attachment_path(dir, of);
+    let partial = path.with_extension("partial");
+    let written = write_private(&partial, bytes).and_then(|()| fs::rename(&partial, &path));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
+}
+
+pub(crate) fn read_attachment(dir: &Path, of: &Attachment) -> io::Result<Vec<u8>> {
+    fs::read(attachment_path(dir, of))
+}
+
+/// Removes the files of attachments the store dropped.
+pub(crate) fn remove_attachments(dir: &Path, dropped: &[Attachment]) {
+    for attachment in dropped {
+        let path = attachment_path(dir, attachment);
+        // A partial file is left when the server died while writing it.
+        for path in [path.with_extension("partial"), path] {
+            match fs::remove_file(&path) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!("removing {}: {err}", path.display());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn attachment_path(dir: &Path, of: &Attachment) -> PathBuf {
+    dir.join(format!("{}.{}", of.id, of.mime.extension()))
 }
 
 /// Creates the file readable by the user only, replacing any file there.

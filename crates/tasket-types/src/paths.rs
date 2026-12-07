@@ -61,4 +61,9 @@ impl DataDir {
     pub fn log(&self) -> PathBuf {
         self.0.join("server.log")
     }
+
+    /// The attachments' files, named by id.
+    pub fn attachments(&self) -> PathBuf {
+        self.0.join("attachments")
+    }
 }

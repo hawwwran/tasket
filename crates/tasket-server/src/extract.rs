@@ -2,6 +2,7 @@
 //! failure instead of plain text.
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use serde::de::DeserializeOwned;
@@ -20,6 +21,20 @@ where
     async fn from_request(request: Request, state: &S) -> Result<Self, Failure> {
         match Json::<T>::from_request(request, state).await {
             Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(Failure::rejected(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
+/// A body taken as it is, up to the route's `DefaultBodyLimit`.
+pub(crate) struct Raw(pub Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for Raw {
+    type Rejection = Failure;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Failure> {
+        match Bytes::from_request(request, state).await {
+            Ok(bytes) => Ok(Self(bytes)),
             Err(rejection) => Err(Failure::rejected(rejection.status(), rejection.body_text())),
         }
     }

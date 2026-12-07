@@ -165,3 +165,12 @@ mod tests {
         assert!("nope".parse::<Turn>().is_err());
     }
 }
+
+string_enum! {
+    /// The image types an attachment may have, as MIME types.
+    pub enum ImageType {
+        Png => "image/png",
+        Jpeg => "image/jpeg",
+        Webp => "image/webp",
+    }
+}

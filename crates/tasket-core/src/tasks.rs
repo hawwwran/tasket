@@ -5,7 +5,7 @@ use tasket_types::{
 };
 
 use crate::rows::{self, TASK_SELECT};
-use crate::{CoreError, Result, Store, non_empty, now, record};
+use crate::{CoreError, Result, Store, attachments, non_empty, now, record};
 
 const TITLE_LIMIT: usize = 80;
 
@@ -52,7 +52,9 @@ impl Store {
                 at,
             ],
         )?;
-        let task = rows::get_task(&tx, tx.last_insert_rowid())?;
+        let id = tx.last_insert_rowid();
+        attachments::claim(&tx, id, &req.attachments)?;
+        let task = rows::get_task(&tx, id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {
             touch(&tx, id)?;

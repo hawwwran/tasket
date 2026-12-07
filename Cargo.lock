@@ -1398,6 +1398,7 @@ dependencies = [
 name = "tasket-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rmcp",
  "schemars",
  "serde",

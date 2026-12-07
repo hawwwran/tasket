@@ -32,6 +32,7 @@ fn add(store: &mut Store, body: &str, to: Option<&str>, project: Option<&str>) -
             project: project.map(Into::into),
             source: Source::Cli,
             context: None,
+            attachments: Vec::new(),
             by: None,
         })
         .unwrap()

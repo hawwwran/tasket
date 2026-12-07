@@ -1,14 +1,16 @@
 //! The user's commands: queue, read and steer tasks and agents from a terminal.
 
 use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
-    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, Millis, NewComment, NewTask,
-    PairingId, Source, Task, TaskId, TaskQuery, TaskStatus, Turn,
+    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, MAX_ATTACHMENT, MAX_TASK_IMAGE_BYTES,
+    MAX_TASK_IMAGES, Millis, NewComment, NewTask, PairingId, Source, Task, TaskId, TaskQuery,
+    TaskStatus, Turn,
 };
 
 use crate::output::say;
@@ -29,6 +31,9 @@ pub(crate) struct Add {
     /// How the agent can tell the task is done.
     #[arg(long)]
     done_when: Option<String>,
+    /// Attach an image (PNG, JPEG or WebP), such as a screenshot. Give it once per image.
+    #[arg(long, value_name = "FILE")]
+    attach: Vec<PathBuf>,
 }
 
 #[derive(Args)]
@@ -61,6 +66,37 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
     } else {
         add.text.join(" ")
     };
+    if add.attach.len() > MAX_TASK_IMAGES {
+        bail!("a task takes at most {MAX_TASK_IMAGES} images");
+    }
+    let mut attachments = Vec::new();
+    let mut total = 0;
+    for path in &add.attach {
+        let size = std::fs::metadata(path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        // Checked before reading, so a mistaken video is not loaded whole.
+        if size > MAX_ATTACHMENT as u64 {
+            bail!(
+                "{} is over the {} MiB an attachment may have",
+                path.display(),
+                MAX_ATTACHMENT >> 20
+            );
+        }
+        total += size;
+        if total > MAX_TASK_IMAGE_BYTES as u64 {
+            bail!(
+                "a task's images take at most {} MiB together",
+                MAX_TASK_IMAGE_BYTES >> 20
+            );
+        }
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let attachment = client
+            .upload_attachment(bytes)
+            .await
+            .with_context(|| format!("attaching {}", path.display()))?;
+        attachments.push(attachment.id);
+    }
     let task = client
         .create_task(&NewTask {
             title: add.title,
@@ -70,6 +106,7 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
             project: add.project.map(resolve_project).transpose()?,
             source: Source::Cli,
             context: None,
+            attachments,
             by: None,
         })
         .await?;
@@ -131,6 +168,17 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
     }
     if let Some(result) = &task.result {
         say!("\nResult: {result}");
+    }
+    if !detail.attachments.is_empty() {
+        say!("\nImages:");
+        for image in &detail.attachments {
+            say!(
+                "  {}  {}, {} KiB",
+                image.id,
+                image.mime,
+                (image.size + 1023) / 1024
+            );
+        }
     }
     for comment in &detail.comments {
         let kind = match comment.kind {

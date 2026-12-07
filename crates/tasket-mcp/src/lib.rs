@@ -8,6 +8,8 @@ mod params;
 use std::future::Future;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -16,8 +18,8 @@ use rmcp::model::{
 };
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use tasket_types::{
-    AgentId, AgentPatch, AgentView, Claim, Complete, NewComment, NewTask, NextRequest, Place,
-    Source, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus,
+    AgentId, AgentPatch, AgentView, AttachmentId, Claim, Complete, NewComment, NewTask,
+    NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus,
 };
 
 use params::{
@@ -52,6 +54,8 @@ pub trait TasketApi: Send + Sync + 'static {
     fn next(&self, req: &NextRequest) -> impl Future<Output = ApiResult<Claim>> + Send;
     fn tasks(&self, query: &TaskQuery) -> impl Future<Output = ApiResult<Vec<Task>>> + Send;
     fn task(&self, id: TaskId) -> impl Future<Output = ApiResult<TaskDetail>> + Send;
+    /// The bytes of an attachment's image.
+    fn attachment_file(&self, id: AttachmentId) -> impl Future<Output = ApiResult<Vec<u8>>> + Send;
     fn create_task(&self, req: &NewTask) -> impl Future<Output = ApiResult<Task>> + Send;
     fn update_task(
         &self,
@@ -198,7 +202,7 @@ impl<A: TasketApi> TasketTools<A> {
         reply(self.list(&meta, params).await)
     }
 
-    #[tool(description = "Show one task with its body, captured context and discussion.")]
+    #[tool(description = "Show one task with its body, captured context, discussion and images.")]
     async fn task(
         &self,
         meta: RequestMetaObject,
@@ -207,12 +211,21 @@ impl<A: TasketApi> TasketTools<A> {
         if let Err(failure) = self.me(&meta).await {
             return reply(Err(failure));
         }
-        reply(
-            self.api
-                .task(params.task)
-                .await
-                .map(|detail| brief::task(&detail)),
-        )
+        let detail = match self.api.task(params.task).await {
+            Ok(detail) => detail,
+            Err(failure) => return reply(Err(failure)),
+        };
+        let mut content = vec![ContentBlock::text(brief::task(&detail))];
+        for attachment in &detail.attachments {
+            content.push(match self.api.attachment_file(attachment.id).await {
+                Ok(bytes) => ContentBlock::image(BASE64.encode(bytes), attachment.mime.as_str()),
+                Err(Failure(message)) => ContentBlock::text(format!(
+                    "Image {} could not be loaded: {message}",
+                    attachment.id
+                )),
+            });
+        }
+        Ok(CallToolResult::success(content))
     }
 
     #[tool(
@@ -375,6 +388,7 @@ impl<A: TasketApi> TasketTools<A> {
                 project: params.project,
                 source: Source::Mcp,
                 context: None,
+                attachments: Vec::new(),
                 by: Some(me.agent.id),
             })
             .await?;

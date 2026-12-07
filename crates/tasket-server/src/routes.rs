@@ -4,18 +4,20 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header::ORIGIN;
 use axum::routing::{delete, get, post};
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, NewComment,
-    NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing, PairingId, ProcessQuery,
-    ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch,
-    TaskQuery,
+    AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client, Complete, Health, MAX_ATTACHMENT,
+    NewComment, NewTask, NextRequest, PairCode, PairReply, PairRequest, Pairing, PairingId,
+    ProcessQuery, ProcessRef, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
+    TaskPatch, TaskQuery,
 };
 
+use crate::attachments;
 use crate::extract::{Body, Params, Segments};
 use crate::pairing::{self, CODE_LIFETIME};
 use crate::secret;
@@ -44,6 +46,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
         .route("/agents/{id}/end", post(agent_end))
+        .route(
+            "/attachments",
+            post(attachments::upload).layer(DefaultBodyLimit::max(MAX_ATTACHMENT)),
+        )
+        .route("/attachments/{id}", get(attachments::download))
         .route("/pair", post(pair))
         .route("/pair/codes", post(pair_code))
         .route("/pairings", get(pairings))

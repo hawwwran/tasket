@@ -5,6 +5,7 @@
 //! token (the data dir's, or a paired extension's own) on everything but `/health`
 //! and `/pair`.
 
+mod attachments;
 mod extract;
 mod files;
 mod guard;
@@ -15,6 +16,7 @@ mod state;
 mod stream;
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -74,11 +76,12 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .port();
     files::private_database(&config.data)?;
     let mut store = Store::open(&config.data.database())?;
-    store.housekeeping()?;
+    let dropped = store.housekeeping()?;
+    files::remove_attachments(&config.data.attachments(), &dropped);
     // Nobody follows the stream yet; the next store call would broadcast them late.
     store.take_events();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let state = AppState::new(store, token, port, stop_rx)?;
+    let state = AppState::new(store, token, port, stop_rx, config.data.attachments())?;
     tokio::spawn(housekeeping(state.clone()));
 
     let info = ServerInfo {
@@ -111,11 +114,20 @@ pub fn router(state: AppState) -> Router {
 }
 
 async fn housekeeping(state: AppState) {
-    let mut daily = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
-    daily.tick().await;
+    // Hourly, so an upload no task takes goes soon after its day is up.
+    let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
+    hourly.tick().await;
     loop {
-        daily.tick().await;
-        if let Err(err) = state.run(|store| store.housekeeping()).await {
+        hourly.tick().await;
+        let dir = Arc::clone(&state.attachments);
+        let tidied = state
+            .run(move |store| {
+                let dropped = store.housekeeping()?;
+                files::remove_attachments(&dir, &dropped);
+                Ok(())
+            })
+            .await;
+        if let Err(err) = tidied {
             tracing::warn!("housekeeping failed: {err}");
         }
     }

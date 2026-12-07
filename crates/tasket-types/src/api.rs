@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AutoTake, Client, SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus,
-    UnknownValue,
+    AgentId, AttachmentId, AutoTake, Client, SessionSource, Source, TaskBrief, TaskDetail, TaskId,
+    TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -67,6 +67,9 @@ pub struct NewTask {
     pub source: Source,
     #[serde(default)]
     pub context: Option<serde_json::Value>,
+    /// Uploads the task takes; none may be on another task.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentId>,
     /// The agent filing it; the user when left out.
     #[serde(default)]
     pub by: Option<AgentId>,

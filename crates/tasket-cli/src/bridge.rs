@@ -9,9 +9,9 @@ use tasket_client::{Client, ClientError};
 use tasket_mcp::{ApiResult, Call, Failure, TasketApi, TasketTools};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, Claim, Client as Kind, Complete, NewComment,
-    NewTask, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, Task, TaskDetail, TaskId,
-    TaskPatch, TaskQuery,
+    AgentId, AgentPatch, AgentQuery, AgentView, AttachmentId, Claim, Client as Kind, Complete,
+    NewComment, NewTask, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, Task, TaskDetail,
+    TaskId, TaskPatch, TaskQuery,
 };
 
 use crate::process;
@@ -205,6 +205,10 @@ impl TasketApi for Bridge {
 
     async fn task(&self, id: TaskId) -> ApiResult<TaskDetail> {
         self.client().task(id).await.map_err(failed)
+    }
+
+    async fn attachment_file(&self, id: AttachmentId) -> ApiResult<Vec<u8>> {
+        self.client().attachment_file(id).await.map_err(failed)
     }
 
     async fn create_task(&self, req: &NewTask) -> ApiResult<Task> {
