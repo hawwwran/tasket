@@ -1,0 +1,53 @@
+{
+  "description": "Tasket: register the session, track its turns, hand over the next task when a turn ends, mark the agent offline when the session ends",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{TASKET}}",
+            "args": ["hook", "session-start"],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{TASKET}}",
+            "args": ["hook", "user-prompt-submit"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{TASKET}}",
+            "args": ["hook", "stop"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{TASKET}}",
+            "args": ["hook", "session-end"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

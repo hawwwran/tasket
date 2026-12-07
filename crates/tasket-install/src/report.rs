@@ -1,0 +1,350 @@
+//! What is set up where: [`check`] and the [`Report`] it returns, which the CLI prints
+//! and the app shows.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::binaries::TasketBinary;
+use crate::claude_cli::{self, ClaudeCli, ListedPlugin};
+use crate::config_dirs::ConfigDir;
+use crate::files::{identity, resolve_links};
+use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
+use crate::status_line::{self, StatusLineState};
+use crate::{json_edit, tilde};
+
+/// What [`check`] looks at.
+pub struct Setup<'a> {
+    pub home: &'a Path,
+    pub data_dir: &'a Path,
+    /// The running `tasket`'s version. The plugin is current when it carries this one.
+    pub version: &'a str,
+    pub tasket: &'a TasketBinary,
+    /// [`detect_config_dirs`](crate::detect_config_dirs), or the one dir the user gave.
+    pub dirs: &'a [ConfigDir],
+    /// `None` when `claude` was not found; the plugin's state is then unknown.
+    pub claude: Option<&'a dyn ClaudeCli>,
+    /// `PATH`, to find the `tasket` of a status line that names no dir.
+    pub path_var: Option<&'a OsStr>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub home: PathBuf,
+    pub version: String,
+    pub tasket: TasketBinary,
+    pub claude_code: ClaudeCodeReport,
+    // Codex joins here in Phase 4.
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeCodeReport {
+    pub claude: Option<PathBuf>,
+    /// The marketplace dir in the data dir.
+    pub plugin_dir: PathBuf,
+    /// `None` when there is no lasting `tasket` to compare the files against.
+    pub plugin_files: Option<FilesState>,
+    pub dirs: Vec<DirReport>,
+    /// One per `settings.json`: dirs whose files are one file through symlinks share it.
+    pub status_lines: Vec<StatusLineReport>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirReport {
+    pub dir: ConfigDir,
+    pub marketplace: MarketplaceState,
+    pub plugin: PluginState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarketplaceState {
+    Missing,
+    /// Added from the plugin dir.
+    Added,
+    /// A marketplace named `tasket` is added from somewhere else.
+    Elsewhere {
+        source: String,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginState {
+    /// Not installed in the user scope.
+    Missing,
+    Installed(InstalledPlugin),
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPlugin {
+    pub version: String,
+    pub enabled: bool,
+    /// The `tasket` its MCP entry calls; `None` when that entry cannot be read.
+    pub tasket: Option<PathBuf>,
+    pub tasket_exists: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusLineReport {
+    /// The file a write lands in, symlinks followed.
+    pub settings: PathBuf,
+    /// The config dirs that read it.
+    pub dirs: Vec<PathBuf>,
+    pub state: StatusLineState,
+    /// The entry as found. Install keeps its other keys.
+    pub entry: Option<Value>,
+}
+
+impl InstalledPlugin {
+    /// Carries `version`, is enabled and calls a `tasket` that exists.
+    pub fn is_current(&self, version: &str) -> bool {
+        self.version == version && self.enabled && self.tasket_exists
+    }
+
+    pub fn describe(&self, version: &str) -> String {
+        let mut parts = vec![format!("plugin: {}", self.version)];
+        if self.version != version {
+            parts.push(format!("this tasket is {version}"));
+        }
+        parts.push(if self.enabled { "enabled" } else { "disabled" }.to_owned());
+        parts.push(match &self.tasket {
+            Some(tasket) if self.tasket_exists => format!("calls {}", tasket.display()),
+            Some(tasket) => format!("calls {}, which no longer exists", tasket.display()),
+            None => "its MCP entry cannot be read".to_owned(),
+        });
+        parts.join(", ")
+    }
+}
+
+impl PluginState {
+    pub fn describe(&self, version: &str) -> String {
+        match self {
+            Self::Missing => "plugin: not installed".to_owned(),
+            Self::Installed(plugin) => plugin.describe(version),
+            Self::Unknown { reason } => format!("plugin: unknown ({reason})"),
+        }
+    }
+}
+
+impl MarketplaceState {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Missing => "marketplace: not added".to_owned(),
+            Self::Added => "marketplace: added".to_owned(),
+            Self::Elsewhere { source } => {
+                format!("marketplace: one named {MARKETPLACE_NAME} is added from {source}")
+            }
+            Self::Unknown { reason } => format!("marketplace: unknown ({reason})"),
+        }
+    }
+}
+
+impl ClaudeCodeReport {
+    /// Whether the client is on this machine, so the app's banner covers it.
+    pub fn is_present(&self) -> bool {
+        self.claude.is_some()
+    }
+
+    /// The plugin files are this `tasket`'s, every dir's plugin carries its version, is
+    /// enabled and calls a `tasket` that exists, and every status line runs one that
+    /// exists or is another tool's, which the user may keep: what `--check` and the
+    /// app's banner go by. Install may still have work then, such as pointing a working
+    /// status line at this `tasket`.
+    pub fn is_set_up(&self, version: &str) -> bool {
+        self.plugin_files == Some(FilesState::Current)
+            && self.dirs.iter().all(|dir| {
+                dir.marketplace == MarketplaceState::Added
+                    && matches!(&dir.plugin, PluginState::Installed(plugin) if plugin.is_current(version))
+            })
+            && self.status_lines.iter().all(|line| {
+                matches!(
+                    line.state,
+                    StatusLineState::SetUp { .. } | StatusLineState::Taken { .. }
+                )
+            })
+    }
+}
+
+impl Report {
+    /// The report as lines of text, for the CLI.
+    pub fn lines(&self) -> Vec<String> {
+        let home = &self.home;
+        let cc = &self.claude_code;
+        let mut lines = vec![self.tasket.describe()];
+        lines.push(match &cc.claude {
+            Some(claude) => format!("claude: {}", claude.display()),
+            None => "claude: not found on PATH or in ~/.local/bin".to_owned(),
+        });
+        if let Some(files) = cc.plugin_files {
+            lines.push(format!(
+                "plugin files in {}: {}",
+                tilde(&cc.plugin_dir, home),
+                files.describe()
+            ));
+        }
+        for dir in &cc.dirs {
+            lines.push(format!("{}:", tilde(dir.dir.path(), home)));
+            lines.push(format!("  {}", dir.marketplace.describe()));
+            lines.push(format!("  {}", dir.plugin.describe(&self.version)));
+        }
+        for line in &cc.status_lines {
+            let dirs: Vec<String> = line.dirs.iter().map(|dir| tilde(dir, home)).collect();
+            lines.push(format!(
+                "{} ({}): {}",
+                tilde(&line.settings, home),
+                dirs.join(", "),
+                line.state.describe()
+            ));
+        }
+        lines
+    }
+}
+
+pub fn check(setup: &Setup) -> Report {
+    let is_file = |path: &Path| path.is_file();
+    let dir = plugin_dir(setup.data_dir);
+    // A file that cannot be read counts as out of date: rewriting it reports the error.
+    let plugin_files = setup.tasket.path().map(|tasket| {
+        plugin::state(&dir, &plugin::render(tasket, setup.version)).unwrap_or(FilesState::Differ)
+    });
+    let dirs = setup
+        .dirs
+        .iter()
+        .map(|config_dir| DirReport {
+            dir: config_dir.clone(),
+            marketplace: marketplace_state(setup.claude, config_dir, &dir),
+            plugin: plugin_state(setup.claude, config_dir, &is_file),
+        })
+        .collect();
+    let status_lines = status_lines(setup, &is_file);
+    Report {
+        home: setup.home.to_path_buf(),
+        version: setup.version.to_owned(),
+        tasket: setup.tasket.clone(),
+        claude_code: ClaudeCodeReport {
+            claude: setup.claude.map(|claude| claude.program().to_path_buf()),
+            plugin_dir: dir,
+            plugin_files,
+            dirs,
+            status_lines,
+        },
+    }
+}
+
+fn marketplace_state(
+    claude: Option<&dyn ClaudeCli>,
+    config_dir: &ConfigDir,
+    plugin_dir: &Path,
+) -> MarketplaceState {
+    let Some(claude) = claude else {
+        return MarketplaceState::Unknown {
+            reason: "claude not found".into(),
+        };
+    };
+    let listed = match claude_cli::marketplaces(claude, config_dir, MARKETPLACE_NAME) {
+        Ok(listed) => listed,
+        Err(err) => {
+            return MarketplaceState::Unknown {
+                reason: err.to_string(),
+            };
+        }
+    };
+    let Some(ours) = listed.into_iter().next() else {
+        return MarketplaceState::Missing;
+    };
+    match ours.path.or(ours.install_location) {
+        Some(source) if identity(&source) == identity(plugin_dir) => MarketplaceState::Added,
+        Some(source) => MarketplaceState::Elsewhere {
+            source: source.display().to_string(),
+        },
+        None => MarketplaceState::Elsewhere {
+            source: "a source that is not a local dir".into(),
+        },
+    }
+}
+
+fn plugin_state(
+    claude: Option<&dyn ClaudeCli>,
+    config_dir: &ConfigDir,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> PluginState {
+    let Some(claude) = claude else {
+        return PluginState::Unknown {
+            reason: "claude not found".into(),
+        };
+    };
+    let listed = match claude_cli::plugins(claude, config_dir, PLUGIN_ID) {
+        Ok(listed) => listed,
+        Err(err) => {
+            return PluginState::Unknown {
+                reason: err.to_string(),
+            };
+        }
+    };
+    // Install puts the plugin in the user scope; a project's own install is the
+    // project's business.
+    match listed.into_iter().find(|entry| entry.scope == "user") {
+        Some(entry) => PluginState::Installed(installed(entry, is_file)),
+        None => PluginState::Missing,
+    }
+}
+
+fn installed(entry: ListedPlugin, is_file: &dyn Fn(&Path) -> bool) -> InstalledPlugin {
+    // A plugin of a marketplace added from a local dir loads in place, from
+    // `readFromFolder`, with the version found there.
+    let root = entry.read_from_folder.or(entry.install_path);
+    let tasket = root.as_deref().and_then(plugin::called_tasket);
+    InstalledPlugin {
+        version: entry.folder_version.unwrap_or(entry.version),
+        enabled: entry.enabled,
+        tasket_exists: tasket.as_deref().is_some_and(is_file),
+        tasket,
+    }
+}
+
+fn status_lines(setup: &Setup, is_file: &dyn Fn(&Path) -> bool) -> Vec<StatusLineReport> {
+    let mut reports: Vec<(PathBuf, StatusLineReport)> = Vec::new();
+    for config_dir in setup.dirs {
+        let file = config_dir.settings_file();
+        let key = identity(&file);
+        if let Some((_, report)) = reports.iter_mut().find(|(seen, _)| *seen == key) {
+            report.dirs.push(config_dir.path().to_path_buf());
+            continue;
+        }
+        let settings = resolve_links(&file).unwrap_or(file);
+        let (state, entry) = match read_entry(&settings) {
+            Ok(entry) => (
+                status_line::state(entry.as_ref(), setup.home, setup.path_var, is_file),
+                entry,
+            ),
+            Err(reason) => (StatusLineState::Unreadable { reason }, None),
+        };
+        reports.push((
+            key,
+            StatusLineReport {
+                settings,
+                dirs: vec![config_dir.path().to_path_buf()],
+                state,
+                entry,
+            },
+        ));
+    }
+    reports.into_iter().map(|(_, report)| report).collect()
+}
+
+/// The `statusLine` entry of a settings file; none when the file does not exist.
+fn read_entry(settings: &Path) -> Result<Option<Value>, String> {
+    match fs::read_to_string(settings) {
+        Ok(text) => json_edit::member(&text, status_line::KEY),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}

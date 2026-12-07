@@ -1,0 +1,475 @@
+//! Check, plan and apply against a fake `claude` that keeps plugin state in memory,
+//! with two config dirs sharing one `settings.json`, as on the user's machine.
+
+#![cfg(unix)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tasket_install::{
+    Change, ClaudeCli, ConfigDir, InstallError, InstallOptions, PLUGIN_ID, Plan, PluginState,
+    Report, Setup, Skip, StatusLineState, TasketBinary, check, detect_config_dirs, plan,
+};
+
+const VERSION: &str = "0.1.0";
+
+#[derive(Default, Clone)]
+struct DirState {
+    marketplace: Option<PathBuf>,
+    /// Installed version and whether it is enabled.
+    plugin: Option<(String, bool)>,
+}
+
+/// Plays `claude plugin` for a local-dir marketplace: the plugin loads in place, so
+/// the list reports the version in the written files.
+#[derive(Default)]
+struct FakeClaude {
+    dirs: RefCell<BTreeMap<PathBuf, DirState>>,
+    log: RefCell<Vec<String>>,
+    fail_for: Option<PathBuf>,
+}
+
+impl FakeClaude {
+    fn source(&self, dir: &ConfigDir) -> Option<PathBuf> {
+        self.dirs.borrow().get(dir.path())?.marketplace.clone()
+    }
+
+    fn folder_version(source: &Path) -> String {
+        let text =
+            fs::read_to_string(source.join("plugins/tasket/.claude-plugin/plugin.json")).unwrap();
+        let manifest: Value = serde_json::from_str(&text).unwrap();
+        manifest["version"].as_str().unwrap().to_owned()
+    }
+}
+
+impl ClaudeCli for FakeClaude {
+    fn program(&self) -> &Path {
+        Path::new("/fake/claude")
+    }
+
+    fn run(&self, dir: &ConfigDir, args: &[&str]) -> tasket_install::Result<String> {
+        let env = dir
+            .config_env()
+            .map_or("-".to_owned(), |path| path.display().to_string());
+        self.log
+            .borrow_mut()
+            .push(format!("{env} {}", args.join(" ")));
+        if self.fail_for.as_deref() == Some(dir.path()) {
+            return Err(InstallError::ClaudeFailed {
+                command: args.join(" "),
+                status: "exit status: 1".into(),
+                stderr: "not logged in".into(),
+            });
+        }
+        let mut dirs = self.dirs.borrow_mut();
+        let state = dirs.entry(dir.path().to_path_buf()).or_default();
+        let out = match args {
+            ["plugin", "list", "--json"] => {
+                let listed: Vec<Value> = match (&state.plugin, &state.marketplace) {
+                    (Some((version, enabled)), Some(source)) => vec![json!({
+                        "id": PLUGIN_ID,
+                        "version": version,
+                        "scope": "user",
+                        "enabled": enabled,
+                        "installPath": dir.path().join("plugins/cache/tasket/tasket").join(version),
+                        "readFromFolder": source.join("plugins/tasket"),
+                        "folderVersion": Self::folder_version(source),
+                    })],
+                    _ => Vec::new(),
+                };
+                Value::from(listed).to_string()
+            }
+            ["plugin", "marketplace", "list", "--json"] => {
+                let listed: Vec<Value> = state
+                    .marketplace
+                    .iter()
+                    .map(|path| json!({"name": "tasket", "source": "directory", "path": path}))
+                    .collect();
+                Value::from(listed).to_string()
+            }
+            ["plugin", "marketplace", "add", source, "--scope", "user"] => {
+                state.marketplace = Some(PathBuf::from(source));
+                String::new()
+            }
+            ["plugin", "marketplace", "update", "tasket"] => String::new(),
+            [
+                "plugin",
+                "install" | "update",
+                "tasket@tasket",
+                "--scope",
+                "user",
+            ] => {
+                drop(dirs);
+                let version = Self::folder_version(&self.source(dir).expect("marketplace added"));
+                let mut dirs = self.dirs.borrow_mut();
+                let state = dirs.get_mut(dir.path()).unwrap();
+                let enabled = state.plugin.as_ref().is_none_or(|(_, enabled)| *enabled);
+                state.plugin = Some((version, enabled));
+                String::new()
+            }
+            ["plugin", "enable", "tasket@tasket", "--scope", "user"] => {
+                state.plugin.as_mut().unwrap().1 = true;
+                String::new()
+            }
+            other => panic!("unexpected claude command {other:?}"),
+        };
+        Ok(out)
+    }
+}
+
+struct Machine {
+    _temp: tempfile::TempDir,
+    home: PathBuf,
+    data: PathBuf,
+    tasket: TasketBinary,
+}
+
+/// A home with `~/.claude` and `~/.claude-personal`, whose `settings.json` is a link
+/// to the first one's, and an installed `tasket`.
+fn machine(settings: &str) -> Machine {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let data = home.join(".local/share/tasket");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(home.join(".claude-personal")).unwrap();
+    fs::write(home.join(".claude-personal/.claude.json"), "{}").unwrap();
+    fs::write(home.join(".claude/settings.json"), settings).unwrap();
+    symlink(
+        home.join(".claude/settings.json"),
+        home.join(".claude-personal/settings.json"),
+    )
+    .unwrap();
+    let tasket = home.join(".cargo/bin/tasket");
+    fs::create_dir_all(tasket.parent().unwrap()).unwrap();
+    fs::write(&tasket, "").unwrap();
+    Machine {
+        home,
+        data,
+        tasket: TasketBinary::Found(tasket),
+        _temp: temp,
+    }
+}
+
+fn run_check(machine: &Machine, claude: &FakeClaude, version: &str) -> Report {
+    let dirs = detect_config_dirs(&machine.home).unwrap();
+    check(&Setup {
+        home: &machine.home,
+        data_dir: &machine.data,
+        version,
+        tasket: &machine.tasket,
+        dirs: &dirs,
+        claude: Some(claude),
+        path_var: None,
+    })
+}
+
+fn descriptions(plan: &Plan, home: &Path) -> Vec<String> {
+    plan.changes
+        .iter()
+        .map(|change| change.describe(home))
+        .collect()
+}
+
+const SETTINGS: &str = "{\n  \"model\": \"opus\",\n  \"theme\": \"dark\"\n}\n";
+
+#[test]
+fn installs_into_both_accounts_and_then_has_nothing_to_do() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(!report.claude_code.is_set_up(VERSION));
+    assert_eq!(
+        report.claude_code.status_lines.len(),
+        1,
+        "one shared settings file"
+    );
+
+    let planned = plan(&report, InstallOptions::default());
+
+    assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
+    let home = machine.home.display();
+    let add = |env: &str| {
+        format!(
+            "add the plugin's marketplace: `{env}claude plugin marketplace add \
+             {home}/.local/share/tasket/integrations/claude-code --scope user`"
+        )
+    };
+    let install = |env: &str| {
+        format!("install the plugin: `{env}claude plugin install tasket@tasket --scope user`")
+    };
+    let personal_env = format!("CLAUDE_CONFIG_DIR={home}/.claude-personal ");
+    assert_eq!(
+        descriptions(&planned, &machine.home),
+        [
+            format!(
+                "write the Claude Code plugin 0.1.0 to ~/.local/share/tasket/integrations/claude-code, \
+                 calling {home}/.cargo/bin/tasket"
+            ),
+            format!("~/.claude: {}", add("")),
+            format!("~/.claude: {}", install("")),
+            format!("~/.claude-personal: {}", add(&personal_env)),
+            format!("~/.claude-personal: {}", install(&personal_env)),
+            format!(
+                "~/.claude/settings.json (~/.claude, ~/.claude-personal): set the status line to \
+                 `{home}/.cargo/bin/tasket statusline`"
+            ),
+        ]
+    );
+
+    planned.apply(Some(&claude)).unwrap();
+
+    let personal = machine.home.join(".claude-personal");
+    assert_eq!(
+        claude.log.borrow()[4..6],
+        [
+            format!(
+                "- plugin marketplace add {} --scope user",
+                machine.data.join("integrations/claude-code").display()
+            ),
+            "- plugin install tasket@tasket --scope user".to_owned(),
+        ],
+        "~/.claude runs without CLAUDE_CONFIG_DIR"
+    );
+    assert!(claude.log.borrow().iter().any(|line| *line
+        == format!(
+            "{} plugin install tasket@tasket --scope user",
+            personal.display()
+        )));
+    let link = personal.join("settings.json");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let settings: Value = serde_json::from_str(
+        &fs::read_to_string(machine.home.join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settings["model"], "opus");
+    assert_eq!(settings["statusLine"]["refreshInterval"], 5);
+    assert!(
+        fs::read_to_string(&link)
+            .unwrap()
+            .starts_with("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\"")
+    );
+
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION), "{:#?}", after.lines());
+    let again = plan(&after, InstallOptions::default());
+    assert!(again.is_empty(), "{:?}", again.changes);
+    assert!(again.skipped.is_empty());
+}
+
+#[test]
+fn a_new_tasket_version_updates_and_reenables_the_plugin() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    plan(
+        &run_check(&machine, &claude, "0.0.9"),
+        InstallOptions::default(),
+    )
+    .apply(Some(&claude))
+    .unwrap();
+    claude
+        .dirs
+        .borrow_mut()
+        .get_mut(&machine.home.join(".claude"))
+        .unwrap()
+        .plugin
+        .as_mut()
+        .unwrap()
+        .1 = false;
+
+    let report = run_check(&machine, &claude, VERSION);
+    let PluginState::Installed(installed) = &report.claude_code.dirs[0].plugin else {
+        panic!("installed");
+    };
+    assert_eq!(installed.version, "0.0.9");
+    assert!(!installed.enabled);
+    let planned = plan(&report, InstallOptions::default());
+    let kinds: Vec<&str> = planned
+        .changes
+        .iter()
+        .map(|change| match change {
+            Change::WritePluginFiles { .. } => "write",
+            Change::UpdatePlugin { .. } => "update",
+            Change::EnablePlugin { .. } => "enable",
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["write", "update", "enable", "update"]);
+    assert!(planned.changes[1].describe(&machine.home).contains(
+        "update the plugin 0.0.9 to 0.1.0: `claude plugin marketplace update tasket`, \
+             `claude plugin update tasket@tasket --scope user`"
+    ));
+
+    planned.apply(Some(&claude)).unwrap();
+    assert!(
+        run_check(&machine, &claude, VERSION)
+            .claude_code
+            .is_set_up(VERSION)
+    );
+}
+
+#[test]
+fn another_tools_status_line_is_replaced_only_when_asked() {
+    let machine = machine(
+        "{\"statusLine\": {\"type\": \"command\", \"command\": \"npx ccstatusline\", \"padding\": 1}}",
+    );
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    assert_eq!(
+        report.claude_code.status_lines[0].state,
+        StatusLineState::Taken {
+            command: "npx ccstatusline".into()
+        }
+    );
+
+    let cautious = plan(&report, InstallOptions::default());
+    assert!(
+        !cautious
+            .changes
+            .iter()
+            .any(|change| matches!(change, Change::SetStatusLine { .. }))
+    );
+    assert!(matches!(
+        cautious.skipped.as_slice(),
+        [Skip::StatusLineTaken { command, .. }] if command == "npx ccstatusline"
+    ));
+
+    let replacing = plan(
+        &report,
+        InstallOptions {
+            replace_taken_status_line: true,
+        },
+    );
+    let set = replacing.changes.last().unwrap();
+    assert!(
+        set.describe(&machine.home)
+            .ends_with(", replacing `npx ccstatusline`")
+    );
+    replacing.apply(Some(&claude)).unwrap();
+    let settings: Value = serde_json::from_str(
+        &fs::read_to_string(machine.home.join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settings["statusLine"]["padding"], 1);
+    assert_eq!(
+        settings["statusLine"]["command"],
+        format!("{}/.cargo/bin/tasket statusline", machine.home.display())
+    );
+}
+
+#[test]
+fn a_status_line_changed_after_the_check_is_not_overwritten() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    let planned = plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    );
+    fs::write(
+        machine.home.join(".claude/settings.json"),
+        "{\"statusLine\": {\"type\": \"command\", \"command\": \"mine\"}}",
+    )
+    .unwrap();
+
+    let failed = planned.apply(Some(&claude)).unwrap_err();
+
+    assert_eq!(failed.done, planned.changes.len() - 1);
+    assert!(
+        failed.to_string().contains("changed since the check"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn without_a_lasting_tasket_nothing_is_planned() {
+    let mut machine = machine(SETTINGS);
+    machine.tasket = TasketBinary::OnlyTemporary("/home/u/git/tasket/target/debug/tasket".into());
+    let claude = FakeClaude::default();
+
+    let planned = plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    );
+
+    assert!(planned.is_empty());
+    assert!(matches!(planned.skipped.as_slice(), [Skip::NoTasket(_)]));
+}
+
+#[test]
+fn a_dir_claude_cannot_read_is_left_alone() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude {
+        fail_for: Some(machine.home.join(".claude-personal")),
+        ..FakeClaude::default()
+    };
+
+    let report = run_check(&machine, &claude, VERSION);
+    let planned = plan(&report, InstallOptions::default());
+
+    assert!(matches!(
+        &report.claude_code.dirs[1].plugin,
+        PluginState::Unknown { reason } if reason.contains("not logged in")
+    ));
+    assert!(matches!(
+        planned.skipped.as_slice(),
+        [Skip::Unknown { config_dir, .. }] if config_dir.path().ends_with(".claude-personal")
+    ));
+    assert!(planned.changes.iter().all(|change| {
+        !change
+            .describe(&machine.home)
+            .starts_with("~/.claude-personal:")
+    }));
+}
+
+#[test]
+fn a_moved_tasket_rewrites_the_files_and_refreshes_the_plugin() {
+    let mut machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    )
+    .apply(Some(&claude))
+    .unwrap();
+    let moved = machine.home.join("bin/tasket");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::write(&moved, "").unwrap();
+    fs::remove_file(machine.tasket.path().unwrap()).unwrap();
+    machine.tasket = TasketBinary::Found(moved.clone());
+
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(
+        report
+            .lines()
+            .iter()
+            .any(|line| line.ends_with("/.cargo/bin/tasket, which no longer exists")),
+        "{:#?}",
+        report.lines()
+    );
+    let planned = plan(&report, InstallOptions::default());
+    let described = descriptions(&planned, &machine.home);
+    assert!(described[0].starts_with("write the Claude Code plugin 0.1.0"));
+    assert!(
+        described[1].starts_with("~/.claude: refresh the plugin 0.1.0 for the new tasket path")
+    );
+    assert!(described.last().unwrap().ends_with(&format!(
+        "set the status line to `{}/bin/tasket statusline`, replacing `{}/.cargo/bin/tasket statusline`",
+        machine.home.display(),
+        machine.home.display()
+    )));
+
+    planned.apply(Some(&claude)).unwrap();
+    assert!(
+        run_check(&machine, &claude, VERSION)
+            .claude_code
+            .is_set_up(VERSION)
+    );
+}

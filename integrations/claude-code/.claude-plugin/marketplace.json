@@ -1,0 +1,14 @@
+{
+  "name": "tasket",
+  "owner": {
+    "name": "hawwwran"
+  },
+  "description": "Tasket for Claude Code, written here by `tasket install claude-code`",
+  "plugins": [
+    {
+      "name": "tasket",
+      "source": "./plugins/tasket",
+      "description": "Take tasks from the local Tasket queue: MCP tools, session hooks and a workflow skill"
+    }
+  ]
+}

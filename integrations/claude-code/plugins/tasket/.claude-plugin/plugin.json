@@ -1,0 +1,8 @@
+{
+  "name": "tasket",
+  "version": "{{VERSION}}",
+  "description": "Take tasks from the local Tasket queue: MCP tools, session hooks and a workflow skill",
+  "author": {
+    "name": "hawwwran"
+  }
+}

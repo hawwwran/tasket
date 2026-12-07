@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "tasket": {
+      "command": "{{TASKET}}",
+      "args": ["mcp"]
+    }
+  }
+}

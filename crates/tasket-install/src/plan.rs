@@ -1,0 +1,418 @@
+//! Install: the changes a [`Report`] calls for, described before any is made.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::binaries::TasketBinary;
+use crate::claude_cli::{self, ClaudeCli};
+use crate::config_dirs::ConfigDir;
+use crate::files::write_atomic;
+use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID};
+use crate::report::{DirReport, MarketplaceState, PluginState, Report};
+use crate::status_line::{self, StatusLineState};
+use crate::{InstallError, Result, json_edit, tilde};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InstallOptions {
+    /// Replace another tool's status line. Without it that status line stays, and the
+    /// plan lists it as [`Skip::StatusLineTaken`].
+    pub replace_taken_status_line: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    /// In the order they are applied.
+    pub changes: Vec<Change>,
+    /// What Install leaves alone, and why.
+    pub skipped: Vec<Skip>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Change {
+    /// Writes the plugin's marketplace to `dir`, calling `tasket`.
+    WritePluginFiles {
+        dir: PathBuf,
+        tasket: PathBuf,
+        version: String,
+    },
+    AddMarketplace {
+        config_dir: ConfigDir,
+        source: PathBuf,
+    },
+    InstallPlugin {
+        config_dir: ConfigDir,
+    },
+    /// Refreshes the marketplace and updates the plugin, also when only the `tasket`
+    /// path changed.
+    UpdatePlugin {
+        config_dir: ConfigDir,
+        from: String,
+        to: String,
+    },
+    EnablePlugin {
+        config_dir: ConfigDir,
+    },
+    /// Sets the `statusLine` entry of a `settings.json`; `old` is the entry the check
+    /// saw, so a change made since then is not overwritten.
+    SetStatusLine {
+        settings: PathBuf,
+        dirs: Vec<PathBuf>,
+        old: Option<Value>,
+        new: Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Skip {
+    /// No lasting `tasket` for the files to call: nothing is installed.
+    NoTasket(TasketBinary),
+    /// No `claude` to install the plugin with.
+    NoClaude,
+    /// The plugin's state in a config dir could not be read.
+    Unknown {
+        config_dir: ConfigDir,
+        reason: String,
+    },
+    /// A marketplace named `tasket` comes from elsewhere; Install does not remove it.
+    MarketplaceElsewhere {
+        config_dir: ConfigDir,
+        source: String,
+    },
+    StatusLineTaken {
+        settings: PathBuf,
+        command: String,
+    },
+    SettingsUnreadable {
+        settings: PathBuf,
+        reason: String,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct ApplyError {
+    /// How many changes were made before the failing one.
+    pub done: usize,
+    pub error: InstallError,
+}
+
+pub fn plan(report: &Report, options: InstallOptions) -> Plan {
+    let mut plan = Plan::default();
+    let Some(tasket) = report.tasket.path() else {
+        plan.skipped.push(Skip::NoTasket(report.tasket.clone()));
+        return plan;
+    };
+    let cc = &report.claude_code;
+    if cc.claude.is_none() {
+        plan.skipped.push(Skip::NoClaude);
+    } else {
+        if cc.plugin_files != Some(FilesState::Current) {
+            plan.changes.push(Change::WritePluginFiles {
+                dir: cc.plugin_dir.clone(),
+                tasket: tasket.to_path_buf(),
+                version: report.version.clone(),
+            });
+        }
+        for dir in &cc.dirs {
+            plugin_changes(dir, report, tasket, &mut plan);
+        }
+    }
+    for line in &cc.status_lines {
+        match &line.state {
+            StatusLineState::Unreadable { reason } => {
+                plan.skipped.push(Skip::SettingsUnreadable {
+                    settings: line.settings.clone(),
+                    reason: reason.clone(),
+                });
+                continue;
+            }
+            StatusLineState::Taken { command } if !options.replace_taken_status_line => {
+                plan.skipped.push(Skip::StatusLineTaken {
+                    settings: line.settings.clone(),
+                    command: command.clone(),
+                });
+                continue;
+            }
+            _ => {}
+        }
+        let new = status_line::desired(line.entry.as_ref(), tasket);
+        if line.entry.as_ref() != Some(&new) {
+            plan.changes.push(Change::SetStatusLine {
+                settings: line.settings.clone(),
+                dirs: line.dirs.clone(),
+                old: line.entry.clone(),
+                new,
+            });
+        }
+    }
+    plan
+}
+
+fn plugin_changes(dir: &DirReport, report: &Report, tasket: &Path, plan: &mut Plan) {
+    let config_dir = &dir.dir;
+    let skip_unknown = |reason: &String| Skip::Unknown {
+        config_dir: config_dir.clone(),
+        reason: reason.clone(),
+    };
+    let add = match &dir.marketplace {
+        MarketplaceState::Unknown { reason } => {
+            plan.skipped.push(skip_unknown(reason));
+            return;
+        }
+        MarketplaceState::Elsewhere { source } => {
+            plan.skipped.push(Skip::MarketplaceElsewhere {
+                config_dir: config_dir.clone(),
+                source: source.clone(),
+            });
+            return;
+        }
+        MarketplaceState::Missing => true,
+        MarketplaceState::Added => false,
+    };
+    let mut changes = Vec::new();
+    if add {
+        changes.push(Change::AddMarketplace {
+            config_dir: config_dir.clone(),
+            source: report.claude_code.plugin_dir.clone(),
+        });
+    }
+    match &dir.plugin {
+        PluginState::Unknown { reason } => {
+            plan.skipped.push(skip_unknown(reason));
+            return;
+        }
+        PluginState::Missing => changes.push(Change::InstallPlugin {
+            config_dir: config_dir.clone(),
+        }),
+        PluginState::Installed(installed) => {
+            // An entry that cannot be read is no reason to update: the update would not
+            // make it readable, and every install would repeat it.
+            let moved = installed
+                .tasket
+                .as_deref()
+                .is_some_and(|called| called != tasket);
+            if installed.version != report.version || moved {
+                changes.push(Change::UpdatePlugin {
+                    config_dir: config_dir.clone(),
+                    from: installed.version.clone(),
+                    to: report.version.clone(),
+                });
+            }
+            if !installed.enabled {
+                changes.push(Change::EnablePlugin {
+                    config_dir: config_dir.clone(),
+                });
+            }
+        }
+    }
+    plan.changes.extend(changes);
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// Applies the changes in order and stops at the first that fails.
+    pub fn apply(&self, claude: Option<&dyn ClaudeCli>) -> std::result::Result<(), ApplyError> {
+        for (done, change) in self.changes.iter().enumerate() {
+            change
+                .apply(claude)
+                .map_err(|error| ApplyError { done, error })?;
+        }
+        Ok(())
+    }
+}
+
+impl Change {
+    /// One line for the user to confirm, with the `claude` commands it runs as they
+    /// would be typed, `CLAUDE_CONFIG_DIR` included.
+    pub fn describe(&self, home: &Path) -> String {
+        let commands = |config_dir: &ConfigDir| {
+            self.claude_args()
+                .iter()
+                .map(|args| {
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    format!("`{}`", claude_cli::shown(config_dir, &args))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            Self::WritePluginFiles {
+                dir,
+                tasket,
+                version,
+            } => format!(
+                "write the Claude Code plugin {version} to {}, calling {}",
+                tilde(dir, home),
+                tasket.display()
+            ),
+            Self::AddMarketplace { config_dir, .. } => format!(
+                "{}: add the plugin's marketplace: {}",
+                tilde(config_dir.path(), home),
+                commands(config_dir)
+            ),
+            Self::InstallPlugin { config_dir } => format!(
+                "{}: install the plugin: {}",
+                tilde(config_dir.path(), home),
+                commands(config_dir)
+            ),
+            Self::UpdatePlugin {
+                config_dir,
+                from,
+                to,
+            } => {
+                let what = if from == to {
+                    format!("refresh the plugin {to} for the new tasket path")
+                } else {
+                    format!("update the plugin {from} to {to}")
+                };
+                format!(
+                    "{}: {what}: {}",
+                    tilde(config_dir.path(), home),
+                    commands(config_dir)
+                )
+            }
+            Self::EnablePlugin { config_dir } => format!(
+                "{}: enable the plugin: {}",
+                tilde(config_dir.path(), home),
+                commands(config_dir)
+            ),
+            Self::SetStatusLine {
+                settings,
+                dirs,
+                old,
+                new,
+            } => {
+                let dirs: Vec<String> = dirs.iter().map(|dir| tilde(dir, home)).collect();
+                let command = |entry: &Value| {
+                    entry
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                let mut line = format!(
+                    "{} ({}): set the status line to `{}`",
+                    tilde(settings, home),
+                    dirs.join(", "),
+                    command(new).unwrap_or_default()
+                );
+                if let Some(old) = old.as_ref().filter(|old| !old.is_null()) {
+                    let old = command(old).unwrap_or_else(|| old.to_string());
+                    line.push_str(&format!(", replacing `{old}`"));
+                }
+                line
+            }
+        }
+    }
+
+    pub fn apply(&self, claude: Option<&dyn ClaudeCli>) -> Result<()> {
+        match self {
+            Self::WritePluginFiles {
+                dir,
+                tasket,
+                version,
+            } => plugin::write(dir, &plugin::render(tasket, version)),
+            Self::SetStatusLine {
+                settings, old, new, ..
+            } => set_status_line(settings, old.as_ref(), new),
+            Self::AddMarketplace { config_dir, .. }
+            | Self::InstallPlugin { config_dir }
+            | Self::UpdatePlugin { config_dir, .. }
+            | Self::EnablePlugin { config_dir } => {
+                let claude = claude.ok_or(InstallError::NoClaude)?;
+                for args in self.claude_args() {
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    claude.run(config_dir, &args)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The `claude` commands this change runs, without the program name. All target
+    /// the user scope, where the check looks.
+    fn claude_args(&self) -> Vec<Vec<String>> {
+        let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect();
+        match self {
+            Self::AddMarketplace { source, .. } => vec![{
+                let mut add: Vec<String> = args(&["plugin", "marketplace", "add"]);
+                add.push(source.to_string_lossy().into_owned());
+                add.extend(args(&["--scope", "user"]));
+                add
+            }],
+            Self::InstallPlugin { .. } => {
+                vec![args(&["plugin", "install", PLUGIN_ID, "--scope", "user"])]
+            }
+            Self::UpdatePlugin { .. } => vec![
+                args(&["plugin", "marketplace", "update", MARKETPLACE_NAME]),
+                args(&["plugin", "update", PLUGIN_ID, "--scope", "user"]),
+            ],
+            Self::EnablePlugin { .. } => {
+                vec![args(&["plugin", "enable", PLUGIN_ID, "--scope", "user"])]
+            }
+            Self::WritePluginFiles { .. } | Self::SetStatusLine { .. } => Vec::new(),
+        }
+    }
+}
+
+impl Skip {
+    pub fn describe(&self, home: &Path) -> String {
+        match self {
+            Self::NoTasket(tasket) => format!("nothing installed: {}", tasket.describe()),
+            Self::NoClaude => "plugin: claude was not found on PATH or in ~/.local/bin".to_owned(),
+            Self::Unknown { config_dir, reason } => format!(
+                "{}: plugin left alone, its state is unknown: {reason}",
+                tilde(config_dir.path(), home)
+            ),
+            Self::MarketplaceElsewhere { config_dir, source } => format!(
+                "{}: plugin left alone: a marketplace named {MARKETPLACE_NAME} is already added \
+                 from {source}; remove it with `{}` and install again",
+                tilde(config_dir.path(), home),
+                claude_cli::shown(
+                    config_dir,
+                    &["plugin", "marketplace", "remove", MARKETPLACE_NAME]
+                )
+            ),
+            Self::StatusLineTaken { settings, command } => format!(
+                "{}: status line left alone: another tool's (`{command}`)",
+                tilde(settings, home)
+            ),
+            Self::SettingsUnreadable { settings, reason } => format!(
+                "{}: status line left alone: {reason}",
+                tilde(settings, home)
+            ),
+        }
+    }
+}
+
+fn set_status_line(settings: &Path, old: Option<&Value>, new: &Value) -> Result<()> {
+    let text = match fs::read_to_string(settings) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(source) => {
+            return Err(InstallError::Io {
+                path: settings.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let settings_error = |reason: String| InstallError::Settings {
+        path: settings.to_path_buf(),
+        reason,
+    };
+    let current = json_edit::member(&text, status_line::KEY).map_err(settings_error)?;
+    if current.as_ref() != old {
+        return Err(settings_error(
+            "the status line changed since the check; check again".into(),
+        ));
+    }
+    let edited = json_edit::set_member(&text, status_line::KEY, new).map_err(settings_error)?;
+    write_atomic(settings, edited.as_bytes()).map_err(crate::io_error(settings))
+}

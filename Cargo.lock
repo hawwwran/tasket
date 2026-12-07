@@ -1383,6 +1383,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tasket-install"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "tasket-mcp"
 version = "0.1.0"
 dependencies = [
