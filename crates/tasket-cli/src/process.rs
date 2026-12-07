@@ -7,6 +7,17 @@ use tasket_types::ProcessRef;
 /// Far more than a wrapper chain between Claude Code and the bridge ever has.
 const MAX_ANCESTORS: usize = 16;
 
+/// Set by Claude Code for hooks and the Bash tool's commands: its own pid, which
+/// survives `/clear`. Not given to the MCP servers it spawns (seen in 2.1.337).
+pub(crate) const CLAUDE_PID_ENV: &str = "CLAUDE_PID";
+
+/// The Claude Code process this command runs under, when Claude Code named it and it
+/// can be read.
+pub(crate) fn claude_code() -> Option<ProcessRef> {
+    let pid = std::env::var(CLAUDE_PID_ENV).ok()?.parse().ok()?;
+    stat(pid).map(|(_, start)| ProcessRef { pid, start })
+}
+
 /// This process's ancestors, parent first, up to init.
 pub(crate) fn ancestors() -> Vec<ProcessRef> {
     let mut chain = Vec::new();

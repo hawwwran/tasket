@@ -229,8 +229,8 @@ own HTTP endpoint: only a process Claude Code spawns sees the session id.
   first prompt (spike 4), so a new Codex session shows no name until then.
 - The note starts as "working on <repo>" (the git root of `cwd`), and the agent refines it
   with `set_note`.
-- A SessionEnd hook marks the agent offline, except with `reason: clear` (Phase 0
-  results, spike 1). MCP calls and hooks refresh `last_seen`; status-line reads do not,
+- A SessionEnd hook marks the agent offline, except with `reason: clear` when the next
+  SessionStart will take the agent over (Phase 0 results, spike 1). MCP calls and hooks refresh `last_seen`; status-line reads do not,
   because the status line also runs on a timer while the session waits. Agents not seen
   for a while show as idle.
 - Resuming a session keeps its name, because the session key is the same. After a
@@ -697,7 +697,9 @@ Branch:
 - `/clear` keeps the agent: a SessionStart with `source: clear` moves the agent of the
   process's previous session (name, queue, the task it holds) to the new session id, and
   its context says which task the agent holds. `tasket hook session-end` ignores
-  `reason: clear`, so the agent is never marked ended in between.
+  `reason: clear` when the server ties the process to the ending session, so the agent is
+  never marked ended in between. Without that tie (no `CLAUDE_PID`, or a session whose
+  SessionStart never reached Tasket) nothing can move the agent, so it ends as usual.
 - The bridge and `tasket watch` send the session id they were spawned with and their
   Claude Code process: `CLAUDE_PID` for the monitor; for the bridge its parent, or the
   nearest ancestor the server knows when `CLAUDE_CODE_SHELL_PREFIX` wraps it. Their calls

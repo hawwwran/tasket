@@ -1,10 +1,13 @@
 //! The `tasket` command (plan section 8, CLI).
 
 mod bridge;
+mod hooks;
 mod process;
 mod project;
+mod statusline;
 mod user;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -58,6 +61,10 @@ enum Command {
     Auto { name: String, scope: AutoTake },
     /// The MCP server an agent's client runs over standard input and output.
     Mcp,
+    /// A Claude Code hook, with the hook's JSON on standard input.
+    Hook { event: hooks::Event },
+    /// Claude Code's status line, with its JSON on standard input.
+    Statusline,
 }
 
 fn main() -> ExitCode {
@@ -72,29 +79,65 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> anyhow::Result<()> {
-    let data = DataDir::locate().context("no home directory to keep Tasket's data in")?;
-    if let Command::Serve { port } = command {
-        return serve(data, port);
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let exe = std::env::current_exe().context("finding the tasket binary")?;
-        let client = Client::connect_or_start(&data, &exe).await?;
-        match command {
-            Command::Serve { .. } => unreachable!("handled above"),
-            Command::Add(add) => user::add(&client, add).await,
-            Command::Ls(ls) => user::ls(&client, ls).await,
-            Command::Show { id } => user::show(&client, id).await,
-            Command::Comment { id, text } => user::comment(&client, id, &text.join(" ")).await,
-            Command::Agents { all } => user::agents(&client, all).await,
-            Command::Pause { name } => user::set_paused(&client, &name, true).await,
-            Command::Resume { name } => user::set_paused(&client, &name, false).await,
-            Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
-            Command::Mcp => bridge::run(client, data.clone(), exe.clone()).await,
+    match command {
+        Command::Serve { port } => serve(data_dir()?, port),
+        // These two run inside the user's Claude Code session, which a failure here
+        // must not disturb: the hook reports it, the status line says it is offline.
+        Command::Hook { event } => {
+            if let Err(err) = hook(event) {
+                eprintln!("tasket hook: {err:#}");
+            }
+            Ok(())
         }
-    })
+        Command::Statusline => {
+            let line = DataDir::locate()
+                .zip(runtime().ok())
+                .map_or_else(statusline::offline, |(data, runtime)| {
+                    runtime.block_on(statusline::line(&data))
+                });
+            println!("{line}");
+            Ok(())
+        }
+        command => runtime()?.block_on(connected(command, data_dir()?, current_exe()?)),
+    }
+}
+
+fn data_dir() -> anyhow::Result<DataDir> {
+    DataDir::locate().context("no home directory to keep Tasket's data in")
+}
+
+fn current_exe() -> anyhow::Result<PathBuf> {
+    std::env::current_exe().context("finding the tasket binary")
+}
+
+fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+fn hook(event: hooks::Event) -> anyhow::Result<()> {
+    let (data, exe) = (data_dir()?, current_exe()?);
+    runtime()?.block_on(hooks::run(&data, &exe, event))
+}
+
+/// The commands that need the server, which they start when none runs.
+async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Result<()> {
+    let client = Client::connect_or_start(&data, &exe).await?;
+    match command {
+        Command::Add(add) => user::add(&client, add).await,
+        Command::Ls(ls) => user::ls(&client, ls).await,
+        Command::Show { id } => user::show(&client, id).await,
+        Command::Comment { id, text } => user::comment(&client, id, &text.join(" ")).await,
+        Command::Agents { all } => user::agents(&client, all).await,
+        Command::Pause { name } => user::set_paused(&client, &name, true).await,
+        Command::Resume { name } => user::set_paused(&client, &name, false).await,
+        Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
+        Command::Mcp => bridge::run(client, data, exe).await,
+        Command::Serve { .. } | Command::Hook { .. } | Command::Statusline => {
+            unreachable!("run handles these")
+        }
+    }
 }
 
 fn serve(data: DataDir, port: u16) -> anyhow::Result<()> {

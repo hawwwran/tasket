@@ -1349,6 +1349,8 @@ dependencies = [
  "clap",
  "getrandom",
  "rmcp",
+ "serde",
+ "serde_json",
  "tasket-client",
  "tasket-mcp",
  "tasket-server",

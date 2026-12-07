@@ -19,7 +19,6 @@ use crate::project::project_of;
 
 /// Set by Claude Code for the MCP servers it spawns (Phase 0 results, spike 1).
 const CLAUDE_SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
-const CLAUDE_PID_ENV: &str = "CLAUDE_PID";
 
 pub(crate) async fn run(client: Client, data: DataDir, exe: PathBuf) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().ok();
@@ -56,11 +55,10 @@ enum Identity {
 impl Identity {
     fn from_env() -> Self {
         let session = std::env::var(CLAUDE_SESSION_ENV).unwrap_or_default();
-        // Claude Code gives `CLAUDE_PID` to hooks and to the Bash tool's commands, but
-        // not to the MCP servers it spawns (seen in 2.1.337). A bridge that has it was
-        // started by another client running under Claude Code, which passed the session
-        // id down without being that session.
-        if !session.is_empty() && std::env::var_os(CLAUDE_PID_ENV).is_none() {
+        // A bridge that has `CLAUDE_PID` was not spawned by Claude Code but by another
+        // client running under it, which passed the session id down without being that
+        // session.
+        if !session.is_empty() && std::env::var_os(process::CLAUDE_PID_ENV).is_none() {
             return Self::ClaudeCode {
                 spawn: session,
                 procs: process::ancestors(),
