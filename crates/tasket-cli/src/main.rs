@@ -2,6 +2,7 @@
 
 mod bridge;
 mod hooks;
+mod install;
 mod process;
 mod project;
 mod statusline;
@@ -65,12 +66,20 @@ enum Command {
     Hook { event: hooks::Event },
     /// Claude Code's status line, with its JSON on standard input.
     Statusline,
+    /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
+    /// set up where.
+    Install(install::Install),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli.command) {
-        Ok(()) => ExitCode::SUCCESS,
+    let outcome = match cli.command {
+        // Needs no server, and `--check` has an exit code of its own.
+        Command::Install(install) => install::run(install),
+        command => run(command).map(|()| ExitCode::SUCCESS),
+    };
+    match outcome {
+        Ok(code) => code,
         Err(err) => {
             eprintln!("tasket: {err:#}");
             ExitCode::FAILURE
@@ -134,9 +143,10 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Resume { name } => user::set_paused(&client, &name, false).await,
         Command::Auto { name, scope } => user::auto(&client, &name, scope).await,
         Command::Mcp => bridge::run(client, data, exe).await,
-        Command::Serve { .. } | Command::Hook { .. } | Command::Statusline => {
-            unreachable!("run handles these")
-        }
+        Command::Serve { .. }
+        | Command::Hook { .. }
+        | Command::Statusline
+        | Command::Install(_) => unreachable!("main and run handle these"),
     }
 }
 

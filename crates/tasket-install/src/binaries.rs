@@ -1,11 +1,14 @@
 //! Which `tasket` and `claude` binaries the integration uses (plan section 10).
 //!
-//! Pure: the caller passes in `PATH`, the home dir and a test for whether a file
-//! exists, so the rules are testable without real binaries.
+//! Pure apart from `from_env` and `mismatched_version`: the caller passes in `PATH`,
+//! the home dir and a test for whether a file exists, so the rules are testable
+//! without real binaries.
 
 use std::env::consts::EXE_SUFFIX;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
+
+use crate::files::identity;
 
 /// The `tasket` the written plugin files and the status line call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,10 +41,40 @@ impl TasketBinary {
         }
     }
 
-    /// [`resolve`](Self::resolve) with this process's `PATH` and file system.
+    /// [`resolve`](Self::resolve) with this process's `PATH` and file system. A found
+    /// `tasket` that a `PATH` entry links to keeps that entry's name: `current_exe` gives
+    /// the real path behind the link, which a package manager's upgrade removes.
     pub fn from_env(given: Option<&Path>) -> Self {
         let path_var = std::env::var_os("PATH");
-        Self::resolve(given, path_var.as_deref(), &|path| path.is_file())
+        let is_file = |path: &Path| path.is_file();
+        match Self::resolve(given, path_var.as_deref(), &is_file) {
+            Self::Found(path) => Self::Found(by_path_name(
+                path,
+                path_var.as_deref(),
+                &is_file,
+                &|a, b| identity(a) == identity(b),
+            )),
+            other => other,
+        }
+    }
+
+    /// What the `tasket` the files call reports as its version, when it is another file
+    /// than `running` and reports something other than `version`. The plugin files are
+    /// the running `tasket`'s, made for its version, so another one has to match it.
+    pub fn mismatched_version(&self, running: Option<&Path>, version: &str) -> Option<String> {
+        let path = self.path()?;
+        if running.is_some_and(|running| identity(running) == identity(path)) {
+            return None;
+        }
+        let reported = std::process::Command::new(path)
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|out| reported_version(&String::from_utf8_lossy(&out.stdout)));
+        match reported {
+            Some(reported) if reported == version => None,
+            reported => Some(reported.unwrap_or_else(|| "unknown".to_owned())),
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -95,6 +128,27 @@ fn search_path<'a>(
         .filter(|dir| dir.is_absolute())
         .map(move |dir| dir.join(name))
         .filter(move |path| is_file(path))
+}
+
+/// The first lasting `tasket` on `PATH` that is the same file as `found`, else `found`.
+fn by_path_name(
+    found: PathBuf,
+    path_var: Option<&OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+    same_file: &dyn Fn(&Path, &Path) -> bool,
+) -> PathBuf {
+    path_var
+        .and_then(|var| {
+            search_path(var, &exe("tasket"), is_file)
+                .find(|path| lasts(path) && same_file(path, &found))
+        })
+        .unwrap_or(found)
+}
+
+/// The version in clap's `--version` line, `tasket 0.1.0`.
+fn reported_version(out: &str) -> Option<String> {
+    let version = out.lines().next()?.strip_prefix("tasket ")?.trim();
+    (!version.is_empty()).then(|| version.to_owned())
 }
 
 fn exe(name: &str) -> String {
@@ -179,6 +233,44 @@ mod tests {
                 "{given}"
             );
         }
+    }
+
+    #[test]
+    fn a_tasket_reached_through_a_path_link_keeps_the_link_name() {
+        let cellar = Path::new("/home/linuxbrew/.linuxbrew/Cellar/tasket/0.1.0/bin/tasket");
+        let link = Path::new("/home/linuxbrew/.linuxbrew/bin/tasket");
+        let is_file = files(&["/usr/bin/tasket", link.to_str().unwrap()]);
+        let same_file = |a: &Path, b: &Path| a == b || (a == link && b == cellar);
+        let var = path_var(&["/usr/bin", "/home/linuxbrew/.linuxbrew/bin"]);
+
+        let named = by_path_name(cellar.into(), Some(&var), &is_file, &same_file);
+        assert_eq!(named, link);
+        let elsewhere = Path::new("/opt/tasket/tasket");
+        let kept = by_path_name(elsewhere.into(), Some(&var), &is_file, &same_file);
+        assert_eq!(kept, elsewhere);
+    }
+
+    #[test]
+    fn the_version_is_read_from_the_version_line() {
+        assert_eq!(reported_version("tasket 0.2.0\n").as_deref(), Some("0.2.0"));
+        assert_eq!(reported_version("tasket-app 0.2.0\n"), None);
+        assert_eq!(reported_version("tasket \n"), None);
+        assert_eq!(reported_version(""), None);
+    }
+
+    #[test]
+    fn the_running_tasket_is_not_asked_its_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let tasket = temp.path().join("tasket");
+        std::fs::write(&tasket, "not a program").unwrap();
+        let found = TasketBinary::Found(tasket.clone());
+        assert_eq!(found.mismatched_version(Some(&tasket), "0.1.0"), None);
+        assert_eq!(
+            found
+                .mismatched_version(Some(Path::new("/other/tasket")), "0.1.0")
+                .as_deref(),
+            Some("unknown")
+        );
     }
 
     #[test]

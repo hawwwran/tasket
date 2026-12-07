@@ -1347,11 +1347,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "directories",
  "getrandom",
  "rmcp",
  "serde",
  "serde_json",
  "tasket-client",
+ "tasket-install",
  "tasket-mcp",
  "tasket-server",
  "tasket-types",

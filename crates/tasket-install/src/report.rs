@@ -153,13 +153,14 @@ impl ClaudeCodeReport {
         self.claude.is_some()
     }
 
-    /// The plugin files are this `tasket`'s, every dir's plugin carries its version, is
-    /// enabled and calls a `tasket` that exists, and every status line runs one that
-    /// exists or is another tool's, which the user may keep: what `--check` and the
-    /// app's banner go by. Install may still have work then, such as pointing a working
-    /// status line at this `tasket`.
+    /// The plugin files are this `tasket`'s, there is a config dir and every dir's plugin
+    /// carries its version, is enabled and calls a `tasket` that exists, and every status
+    /// line runs one that exists or is another tool's, which the user may keep: what
+    /// `--check` and the app's banner go by. Install may still have work then, such as
+    /// pointing a working status line at this `tasket`.
     pub fn is_set_up(&self, version: &str) -> bool {
         self.plugin_files == Some(FilesState::Current)
+            && !self.dirs.is_empty()
             && self.dirs.iter().all(|dir| {
                 dir.marketplace == MarketplaceState::Added
                     && matches!(&dir.plugin, PluginState::Installed(plugin) if plugin.is_current(version))
@@ -189,6 +190,9 @@ impl Report {
                 tilde(&cc.plugin_dir, home),
                 files.describe()
             ));
+        }
+        if cc.dirs.is_empty() {
+            lines.push("no Claude Code config dir: claude has not been run yet".to_owned());
         }
         for dir in &cc.dirs {
             lines.push(format!("{}:", tilde(dir.dir.path(), home)));

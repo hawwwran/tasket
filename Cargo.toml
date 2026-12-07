@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 tasket-client = { path = "crates/tasket-client" }
 tasket-core = { path = "crates/tasket-core" }
+tasket-install = { path = "crates/tasket-install" }
 tasket-mcp = { path = "crates/tasket-mcp" }
 tasket-server = { path = "crates/tasket-server" }
 tasket-types = { path = "crates/tasket-types" }

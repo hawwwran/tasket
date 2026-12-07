@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tasket_install::{
-    Change, ClaudeCli, ConfigDir, InstallError, InstallOptions, PLUGIN_ID, Plan, PluginState,
-    Report, Setup, Skip, StatusLineState, TasketBinary, check, detect_config_dirs, plan,
+    Change, ClaudeCli, ConfigDir, FilesState, InstallError, InstallOptions, PLUGIN_ID, Plan,
+    PluginState, Report, Setup, Skip, StatusLineState, TasketBinary, check, detect_config_dirs,
+    plan,
 };
 
 const VERSION: &str = "0.1.0";
@@ -341,6 +342,7 @@ fn another_tools_status_line_is_replaced_only_when_asked() {
         cautious.skipped.as_slice(),
         [Skip::StatusLineTaken { command, .. }] if command == "npx ccstatusline"
     ));
+    assert!(!cautious.skipped[0].is_blocking());
 
     let replacing = plan(
         &report,
@@ -401,6 +403,29 @@ fn without_a_lasting_tasket_nothing_is_planned() {
 
     assert!(planned.is_empty());
     assert!(matches!(planned.skipped.as_slice(), [Skip::NoTasket(_)]));
+}
+
+#[test]
+fn before_claude_has_run_nothing_is_planned_or_set_up() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    )
+    .apply(Some(&claude))
+    .unwrap();
+    fs::remove_dir_all(machine.home.join(".claude")).unwrap();
+    fs::remove_dir_all(machine.home.join(".claude-personal")).unwrap();
+
+    let report = run_check(&machine, &claude, VERSION);
+    let planned = plan(&report, InstallOptions::default());
+
+    assert_eq!(report.claude_code.plugin_files, Some(FilesState::Current));
+    assert!(!report.claude_code.is_set_up(VERSION));
+    assert!(planned.is_empty());
+    assert!(matches!(planned.skipped.as_slice(), [Skip::NoConfigDir]));
+    assert!(planned.skipped[0].is_blocking());
 }
 
 #[test]

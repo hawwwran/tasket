@@ -73,6 +73,8 @@ pub enum Skip {
     NoTasket(TasketBinary),
     /// No `claude` to install the plugin with.
     NoClaude,
+    /// No Claude Code config dir: `claude` has not been run yet.
+    NoConfigDir,
     /// The plugin's state in a config dir could not be read.
     Unknown {
         config_dir: ConfigDir,
@@ -110,6 +112,8 @@ pub fn plan(report: &Report, options: InstallOptions) -> Plan {
     let cc = &report.claude_code;
     if cc.claude.is_none() {
         plan.skipped.push(Skip::NoClaude);
+    } else if cc.dirs.is_empty() {
+        plan.skipped.push(Skip::NoConfigDir);
     } else {
         if cc.plugin_files != Some(FilesState::Current) {
             plan.changes.push(Change::WritePluginFiles {
@@ -363,10 +367,19 @@ impl Change {
 }
 
 impl Skip {
+    /// Whether it leaves part of Tasket not set up. A status line kept as another tool's
+    /// is the user's choice, as in [`crate::ClaudeCodeReport::is_set_up`].
+    pub fn is_blocking(&self) -> bool {
+        !matches!(self, Self::StatusLineTaken { .. })
+    }
+
     pub fn describe(&self, home: &Path) -> String {
         match self {
             Self::NoTasket(tasket) => format!("nothing installed: {}", tasket.describe()),
             Self::NoClaude => "plugin: claude was not found on PATH or in ~/.local/bin".to_owned(),
+            Self::NoConfigDir => {
+                "plugin: no Claude Code config dir; run claude once, or give one".to_owned()
+            }
             Self::Unknown { config_dir, reason } => format!(
                 "{}: plugin left alone, its state is unknown: {reason}",
                 tilde(config_dir.path(), home)

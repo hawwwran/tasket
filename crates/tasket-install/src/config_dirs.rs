@@ -48,9 +48,10 @@ impl ConfigDir {
     }
 }
 
-/// `~/.claude`, then every `~/.claude-*` dir that holds an account (a
-/// `.credentials.json` or a `.claude.json`), by name. A dir that is a symlink to one
-/// listed before it is left out: its plugins and settings are that dir's.
+/// `~/.claude` when the default account has been used (the dir or `~/.claude.json`
+/// exists), then every `~/.claude-*` dir that holds an account (a `.credentials.json`
+/// or a `.claude.json`), by name. A dir that is a symlink to one listed before it is
+/// left out: its plugins and settings are that dir's.
 pub fn detect_config_dirs(home: &Path) -> io::Result<Vec<ConfigDir>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(home)? {
@@ -65,8 +66,12 @@ pub fn detect_config_dirs(home: &Path) -> io::Result<Vec<ConfigDir>> {
         }
     }
     found.sort();
-    let mut seen = vec![identity(&home.join(".claude"))];
-    let mut dirs = vec![ConfigDir::new(home.join(".claude"), home)];
+    let default = home.join(".claude");
+    let mut seen = vec![identity(&default)];
+    let mut dirs = Vec::new();
+    if default.is_dir() || home.join(".claude.json").exists() {
+        dirs.push(ConfigDir::new(default, home));
+    }
     for path in found {
         let key = identity(&path);
         if !seen.contains(&key) {
@@ -129,6 +134,34 @@ mod tests {
         assert_eq!(
             dirs[1].config_env(),
             Some(home.join(".claude-personal").as_path())
+        );
+    }
+
+    #[test]
+    fn the_default_dir_is_listed_once_the_default_account_was_used() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        fs::create_dir(home.join(".claude-work")).unwrap();
+        fs::write(home.join(".claude-work/.claude.json"), "{}").unwrap();
+        let listed = |home: &Path| -> Vec<PathBuf> {
+            detect_config_dirs(home)
+                .unwrap()
+                .iter()
+                .map(|dir| dir.path().to_path_buf())
+                .collect()
+        };
+
+        assert_eq!(listed(home), [home.join(".claude-work")]);
+        fs::write(home.join(".claude.json"), "{}").unwrap();
+        assert_eq!(
+            listed(home),
+            [home.join(".claude"), home.join(".claude-work")]
+        );
+        fs::remove_file(home.join(".claude.json")).unwrap();
+        fs::create_dir(home.join(".claude")).unwrap();
+        assert_eq!(
+            listed(home),
+            [home.join(".claude"), home.join(".claude-work")]
         );
     }
 
