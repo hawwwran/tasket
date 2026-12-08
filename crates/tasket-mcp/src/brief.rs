@@ -247,20 +247,24 @@ fn one_line(text: &str, limit: usize) -> String {
     }
 }
 
-/// What `register` tells an agent about itself.
-pub fn welcome(view: &AgentView) -> String {
+/// What `register` and the session-start hook tell an agent about itself. `hooked`: the
+/// client runs Tasket's hooks, as a session-start hook shows. Claude Code always does, its
+/// plugin bringing them; Codex only once the user trusts the hooks written to its config,
+/// which the `register` tool cannot tell.
+pub fn welcome(view: &AgentView, hooked: bool) -> String {
     let agent = &view.agent;
-    // Claude Code runs Tasket's Stop hook; Codex will once Phase 4 installs its hooks.
-    let delivery = match agent.client {
-        Client::ClaudeCode => {
-            "Tasks queued for you arrive by themselves when your turn ends, each saying who \
-             queued it; one the user queued is their go-ahead to start right away. Call \
-             `next` to take one now."
-        }
-        Client::Codex | Client::Other => {
-            "Call `next` to take the next task queued for you. It says who queued it; one the \
-             user queued is their go-ahead to start right away."
-        }
+    let chained = match agent.client {
+        Client::ClaudeCode => true,
+        Client::Codex => hooked,
+        Client::Other => false,
+    };
+    let delivery = if chained {
+        "Tasks queued for you arrive by themselves when your turn ends, each saying who \
+         queued it; one the user queued is their go-ahead to start right away. Call `next` \
+         to take one now."
+    } else {
+        "Call `next` to take the next task queued for you. It says who queued it; one the \
+         user queued is their go-ahead to start right away."
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {

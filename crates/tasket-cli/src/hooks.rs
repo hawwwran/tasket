@@ -1,6 +1,12 @@
-//! `tasket hook <event>`: Claude Code's hooks (plan sections 5 and 6, Phase 0 results,
-//! spikes 1 and 2). Each reads the hook's JSON on standard input. A hook must never break
-//! the user's session, so a failure goes to standard error and the exit code stays 0.
+//! `tasket hook <event>`: Claude Code's hooks, and with `--client codex` Codex's (plan
+//! sections 5 and 6, Phase 0 results, spikes 1, 2 and 4). Each reads the hook's JSON on
+//! standard input. A hook must never break the user's session, so a failure goes to
+//! standard error and the exit code stays 0.
+//!
+//! The two clients send the same fields this reads. They differ in the answer: Codex
+//! refuses fields it does not know, so a task handed over at Stop goes back to it as the
+//! reason of a block, where Claude Code takes it as context. Codex knows no process to
+//! carry an agent across a `/clear`, so each of its sessions is an agent of its own.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -25,6 +31,21 @@ pub(crate) enum Event {
     SessionEnd,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum HookClient {
+    ClaudeCode,
+    Codex,
+}
+
+impl HookClient {
+    fn kind(self) -> Kind {
+        match self {
+            Self::ClaudeCode => Kind::ClaudeCode,
+            Self::Codex => Kind::Codex,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct Input {
     session_id: String,
@@ -41,29 +62,35 @@ struct Input {
     last_assistant_message: Option<String>,
 }
 
-pub(crate) async fn run(data: &DataDir, exe: &Path, event: Event) -> anyhow::Result<()> {
+pub(crate) async fn run(
+    data: &DataDir,
+    exe: &Path,
+    event: Event,
+    from: HookClient,
+) -> anyhow::Result<()> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let input: Input = serde_json::from_str(&raw)?;
+    let kind = from.kind();
     match event {
         Event::SessionStart => {
             // Started here at the latest, so the status line has a name from the first frame.
             let client = Client::connect_or_start(data, exe).await?;
-            let agent = session_start(&client, &input).await?;
-            print_context("SessionStart", &start_context(&agent));
+            let agent = session_start(&client, &input, from).await?;
+            print(&context("SessionStart", &start_context(&agent)));
         }
         Event::UserPromptSubmit => {
             let Some(client) = running(data).await? else {
                 return Ok(());
             };
-            let agent = agent_of(&client, &input).await?;
+            let agent = agent_of(&client, &input, kind).await?;
             client.agent_prompt(agent.agent.id).await?;
         }
         Event::Stop => {
             let Some(client) = running(data).await? else {
                 return Ok(());
             };
-            let agent = agent_of(&client, &input).await?;
+            let agent = agent_of(&client, &input, kind).await?;
             let question = input
                 .last_assistant_message
                 .as_deref()
@@ -72,7 +99,7 @@ pub(crate) async fn run(data: &DataDir, exe: &Path, event: Event) -> anyhow::Res
                 .agent_stop(agent.agent.id, &StopRequest { question })
                 .await?;
             if let Some(task) = outcome.task {
-                print_context("Stop", &brief::claimed(&task));
+                print(&handed_over(from, &brief::claimed(&task)));
             }
         }
         Event::SessionEnd => {
@@ -81,13 +108,13 @@ pub(crate) async fn run(data: &DataDir, exe: &Path, event: Event) -> anyhow::Res
             };
             // A `/clear` ends the session only to start the next one, whose SessionStart
             // takes the agent over when the server ties this process to the session.
-            if input.reason.as_deref() == Some("clear") && carried_over(&client, &input).await? {
+            if from == HookClient::ClaudeCode
+                && input.reason.as_deref() == Some("clear")
+                && carried_over(&client, &input).await?
+            {
                 return Ok(());
             }
-            if let Some(agent) = client
-                .agent_by_session(Kind::ClaudeCode, &input.session_id)
-                .await?
-            {
+            if let Some(agent) = client.agent_by_session(kind, &input.session_id).await? {
                 client.agent_end(agent.agent.id).await?;
             }
         }
@@ -104,16 +131,24 @@ async fn running(data: &DataDir) -> anyhow::Result<Option<Client>> {
     }
 }
 
-async fn session_start(client: &Client, input: &Input) -> Result<AgentView, ClientError> {
-    // An unknown source from a newer Claude Code counts as a fresh start.
+async fn session_start(
+    client: &Client,
+    input: &Input,
+    from: HookClient,
+) -> Result<AgentView, ClientError> {
+    // An unknown source from a newer client, such as Codex's fork, counts as a fresh start.
     let source = input
         .source
         .as_deref()
         .and_then(|source| source.parse().ok())
         .unwrap_or(SessionSource::Startup);
-    let process = process::claude_code();
+    // Codex run from a Claude Code session inherits its `CLAUDE_PID`, which is not Codex.
+    let process = match from {
+        HookClient::ClaudeCode => process::claude_code(),
+        HookClient::Codex => None,
+    };
     client
-        .register(&registration(input, Some(source), process))
+        .register(&registration(input, from.kind(), Some(source), process))
         .await
 }
 
@@ -136,25 +171,27 @@ async fn carried_over(client: &Client, input: &Input) -> Result<bool, ClientErro
 }
 
 /// The session's agent, registered here when its SessionStart never reached Tasket.
-async fn agent_of(client: &Client, input: &Input) -> Result<AgentView, ClientError> {
-    match client
-        .agent_by_session(Kind::ClaudeCode, &input.session_id)
-        .await?
-    {
+async fn agent_of(client: &Client, input: &Input, kind: Kind) -> Result<AgentView, ClientError> {
+    match client.agent_by_session(kind, &input.session_id).await? {
         Some(agent) if agent.agent.ended_at.is_none() => Ok(agent),
         // Registering again also revives an agent ended while its session was away.
-        _ => client.register(&registration(input, None, None)).await,
+        _ => {
+            client
+                .register(&registration(input, kind, None, None))
+                .await
+        }
     }
 }
 
 fn registration(
     input: &Input,
+    kind: Kind,
     source: Option<SessionSource>,
     process: Option<ProcessRef>,
 ) -> RegisterAgent {
     let cwd = input.cwd.clone().filter(|cwd| !cwd.is_empty());
     RegisterAgent {
-        client: Kind::ClaudeCode,
+        client: kind,
         session_key: input.session_id.clone(),
         project: cwd.as_deref().map(Path::new).and_then(project_of),
         cwd,
@@ -164,7 +201,7 @@ fn registration(
 }
 
 fn start_context(agent: &AgentView) -> String {
-    let mut text = brief::welcome(agent);
+    let mut text = brief::welcome(agent, true);
     if let Some(task) = &agent.current {
         text.push_str(&format!(
             " You hold task #{} {}: carry on with it, and finish it with Tasket `complete`.",
@@ -175,15 +212,28 @@ fn start_context(agent: &AgentView) -> String {
 }
 
 /// Claude Code reads `additionalContext` and carries on with it: after a Stop, as
-/// "Stop hook says" (Phase 0 results, spike 2).
-fn print_context(event: &str, text: &str) {
-    let output = json!({
+/// "Stop hook says" (Phase 0 results, spike 2). Codex reads it at SessionStart.
+fn context(event: &str, text: &str) -> serde_json::Value {
+    json!({
         "hookSpecificOutput": {
             "hookEventName": event,
             "additionalContext": text,
         }
-    });
-    // A hook exits 0 whatever happens; a closed pipe means Claude Code no longer reads.
+    })
+}
+
+/// The Stop hook's answer that hands a task over. Codex refuses any field it does not
+/// know, so it gets the block it goes on from, with the task as its next instruction
+/// (spike 4).
+fn handed_over(from: HookClient, task: &str) -> serde_json::Value {
+    match from {
+        HookClient::ClaudeCode => context("Stop", task),
+        HookClient::Codex => json!({"decision": "block", "reason": task}),
+    }
+}
+
+fn print(output: &serde_json::Value) {
+    // A hook exits 0 whatever happens; a closed pipe means the client no longer reads.
     let _ = writeln!(std::io::stdout(), "{output}");
 }
 
@@ -203,7 +253,26 @@ fn ends_with_question(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::ends_with_question;
+    use serde_json::json;
+
+    use super::{HookClient, context, ends_with_question, handed_over};
+
+    #[test]
+    fn each_client_gets_a_task_in_the_answer_it_reads() {
+        assert_eq!(
+            handed_over(HookClient::ClaudeCode, "Do #3."),
+            json!({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "Do #3."}})
+        );
+        // Exactly these two fields: Codex refuses an answer with any other.
+        assert_eq!(
+            handed_over(HookClient::Codex, "Do #3."),
+            json!({"decision": "block", "reason": "Do #3."})
+        );
+        assert_eq!(
+            context("SessionStart", "Hi."),
+            json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Hi."}})
+        );
+    }
 
     #[test]
     fn questions_to_the_user_are_recognised() {

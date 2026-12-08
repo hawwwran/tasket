@@ -79,8 +79,13 @@ enum Command {
     Pair(user::Pair),
     /// The MCP server an agent's client runs over standard input and output.
     Mcp,
-    /// A Claude Code hook, with the hook's JSON on standard input.
-    Hook { event: hooks::Event },
+    /// A Claude Code or Codex hook, with the hook's JSON on standard input.
+    Hook {
+        event: hooks::Event,
+        /// The client that runs the hook; their answers differ.
+        #[arg(long, value_enum, default_value_t = hooks::HookClient::ClaudeCode)]
+        client: hooks::HookClient,
+    },
     /// Claude Code's status line, with its JSON on standard input.
     Statusline,
     /// Claude Code's plugin monitor: prints a line when the session's agent sits idle
@@ -123,10 +128,10 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> anyhow::Result<()> {
     match command {
-        // These two run inside the user's Claude Code session, which a failure here
-        // must not disturb: the hook reports it, the status line says it is offline.
-        Command::Hook { event } => {
-            if let Err(err) = hook(event) {
+        // These two run inside the user's Claude Code or Codex session, which a failure
+        // here must not disturb: the hook reports it, the status line says it is offline.
+        Command::Hook { event, client } => {
+            if let Err(err) = hook(event, client) {
                 eprintln!("tasket hook: {err:#}");
             }
             Ok(())
@@ -162,9 +167,9 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-fn hook(event: hooks::Event) -> anyhow::Result<()> {
+fn hook(event: hooks::Event, client: hooks::HookClient) -> anyhow::Result<()> {
     let (data, exe) = (data_dir()?, current_exe()?);
-    runtime()?.block_on(hooks::run(&data, &exe, event))
+    runtime()?.block_on(hooks::run(&data, &exe, event, client))
 }
 
 /// The commands that need the server, which they start when none runs.
