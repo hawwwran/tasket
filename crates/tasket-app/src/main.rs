@@ -12,6 +12,7 @@ mod queue;
 mod target;
 mod task;
 mod ui;
+mod update;
 #[cfg(test)]
 mod view_tests;
 
@@ -28,7 +29,15 @@ use crate::host::Host;
 
 /// How long a second start keeps asking a first app that is still starting.
 const FORWARD_WAIT: Duration = Duration::from_secs(10);
+/// How often a second start asks, and a restarted one tries the lock.
 const FORWARD_POLL: Duration = Duration::from_millis(200);
+/// How long a restarted app waits for the old one, which ends once its requests (10 s
+/// at most each) and an install under way (300 s at most) are through.
+const RESTART_WAIT: Duration = Duration::from_secs(600);
+
+/// Given by the app that restarts itself after an update (update module): the new one waits
+/// for the old one to end instead of bringing its window forward.
+pub(crate) const RESTARTED: &str = "--restarted";
 
 fn main() -> anyhow::Result<()> {
     let data = DataDir::locate().context("no home directory to keep Tasket's data in")?;
@@ -38,8 +47,9 @@ fn main() -> anyhow::Result<()> {
     let host = Host::find(&data);
     // When no server can be reached the window opens anyway, says so and keeps trying.
     let client = runtime.block_on(start_server(&data, host.as_ref().ok()));
+    let restarted = std::env::args_os().skip(1).any(|arg| arg == RESTARTED);
     // Held while the app runs.
-    let _lock = match lock(&data) {
+    let _lock = match lock(&data, restarted.then_some(RESTART_WAIT)) {
         Lock::Held(file) => Some(file),
         Lock::Taken => {
             if let Some(client) = client {
@@ -84,7 +94,8 @@ enum Lock {
 
 /// One app per user (plan section 10, One instance). A lock rather than the server
 /// decides, as an app that started a moment ago does not follow the event stream yet.
-fn lock(data: &DataDir) -> Lock {
+/// `wait`, for a restarted app: the app that holds it is ending, so it is waited for.
+fn lock(data: &DataDir, wait: Option<Duration>) -> Lock {
     let path = data.app_lock();
     let opened = data.create().and_then(|()| {
         OpenOptions::new()
@@ -97,10 +108,25 @@ fn lock(data: &DataDir) -> Lock {
         Ok(file) => file,
         Err(err) => return Lock::Failed(format!("opening {}: {err}", path.display())),
     };
-    match file.try_lock() {
-        Ok(()) => Lock::Held(file),
-        Err(TryLockError::WouldBlock) => Lock::Taken,
-        Err(TryLockError::Error(err)) => Lock::Failed(format!("locking {}: {err}", path.display())),
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Lock::Held(file),
+            Err(TryLockError::WouldBlock) if let Some(wait) = wait => {
+                // The old app ignores a forward, being on its way out: this one opens.
+                if started.elapsed() >= wait {
+                    return Lock::Failed(format!(
+                        "the app before the update did not end within {} s",
+                        wait.as_secs()
+                    ));
+                }
+                std::thread::sleep(FORWARD_POLL);
+            }
+            Err(TryLockError::WouldBlock) => return Lock::Taken,
+            Err(TryLockError::Error(err)) => {
+                return Lock::Failed(format!("locking {}: {err}", path.display()));
+            }
+        }
     }
 }
 
@@ -113,5 +139,29 @@ async fn bring_forward(client: &Client) {
             return;
         }
         tokio::time::sleep(FORWARD_POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restarted_app_waits_for_the_one_that_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::at(dir.path().join("data"));
+        let Lock::Held(first) = lock(&data, None) else {
+            panic!("the first app gets the lock");
+        };
+        assert!(matches!(lock(&data, None), Lock::Taken));
+        let ending = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        assert!(matches!(
+            lock(&data, Some(Duration::from_secs(5))),
+            Lock::Held(_)
+        ));
+        ending.join().unwrap();
     }
 }

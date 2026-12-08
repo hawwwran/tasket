@@ -1115,8 +1115,15 @@ then checks that URL for updates every few hours
 **Updates.**
 
 - The Flatpak updates from hwnhub as the other apps do (`flatpak update`, GNOME Software).
-  The app also reads hwnhub's list of apps at start and once a day, and shows a banner with
-  the new version and an Update button.
+  The app also asks the host's flatpak at start and once a day (`flatpak remote-ls
+  --updates`, through `flatpak-spawn --host`, as flatpal does), and shows a banner with the
+  new version and an Update button. A build deployed beside the running one, by that button
+  or by GNOME Software in the background, shows as installed, with a Restart button that
+  starts it and ends the old app. The new app waits for the old one's lock (`--restarted`)
+  rather than bringing its window forward. The old app closes its window at once and ends
+  when its requests are through, so for those few seconds no window shows. The old app
+  leaves once `flatpak run` has lasted two seconds; a new build that fails later, once it
+  has the lock, leaves no app running, and the launcher starts it again.
 - After an update the app brings the host along: the new `tasket` in place, the service
   restarted, and the integrations banner for a Claude Code plugin of an older version.
 - MCP bridges already running keep the old binary until their session restarts. The API

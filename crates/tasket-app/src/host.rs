@@ -4,7 +4,7 @@
 //! Inside the Flatpak it is a copy of the bundled one in the data dir, run on the host
 //! through `flatpak-spawn --host`, where Claude Code calls it too (plan, Phase 3b).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -64,14 +64,8 @@ impl Host {
         match self {
             Self::Direct(tasket) => Command::new(tasket),
             Self::Flatpak { tasket, data } => {
-                let mut directory = OsString::from("--directory=");
-                directory.push(data);
-                let mut command = Command::new("flatpak-spawn");
-                command
-                    .args(["--host", "--watch-bus"])
-                    .arg(directory)
-                    .arg(env_arg(data))
-                    .arg(tasket);
+                let mut command = on_host(data);
+                command.arg(env_arg(data)).arg(tasket);
                 command
             }
         }
@@ -94,6 +88,15 @@ impl Host {
             }
         }
     }
+}
+
+/// `flatpak-spawn` for a host command that ends with the app, run in the data dir.
+fn on_host(data: &Path) -> Command {
+    let mut directory = OsString::from("--directory=");
+    directory.push(data);
+    let mut command = Command::new("flatpak-spawn");
+    command.args(["--host", "--watch-bus"]).arg(directory);
+    command
 }
 
 /// The data dir for `flatpak-spawn`, which passes the host command none of the app's
@@ -142,7 +145,34 @@ pub(crate) async fn run(
     limit: Duration,
 ) -> Result<Output, String> {
     let shown = host.tasket().display().to_string();
-    let mut command = tokio::process::Command::from(host.command());
+    run_command(host.command(), shown, args, limit).await
+}
+
+/// Runs `args`, a host command and its arguments, from inside the Flatpak, as [`run`] runs
+/// `tasket`: for the host's flatpak, which the sandbox has no copy of. `shown` names it in
+/// errors.
+pub(crate) async fn run_on_host(
+    data: PathBuf,
+    shown: &str,
+    args: Vec<String>,
+    limit: Duration,
+) -> Result<Output, String> {
+    let mut command = on_host(&data);
+    // A dir the user chose, passed on to an app this starts. Only then: an app given one
+    // takes it for the user's choice.
+    if DataDir::chosen_by_user() {
+        command.arg(env_arg(&data));
+    }
+    run_command(command, shown.to_owned(), args, limit).await
+}
+
+async fn run_command<A: AsRef<OsStr>>(
+    command: Command,
+    shown: String,
+    args: Vec<A>,
+    limit: Duration,
+) -> Result<Output, String> {
+    let mut command = tokio::process::Command::from(command);
     command
         .args(&args)
         .stdin(Stdio::null())

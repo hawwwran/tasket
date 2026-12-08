@@ -14,7 +14,7 @@ use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Load, Model, Snapshot};
 use crate::ui::{PADDING, SPACING, muted};
-use crate::{agents, integrations, queue, task};
+use crate::{agents, integrations, queue, task, update};
 
 pub(crate) struct App {
     data: DataDir,
@@ -30,6 +30,7 @@ pub(crate) struct App {
     queue: queue::State,
     agents: agents::State,
     integrations: integrations::State,
+    update: update::State,
     task: Option<task::State>,
     /// Replies typed on a task and not sent, kept while the user is elsewhere.
     drafts: HashMap<TaskId, String>,
@@ -41,6 +42,9 @@ pub(crate) struct App {
     pending: usize,
     /// The user closed the window while requests or an install were under way.
     closing: bool,
+    /// The new build of an update starts once this app ends, so it ends even when another
+    /// start asks for its window.
+    leaving: bool,
 }
 
 enum Connection {
@@ -80,8 +84,12 @@ pub(crate) enum Message {
     Task(task::Message),
     Agents(agents::Message),
     Integrations(integrations::Message),
+    Update(update::Message),
     /// Ends the app, once Tasket is removed from the computer.
     Quit,
+    /// Ends the app once the requests under way are through: the new build of an update
+    /// waits for it.
+    Leave,
 }
 
 /// What the views ask of the server.
@@ -127,6 +135,7 @@ impl App {
             queue: queue::State::default(),
             agents: agents::State::default(),
             integrations: integrations::State::new(host, data.clone()),
+            update: update::State::new(update::Running::current(), data.path().to_owned()),
             data,
             task: None,
             connection: Connection::Connecting,
@@ -134,14 +143,17 @@ impl App {
             problem: None,
             pending: 0,
             closing: false,
+            leaving: false,
         };
         let check = app.integrations.check();
+        let look = app.update.check();
         (
             app,
             Task::batch([
                 opened.map(|_| Message::WindowOpened),
                 system::theme().map(Message::Mode),
                 check,
+                look,
             ]),
         )
     }
@@ -175,6 +187,11 @@ impl App {
         // Once Tasket is removed there is no server to wait for.
         if !self.integrations.is_removed() {
             subscriptions.push(link::events(&self.data).map(Message::Stream));
+        }
+        if self.update.enabled() {
+            subscriptions.push(
+                iced::time::every(update::EVERY).map(|_| Message::Update(update::Message::Check)),
+            );
         }
         Subscription::batch(subscriptions)
     }
@@ -278,7 +295,29 @@ impl App {
                 Some(task) => task.update(message, &self.data),
                 None => Task::none(),
             },
+            Message::Update(message) => {
+                let task = self.update.update(message);
+                if self.closing && self.is_idle() {
+                    return iced::exit();
+                }
+                task
+            }
             Message::Quit => iced::exit(),
+            // Without a window, so that nothing new starts while the requests under way
+            // finish and the new app waits.
+            Message::Leave => {
+                self.leaving = true;
+                // A forward that came just before would open the window again.
+                self.reopening = false;
+                match self.window {
+                    _ if self.is_idle() => iced::exit(),
+                    Some(id) => window::close(id),
+                    None => {
+                        self.closing = true;
+                        Task::none()
+                    }
+                }
+            }
         }
     }
 
@@ -291,7 +330,7 @@ impl App {
     }
 
     fn is_idle(&self) -> bool {
-        self.pending == 0 && !self.integrations.is_applying()
+        self.pending == 0 && !self.integrations.is_applying() && !self.update.is_busy()
     }
 
     /// What the user typed for a request that failed, back in its field unless they
@@ -364,6 +403,8 @@ impl App {
                 self.model.apply(event.change);
                 Task::none()
             }
+            // A start that gave up waiting for this one: it ends all the same.
+            Signal::Item(StreamItem::Focus) if self.leaving => Task::none(),
             Signal::Item(StreamItem::Focus) => match self.window {
                 Some(id) => {
                     self.reopening = true;
@@ -413,6 +454,9 @@ impl App {
             }
         };
         let mut page = column![self.top_bar(), rule::horizontal(1)];
+        if let Some(banner) = self.update.banner(self.is_idle()) {
+            page = page.push(banner).push(rule::horizontal(1));
+        }
         if let Some(banner) = self.integrations.banner()
             && self.screen != Screen::Integrations
         {
