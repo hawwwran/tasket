@@ -3,9 +3,9 @@
 Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable (results
 in section 12), Phases 3 to 5 built and waiting for their live tests, except Codex's wake
 through `codex queue`, not built until a live test confirms it; Phase 6 waits for Phase 3b's
-acceptance. Facts about Claude Code, Codex and the libraries were checked against their docs
-and registries on 2026-12-07 and 2026-12-08; the sources are linked where a decision depends
-on them.
+acceptance, and Phase 7, working from the browser, is planned. Facts about Claude Code,
+Codex and the libraries were checked against their docs and registries on 2026-12-07 and
+2026-12-08; the sources are linked where a decision depends on them.
 
 ## 1. What Tasket is for
 
@@ -1357,6 +1357,183 @@ Starts once Ubuntu and Zorin work completely (Phase 3b). Linux ships as the Flat
 - Decide whether the macOS build is signed and notarised. Unsigned apps need a manual
   override on first start.
 
+### Phase 7: working from the browser
+
+Planned on 2026-12-08; it does not wait for Phase 6. The user works on the web app in Chrome
+and never needs the terminal: the tasks, their state and their discussion are there, and so
+are the questions agents ask, on the elements they are about. Every client can comment, and
+a comment can answer another by its id.
+
+**Comments, in every client**
+
+- A comment shows as `c31`, its id. It may answer an earlier comment of its task
+  (`reply_to`), and text that names a comment of the same task, `c31`, links to it in the
+  app and the extension.
+- Agents comment through `comment`, which takes `reply_to`; the user through the app, the
+  extension and `tasket comment 14 --reply-to c31 "..."`. `tasket show 14`, the `task` tool
+  and a handed-over task list the discussion with the ids.
+- The user's comment on a task with a question answers it, as now. On a queued task, a
+  comment is part of the discussion the agent gets when it claims the task. A comment on a
+  finished task stays a comment; reopening a task is the review step under Later.
+- News for an agent: the user's comments on the task it has in progress, and the answers
+  to its questions of their own (below). News is handed over apart from tasks, and neither
+  a pause nor a task in progress holds it back: a pause stops new tasks, not what the agent
+  asked for. At the end of a busy turn the Stop hook hands the news over before any task,
+  except after a turn that ended with a question, when it hands nothing, as now. An agent
+  that sits idle, waits for the user or is paused gets the news through the wake, whose
+  line tells it to call `next`; `next` hands news before any task, paused or not. The
+  server keeps, per task, the last comment handed to its agent, and moves it as the Stop
+  hook or `next` hands news over, so nothing is handed over twice.
+- Claude Code stops honouring a Stop hook after eight blocks in a row without a tool call
+  (section 6), and news may well get a reply in text alone. The server counts the Stop
+  hook's hand-overs since the user's last prompt; after six it leaves news to the wake, so
+  none is handed over into a block Claude Code ignores.
+
+**New comments are marked**
+
+- The server keeps, per task, the last comment the user has seen. An agent's comment after
+  it is new until the user opens the discussion in the app, the extension's side panel or a
+  note (`POST /tasks/{id}/seen`).
+- New comments and open questions show as a count on the toolbar icon, a dot on the task's
+  pin, and a mark in the panel's lists and in the app's queue.
+
+**Questions for the user**
+
+- On a task, as now: `comment` with `question: true`.
+- A question of its own: `create` with `question: true` makes a task that the asking agent
+  holds, `blocked` from the start, with the question as its body. Its answer is news: once
+  handed over, the question is done. It is never queued or in progress, and the agent does
+  not complete it. A question on a task works as now: the answer sends the task back to the
+  front of the agent's queue.
+- Claude's questions in the chat. The Stop hook already tells a turn that ends with a
+  question; it now records the question, from `last_assistant_message`, as a question of
+  its own for the agent. The next prompt the user types in the terminal closes it as
+  answered there, whatever it says: the user has moved on in the terminal. A wake line
+  arrives as a prompt too, wrapped as a `<task-notification>`, and leaves the question open;
+  spike 7.3 confirms the UserPromptSubmit hook can tell the two apart. Answered in Tasket,
+  the answer is news, and the wake brings it to the waiting session. Once closed in the
+  terminal, the question takes no answer in Tasket, and the side panel says where it was
+  answered. Codex records its questions the same way, from its own Stop hook; an answer
+  from Tasket reaches an idle Codex session once Codex's wake (`codex queue`) is built.
+- Claude's choice dialog (`AskUserQuestion`). The hooks reference says a PreToolUse hook
+  answers it by returning `permissionDecision: "allow"` with `updatedInput` holding the
+  answers, so the dialog does not open. The hook posts the questions and their options to
+  Tasket and waits for the answer. With none in time it returns nothing: the dialog opens in
+  the terminal, and the question in Tasket closes. While the hook waits, the terminal shows
+  only its `statusMessage`, so the waiting is per agent and off by default: the app and the
+  panel switch an agent to "Answer its questions in the browser". Spike 7.1 decides.
+- Permission prompts and other dialogs are shown, not answered. The Notification hook
+  (`permission_prompt` and `elicitation_dialog`, sent after some seconds of waiting, with
+  the message) marks the agent as waiting in the terminal; the app, the panel and the
+  toolbar count show it. `idle_prompt` is left out: Claude Code sends it for any session
+  idle for a minute. Answering a permission from the browser is open decision 2.
+
+**Questions on an element**
+
+- `comment` and `create` take a `page` and an `element`: a CSS selector, or a source
+  location such as `src/orders/SaveButton.tsx:12`, which the extension finds through
+  `data-tasket-src` and `data-tasket-call` (Phase 5). A question on a task filed from the
+  browser is about the task's element unless it names another.
+- On that page the element gets a note: a small card beside it with the question and the
+  agent's name. A question about an element the page does not have is listed in the panel,
+  with a link to its page.
+- Pins and notes stay click-through, as pins are now, so the page's own controls under them
+  keep working. While the user holds a modifier key they take the pointer, and a click on
+  one opens its task in the side panel; the page under it gets no click. Spike 7.4 picks a
+  modifier the desktop does not take for itself.
+- The user reads the whole discussion and answers in the side panel, never on the page:
+  keystrokes typed into the page reach its capture-phase listeners on `window` before
+  anything in a shadow root can stop them.
+- Notes live in the pins' closed shadow root, their text set as text, never as HTML. A page
+  gets the notes of its own tasks only, as with pins. This widens what Phase 5 sends to a
+  page's content script: a note carries the question and the agent's name, where a pin
+  carries no comment.
+
+**Showing and hiding**
+
+- The per-site switch becomes "Show tasks and questions on this site". A second switch, in
+  the panel and on a keyboard shortcut (`commands`), hides every overlay at once and shows
+  them again; the toolbar count stays.
+
+**The panel and the side panel**
+
+- The toolbar panel lists the questions for the user, from every agent and page, newest
+  first, and the tasks filed from this page with their state and new comments.
+- A task's discussion opens in Chrome's side panel (`chrome.sidePanel`), from the toolbar
+  panel or from a pin or note. It stays open beside the page: the task, its state and agent,
+  the discussion with ids, Reply on each comment, and a box for a new one. It is an
+  extension page, so the web page sees nothing of it. Firefox has `sidebar_action` for the
+  same.
+- The side panel follows the server's event stream while it is open. Pages in view poll
+  every three seconds, as pins do. The service worker refreshes the toolbar count on an
+  alarm every 30 seconds, Chrome's shortest, and whenever a page or the side panel sees
+  news.
+
+**The app and the CLI**
+
+- The app's task view shows the ids and a Reply on each comment, marks what is new, and marks
+  the task seen while it is open. Its question group takes questions of their own and chat
+  questions. An agent waiting in the terminal shows the terminal's message.
+- `tasket questions` lists the open questions; `tasket comment` takes `--reply-to`.
+
+**Data and interfaces** (sections 7 and 8 change as this is built)
+
+- `comments`: `reply_to`, `anchor` (page, and selector or source location).
+- `tasks`: `kind` (`task`, `question`), the last comment the user has seen, and the last
+  comment handed to its agent. Section 7's rules gain the exceptions of a question of its
+  own: it is `blocked` without a `question` comment, its body being its question, which the
+  app, `tasket questions` and the brief read from the body; and its answer makes news and
+  closes it once handed over, instead of sending it back to `queued`. `update` changes no
+  status of a question of its own, so an agent cannot close one the user has not answered.
+- `agents`: what the agent waits for in the terminal, apart from its turn: a permission
+  prompt or a dialog comes in the middle of a busy turn. The Notification hook sets it;
+  the next hook of the session clears it, as spike 7.2 decides.
+- The wake (`GET /agents/{id}/wake` and `tasket watch`, Phase 4) names news for an agent
+  that is idle, waiting for the user or paused, and for one that holds a task; it sends a
+  line for each new piece of news, not one per idle spell.
+- Notes find their page as pins do: the server matches the page that asks against the
+  anchors of the questions as it does against the tasks' captured pages.
+- `POST /tasks/{id}/seen`; `GET /inbox`, the open questions and the tasks with new comments,
+  for the toolbar count. `POST /tasks/{id}/comments` takes `reply_to` and `anchor`, and
+  `POST /tasks` a question. The Stop hook's `/stop` call carries the chat question; the
+  dialog's hook creates its question and waits on it.
+- MCP: `comment` takes `reply_to`, `page` and `element`; `create` takes `question`, `page`
+  and `element`. No new tool.
+
+**Order**
+
+0. Spikes, numbered 7.1 to 7.4 to keep them apart from Phase 0's:
+   1. The choice dialog answered by a PreToolUse hook: the shape of `updatedInput` for one
+      choice, several, and "Other" with text; what the terminal shows while the hook waits
+      for minutes; whether Esc or Ctrl-C ends the wait; what happens at the hook's timeout.
+   2. The Notification hook: which types reach `tasket hook notification`, with what
+      message, and which hook tells that the user dealt with the prompt, to clear the wait.
+   3. The wake for a waiting session: a monitor line after a turn that ended with a
+      question arrives as a prompt, and the agent carries on with the answer; and how the
+      UserPromptSubmit hook tells such a line from a prompt the user typed.
+   4. The side panel through WXT, opened from the toolbar panel and from a modifier click
+      on a pin, which reaches the background by a message: whether Chrome still counts it
+      as the user's gesture that `sidePanel.open` needs. Whether pins that take the pointer
+      only while the modifier is held catch the click before the page does, and which
+      modifier the desktop leaves to the page. Whether the `sidePanel` and `alarms`
+      permissions make Chrome ask the user again when the extension updates.
+1. Comments with ids and replies, the user's comments reaching the agent that holds the
+   task, and the new-comment marks: server, MCP, CLI, app.
+2. Questions of their own, and questions on elements: server, MCP, the brief.
+3. The extension's toolbar panel, side panel and toolbar count.
+4. The extension on the page: notes, the modifier click into the side panel, the
+   show-and-hide switch and its shortcut.
+5. Claude's chat questions, then the choice dialog and the terminal's waits, as the spikes
+   decide; Codex's chat questions.
+
+Each step comes with its unit and e2e tests, as in Phases 2 to 5.
+
+Done when: on a dev build in Chrome, with no terminal in sight, the user files a task on an
+element, follows its state, finds the agent's question as a note on the element and answers
+it in the side panel; the agent carries on, comments and finishes; the user reads and
+answers its comments there. A question Claude asks at the end of a turn shows in Chrome, and
+the answer given there carries the session on.
+
 ### Later
 
 Ideas, not planned yet:
@@ -1376,6 +1553,11 @@ Ideas, not planned yet:
 1. **Source attributes in the motivating web app.** Whether to add the Tasket Vite plugin
    (section 9) to its dev config: a dev dependency and one line in `vite.config.ts`, in that
    app's repository. Without it, agents find the element by its text. Decided in Phase 5.
+2. **Answering permission prompts from the browser.** Claude Code has a PermissionRequest
+   hook, and channels can relay permission prompts; either would let the browser allow or
+   deny an agent's tool call. Anything holding a Tasket token could then approve shell
+   commands for an agent, and channels need a development flag and a confirmation at every
+   start. Phase 7 only shows the prompts; decide after its live test.
 
 ## 14. Prior art and what Tasket takes from it
 
