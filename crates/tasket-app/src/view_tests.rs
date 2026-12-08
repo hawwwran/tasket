@@ -538,7 +538,14 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     )));
     let _ = app.update(Message::Show(Screen::Integrations));
     let mut ui = simulator(app.view(window::Id::unique()));
-    assert!(ui.find("Chrome extension").is_ok());
+    assert!(ui.find("Browser extension").is_ok());
+    assert!(
+        ui.find(
+            "Chrome and Brave install it in every profile at their next start, and keep it up \
+             to date."
+        )
+        .is_ok()
+    );
     ui.click("Pair").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
@@ -571,6 +578,14 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     assert!(
         ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
             .is_ok()
+    );
+    assert!(
+        ui.find(
+            "The options open when the extension is installed; later, right-click Tasket's \
+             icon and choose Options. Each profile pairs with its own code: Pair gives a new \
+             one, which works once, within 5 minutes."
+        )
+        .is_ok()
     );
     keep(&mut ui, "pairing");
 }

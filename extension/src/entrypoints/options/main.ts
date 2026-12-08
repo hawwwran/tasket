@@ -81,7 +81,7 @@ function render(status: Status): void {
     h(
       "p",
       { className: "muted" },
-      "In the Tasket app, open Integrations and click Pair under Chrome extension, or run " +
+      "In the Tasket app, open Integrations and click Pair under Browser extension, or run " +
         "tasket pair in a terminal. Then type the port and code it shows.",
     ),
     form,

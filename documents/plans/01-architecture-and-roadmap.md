@@ -1110,12 +1110,22 @@ then checks that URL for updates every few hours
   public half and the update URL, which `wxt build --mode release` puts in the manifest.
 - Each release packs the extension as a CRX with hwnhub's `lib/crx.py`, and hwnhub's
   `publish-crx.sh` puts it and its update manifest on `gh-pages`.
-- The app writes the file after one password prompt (`pkexec`), asks the user to restart
-  Chrome, then pairs: it shows the code and opens the extension's options page.
-- Chrome only, for now. Where the file cannot be written (no admin password, another
-  browser), the app walks the user through *Load unpacked* from a copy it keeps in the data
-  dir.
-- Removing Tasket deletes the file; Chrome then uninstalls the extension at its next start.
+- The app writes the files after one password prompt (`pkexec`), asks the user to restart
+  the browsers, then pairs: it shows the code and opens the extension's options page.
+- Brave is covered the same way, with the same password prompt. It is not a Google build,
+  so it reads Chromium's folder, `/usr/share/chromium/extensions`, as Chromium does:
+  brave-core keeps Chromium's paths, and Brave 1.100.62's binary names that folder where
+  Chrome's names `/usr/share/google-chrome/extensions`. On 2026-12-08 it installed the
+  extension from hwnhub, enabled, through such a file in a fresh profile's own `External
+  Extensions` folder. Chromium, where it is installed, takes the extension from the same
+  file.
+- The file reaches every profile of the browser, a custom `--user-data-dir` included. Each
+  profile pairs on its own, with a code of its own.
+- Chrome and Brave only, for now. Where the file cannot be written (no admin password,
+  another browser), the app walks the user through *Load unpacked* from a copy it keeps in
+  the data dir.
+- Removing Tasket deletes the files; the browsers then uninstall the extension at their
+  next start.
 - The spike, done on 2026-12-08 with Chrome 158 on this machine, confirmed it:
   - Chrome installed the self-signed extension from the file at its next start, enabled
     and without a prompt, both by update URL and from a local CRX.

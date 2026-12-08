@@ -1,6 +1,6 @@
 //! `tasket uninstall everything`: takes Tasket off this computer, for the app's *Remove
 //! Tasket from this computer* (plan, Phase 3b), since removing a Flatpak runs no clean-up
-//! of its own. The Chrome extension's file goes first: it needs the password, and when
+//! of its own. The browser extension's files go first: they need the password, and when
 //! the user does not give it nothing else has changed. Claude Code and Codex come next, so
 //! no hook or bridge starts the server again, then the service and a server a client
 //! started, then the `tasket` the app put on the host, and with --delete-data the data dir
@@ -58,13 +58,13 @@ impl Removal {
             blocking: true,
             status_line_taken: false,
         };
-        // Chrome keeps an extension whose file could not be checked; it calls a server that
-        // is gone, and nothing else depends on it.
+        // A browser keeps an extension whose file could not be checked; it calls a server
+        // that is gone, and nothing else depends on it.
         let extension = match extension::Removal::find() {
             Ok(extension) => Some(extension),
             Err(err) => {
                 kept.push(blocking(format!(
-                    "the Chrome extension: not checked, {err:#}"
+                    "the browser extension: not checked, {err:#}"
                 )));
                 None
             }
@@ -211,7 +211,7 @@ impl Removal {
         if let Some(extension) = &self.extension {
             extension
                 .apply()
-                .context("taking the extension out of Chrome")?;
+                .context("taking the extension out of the browsers")?;
         }
         self.clients
             .apply()

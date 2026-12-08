@@ -1,6 +1,6 @@
 //! The integrations view (plan section 10, Integrations): whether the server starts at
-//! login, whether Tasket is set up for Claude Code and for Codex, and whether Chrome
-//! installs the extension, and setting each up. The host's `tasket` checks and installs,
+//! login, whether Tasket is set up for Claude Code and for Codex, and whether Chrome and
+//! Brave install the extension, and setting each up. The host's `tasket` checks and installs,
 //! so the app does exactly what `tasket service install`, `tasket install` and `tasket
 //! extension install` do in a terminal; the app shows the JSON they print. The extension
 //! is then paired with a code from the server, as `tasket pair` shows it. Below them,
@@ -145,7 +145,7 @@ impl Part {
             Self::Service => "Server at login",
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
-            Self::Extension => "Chrome extension",
+            Self::Extension => "Browser extension",
         }
     }
 
@@ -641,12 +641,12 @@ impl State {
             .push(heading("Remove Tasket from this computer"))
             .push(
                 text(if in_flatpak() {
-                    "Takes Tasket out of Chrome, Claude Code and Codex, stops the server and \
-                     its start at login, and removes the tasket this app put on the computer. \
-                     The app itself goes after that."
+                    "Takes Tasket out of Chrome, Brave, Claude Code and Codex, stops the \
+                     server and its start at login, and removes the tasket this app put on the \
+                     computer. The app itself goes after that."
                 } else {
-                    "Takes Tasket out of Chrome, Claude Code and Codex, and stops the server \
-                     and its start at login."
+                    "Takes Tasket out of Chrome, Brave, Claude Code and Codex, and stops the \
+                     server and its start at login."
                 })
                 .size(14),
             );
@@ -722,6 +722,12 @@ impl State {
     fn section_view(&self, part: Part) -> Element<'_, AppMessage> {
         let section = self.section(part);
         let mut column = Column::new().spacing(SPACING).push(heading(part.title()));
+        if part == Part::Extension {
+            column = column.push(muted(
+                "Chrome and Brave install it in every profile at their next start, and keep it \
+                 up to date.",
+            ));
+        }
         column = match &section.check {
             None => column.push(muted("Checking...")),
             Some(Err(err)) => {
@@ -823,8 +829,8 @@ impl State {
 }
 
 impl State {
-    /// A code for the extension's options page, which opens by itself when Chrome installs
-    /// the extension. Also for a development build loaded unpacked.
+    /// A code for the extension's options page, which opens by itself when the browser
+    /// installs the extension. Also for a development build loaded unpacked.
     fn pairing_view(&self) -> Element<'_, AppMessage> {
         let asking = matches!(self.pairing, Pairing::Asking(_));
         let pair = button(text("Pair").size(14))
@@ -856,9 +862,9 @@ impl State {
                         .size(14),
                     )
                     .push(muted(format!(
-                        "Chrome opens the options when it installs the extension; later, \
-                         right-click Tasket's icon and choose Options. The code works once, \
-                         within {} minutes.",
+                        "The options open when the extension is installed; later, right-click \
+                         Tasket's icon and choose Options. Each profile pairs with its own \
+                         code: Pair gives a new one, which works once, within {} minutes.",
                         code.expires_in.div_ceil(60)
                     )));
             }

@@ -54,13 +54,13 @@ pub struct SkippedSummary {
     pub status_line_taken: bool,
 }
 
-/// Whether Chrome is told to install the released extension: `tasket extension status
-/// --json`.
+/// Whether Chrome and Brave are told to install the released extension: `tasket extension
+/// status --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionSummary {
-    /// Chrome is on this machine.
+    /// Chrome or Brave is on this machine.
     pub present: bool,
-    /// The file that tells Chrome is in place.
+    /// The file that tells each of them is in place.
     pub set_up: bool,
     /// What `tasket extension status` prints.
     pub lines: Vec<String>,

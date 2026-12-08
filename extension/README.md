@@ -9,7 +9,7 @@ then Firefox, built with WXT.
     pnpm build
 
 In `chrome://extensions`, turn on Developer mode, click *Load unpacked* and pick
-`.output/chrome-mv3`. Then run `tasket pair`, or click Pair under Chrome extension in the
+`.output/chrome-mv3`. Then run `tasket pair`, or click Pair under Browser extension in the
 app's Integrations, and type the port and code it shows into the extension's options
 page. The toolbar icon or Alt+Shift+T opens the panel.
 
@@ -34,6 +34,11 @@ and the update URL, both from `release.json`, so it has the id `tasket extension
 tells Chrome to install. The release packs it with hwnhub's `lib/crx.py` and the private
 key, which lives outside the repository. A development build has no key, so it gets an id
 of its own and can sit beside the released one; each is paired on its own.
+
+Brave is covered the same way: not being a Google build, it reads Chromium's folder,
+`/usr/share/chromium/extensions`, and where Brave is installed `tasket extension install`
+writes the file there too, which Chromium reads as well. The file reaches every profile
+of the browser, and each profile pairs on its own, with a code of its own.
 
 ## Develop
 

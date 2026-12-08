@@ -99,7 +99,7 @@ enum Command {
     Uninstall(install::Uninstall),
     /// Start the server at login, with a systemd user unit.
     Service(service::Service),
-    /// Have Chrome install the browser extension and keep it up to date.
+    /// Have Chrome and Brave install the browser extension and keep it up to date.
     Extension(extension::Extension),
 }
 
