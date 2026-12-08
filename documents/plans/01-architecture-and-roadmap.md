@@ -1089,8 +1089,12 @@ then checks that URL for updates every few hours
 
 - The extension is signed with Tasket's own key, which fixes its id, so the pairing's
   origin survives updates. The development build has no `key` and keeps an id of its own,
-  so it can sit beside the installed one and is paired separately. The private key lives outside the repository, as hwnhub's keys do, and is backed up:
-  losing it means a new id, and every install has to be removed and paired again.
+  so it can sit beside the installed one and is paired separately. The private key lives
+  outside the repository, as hwnhub's keys do, in
+  `~/.config/hwnhub/chrome/com.hawwwran.tasket.pem` (made on 2026-12-08; id
+  `fkhengkdpbohahkncljcfggaegpphmbe`), and has to be backed up: losing it means a new id,
+  and every install has to be removed and paired again. `extension/release.json` holds its
+  public half and the update URL, which `wxt build --mode release` puts in the manifest.
 - Each release packs the extension as a CRX with hwnhub's `lib/crx.py`, and hwnhub's
   `publish-crx.sh` puts it and its update manifest on `gh-pages`.
 - The app writes the file after one password prompt (`pkexec`), asks the user to restart
@@ -1124,12 +1128,12 @@ then checks that URL for updates every few hours
 (`~/git/project-manager/docs/project-folder.md`), on the model of bakkit's:
 
 - `release`: runs the tests, bumps the version in the workspace and the extension, tags
-  `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, and makes
-  the GitHub release. Packing the CRX with hwnhub's `lib/crx.py` and publishing it with
-  `publish-crx.sh` join once the extension's key is made and has its place.
+  `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, packs the
+  extension's released build as a CRX with hwnhub's `lib/crx.py` and publishes it with
+  `publish-crx.sh`, and makes the GitHub release.
 - `hwnhub`: publishes an existing tag to the channel again.
-- `check`: the hwnhub GPG key is in place (later the extension's key too), `gh` is logged
-  in, and the build's tools are installed.
+- `check`: the hwnhub GPG key and the extension's key are in place, `gh` is logged in, and
+  the build's tools are installed.
 - `scripts/build-flatpak` builds the manifest `com.hawwwran.tasket.yaml` as bakkit's
   does, without `org.flatpak.Builder`: in a Flatpak installation of its own that holds
   the runtime and the SDK at the commits the manifest pins, without network, from the

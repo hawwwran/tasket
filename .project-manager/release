@@ -3,15 +3,16 @@
 #
 # release: runs the Rust tests, sets the version (Cargo.toml and Cargo.lock, the extension's
 #          package.json, the metainfo's <release>), commits and tags it, builds the Flatpak
-#          and signs it into a clone of the hwnhub channel; then pushes main and the tag,
-#          makes the GitHub release and pushes the channel.
-# hwnhub:  builds the Flatpak of an existing tag and publishes it to the channel again, for a
-#          release whose channel push failed after the tag was out.
+#          and the extension and signs both into a clone of the hwnhub channel; then pushes
+#          main and the tag, makes the GitHub release and pushes the channel.
+# hwnhub:  builds the Flatpak and the extension of an existing tag and publishes them to the
+#          channel again, for a release whose channel push failed after the tag was out.
 #
 # scripts/build-flatpak builds in a Flatpak installation of its own, and hwnhub's publish.sh,
 # from a fresh clone of hwnhub in the work folder, signs the build with the channel's key.
-# The browser extension is not released here yet: its CRX goes to hwnhub once hwnhub can
-# serve one (plan, Phase 3b). Modelled on bakkit's release script.
+# The browser extension's released build is packed as a CRX with hwnhub's lib/crx.py and
+# its own key, and publish-crx.sh puts it beside the Flatpak, where Chrome finds its
+# updates (plan, Phase 3b). Modelled on bakkit's release script.
 set -euo pipefail
 
 REPO="hawwwran/tasket"
@@ -24,6 +25,12 @@ HWNHUB_URL="https://hawwwran.github.io/hwnhub"
 # The channel's signing key, by fingerprint; its public half is $HWNHUB_URL/pubkey.gpg.
 HWNHUB_KEY="022A7AF6D8ECA4A0CFA8B9077A0ABB595C41E61B"
 
+# The browser extension's signing key, which gives it the id every installed copy keeps.
+# It lives outside the repository and is backed up: losing it means a new extension, which
+# every user has to install and pair again. extension/release.json holds its public half.
+EXTENSION_KEY="${TASKET_EXTENSION_KEY:-$HOME/.config/hwnhub/chrome/$APP_ID.pem}"
+EXTENSION_RELEASE="extension/release.json"
+
 # The Flatpak build keeps its private installation (runtime and SDK at the pinned commits)
 # here between releases: the work folder is removed after each one.
 FLATPAK_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tasket-release/flatpak"
@@ -34,13 +41,13 @@ describe() {
   "spec": 1,
   "actions": [
     {"id": "release", "label": "Release",
-     "summary": "Sets the version, tags it, builds the Flatpak, publishes it to the hwnhub channel and makes a GitHub release.",
+     "summary": "Sets the version, tags it, builds the Flatpak and the Chrome extension, publishes both to the hwnhub channel and makes a GitHub release.",
      "tag": "v{version}",
      "notes": true,
      "dry_run": true,
      "notes_context": "Tasket is a desktop app for Linux that keeps one task queue for the coding agents (Claude Code sessions) working on the user's projects, with a browser extension to file tasks from a web page. The notes are read by its users, on GitHub and in GNOME Software."},
     {"id": "hwnhub", "label": "hwnhub channel",
-     "summary": "Builds the Flatpak of an existing tag and publishes it to the hwnhub channel.",
+     "summary": "Builds the Flatpak and the Chrome extension of an existing tag and publishes them to the hwnhub channel.",
      "kind": "publish",
      "tag": "v{version}",
      "dry_run": true}
@@ -57,7 +64,9 @@ try:
     apps = json.load(sys.stdin)
 except ValueError:
     sys.exit(0)
-print(next((a["version"] for a in apps if a.get("app_id") == sys.argv[1]), ""))' "$APP_ID" || true
+# The entry of the Flatpak: the extension has one of its own, of kind chrome.
+print(next((a["version"] for a in apps
+            if a.get("app_id") == sys.argv[1] and a.get("kind", "flatpak") == "flatpak"), ""))' "$APP_ID" || true
 }
 
 check_tools() {
@@ -110,15 +119,43 @@ check_hwnhub_key() {
     fi
 }
 
+# The key is there, readable without a passphrase, and the one whose public half
+# release.json names: a release signed with another key would never reach a copy installed
+# before it.
+check_extension_key() {
+    local public wanted
+    if [ ! -f "$EXTENSION_KEY" ]; then
+        echo "::fail The extension's signing key is not at $EXTENSION_KEY"
+        echo "::hint Restore it from the backup, or point TASKET_EXTENSION_KEY at it"
+        return 1
+    fi
+    if ! public=$(openssl pkey -in "$EXTENSION_KEY" -pubout -outform DER -passin pass: 2>/dev/null | base64 -w0) \
+        || [ -z "$public" ]; then
+        echo "::fail openssl cannot read $EXTENSION_KEY without a passphrase"
+        return 1
+    fi
+    if ! wanted=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["key"])' \
+        "$EXTENSION_RELEASE" 2>/dev/null); then
+        echo "::fail Cannot read the extension's public key from $EXTENSION_RELEASE"
+        return 1
+    fi
+    if [ "$public" != "$wanted" ]; then
+        echo "::fail $EXTENSION_KEY is not the key whose public half $EXTENSION_RELEASE names"
+        return 1
+    fi
+    echo "::ok The extension's signing key is in place"
+}
+
 check() {
     local action="${1:-release}" ready=0 current
-    # What scripts/build-flatpak and publish.sh run.
-    local build_tools=(git gh cargo python3 curl flatpak ostree gpg cpio xz objdump)
+    # What scripts/build-flatpak, the extension's build, publish.sh and publish-crx.sh run.
+    local build_tools=(git gh cargo python3 curl flatpak ostree gpg cpio xz objdump node pnpm openssl)
     case "$action" in
         release)
             check_tools "${build_tools[@]}" || ready=1
             check_pyyaml || ready=1
             check_hwnhub_key || ready=1
+            check_extension_key || ready=1
             check_github "$REPO" "$HWNHUB_REPO" || ready=1
             current=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' Cargo.toml)
             ;;
@@ -126,6 +163,7 @@ check() {
             check_tools "${build_tools[@]}" || ready=1
             check_pyyaml || ready=1
             check_hwnhub_key || ready=1
+            check_extension_key || ready=1
             check_github "$HWNHUB_REPO" || ready=1
             current=$(channel_version)
             ;;
@@ -233,6 +271,39 @@ build_into_channel() {
         echo "::fail publish.sh made no commit for $APP_ID $PM_VERSION on gh-pages; nothing was pushed"
         exit 1
     fi
+    extension_into_channel
+}
+
+# The extension's released build, packed and signed with its own key, beside the Flatpak in
+# the hwnhub clone's gh-pages. Nothing leaves the machine here either.
+extension_into_channel() {
+    echo "::step Building the browser extension"
+    local crx="$PM_WORK_DIR/$APP_ID-$PM_VERSION.crx" id packed
+    id=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$EXTENSION_RELEASE")
+    if ! (cd extension && pnpm install --frozen-lockfile --silent && pnpm exec wxt build --mode release) </dev/null; then
+        echo "::fail Building the extension failed; nothing was pushed"
+        exit 1
+    fi
+    echo "::step Packing and signing the extension"
+    if ! packed=$(python3 -I "$hub/lib/crx.py" pack "$EXTENSION_KEY" extension/.output/chrome-mv3-release "$crx"); then
+        echo "::fail Packing the extension failed; nothing was pushed"
+        exit 1
+    fi
+    if [ "$packed" != "$id" ]; then
+        echo "::fail The extension was packed as $packed, not $id; nothing was pushed"
+        exit 1
+    fi
+    echo "::step Putting the extension into the hwnhub channel"
+    (cd "$PM_WORK_DIR" && "$hub/publish-crx.sh" --crx "$crx" \
+        --app-id "$APP_ID" --app-name "$APP_NAME" \
+        --version "$PM_VERSION" --extension-id "$id" </dev/null) || {
+        echo "::fail publish-crx.sh failed; nothing was pushed"
+        exit 1
+    }
+    if [ "$(git -C "$hub" log -1 --format=%s gh-pages 2>/dev/null)" != "Publish $APP_ID extension $PM_VERSION" ]; then
+        echo "::fail publish-crx.sh made no commit for the extension $PM_VERSION on gh-pages; nothing was pushed"
+        exit 1
+    fi
 }
 
 push_channel() {
@@ -282,8 +353,10 @@ run_release() {
         echo '```'
         echo
         echo "Then start Tasket from the app menu. It offers to start its server at login and"
-        echo "to set up Claude Code. An installed copy gets new versions from \`flatpak update\`"
-        echo "or GNOME Software."
+        echo "to set up Claude Code; its Integrations view also sets up the Chrome extension,"
+        echo "which Chrome then installs from the same channel. An installed copy gets new"
+        echo "versions from \`flatpak update\` or GNOME Software, and Chrome updates the"
+        echo "extension by itself."
         if [ -n "${PM_PREVIOUS_TAG:-}" ]; then
             printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$PM_PREVIOUS_TAG" "$PM_TAG"
         fi
@@ -330,6 +403,11 @@ run_hwnhub() {
 
 run() {
     : "${PM_VERSION:?}" "${PM_TAG:?}" "${PM_WORK_DIR:?}" "${PM_SOURCE_DIR:?}"
+    # The extension carries the release's version, and Chrome takes one to four numbers.
+    if ! [[ "$PM_VERSION" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$ ]]; then
+        echo "::fail $PM_VERSION is not a version Chrome takes (one to four numbers); nothing was changed"
+        exit 1
+    fi
     case "${1:-}" in
         release) : "${PM_DEFAULT_BRANCH:?}"; run_release ;;
         hwnhub) run_hwnhub ;;
