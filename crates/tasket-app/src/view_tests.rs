@@ -314,6 +314,7 @@ fn not_set_up() -> CheckSummary {
         claude_code: ClientSummary {
             present: true,
             set_up: false,
+            outdated: false,
             lines: vec![
                 "tasket: /home/user/.local/bin/tasket".into(),
                 "claude: /home/user/.local/bin/claude".into(),
@@ -332,6 +333,7 @@ fn integrations(message: integrations::Message) -> Message {
 fn service_set_up() -> ServiceSummary {
     ServiceSummary {
         set_up: true,
+        outdated: false,
         lines: vec![
             "Unit: /home/user/.config/systemd/user/com.hawwwran.tasket.service".into(),
             "Starts at login: yes".into(),
@@ -380,6 +382,67 @@ fn a_banner_offers_to_set_up_what_is_not() {
         ),
         "{messages:?}"
     );
+}
+
+#[test]
+fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() {
+    let mut app = loaded();
+    let outdated_service = || ServiceSummary {
+        set_up: false,
+        outdated: true,
+        ..service_set_up()
+    };
+    let mut older_plugin = not_set_up();
+    older_plugin.claude_code.outdated = true;
+    checked(&mut app, outdated_service(), older_plugin);
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("The server runs another version of Tasket than this app.")
+            .is_err(),
+        "the app restarts it without asking"
+    );
+    assert!(
+        ui.find("Claude Code has Tasket's plugin of another version than this app.")
+            .is_ok()
+    );
+    ui.click("Update").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::SetUp(
+                Part::ClaudeCode
+            ))]
+        ),
+        "{messages:?}"
+    );
+
+    // The restart failed, and the check after it, the third run, finds the same: the
+    // banner offers it now, and the app does not try again by itself.
+    let _ = app.update(integrations(integrations::Message::Applied(
+        Part::Service,
+        Err("the service did not start the server".into()),
+    )));
+    let _ = app.update(integrations(integrations::Message::Checked(
+        Part::Service,
+        3,
+        Ok(outdated_service().into()),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("The server runs another version of Tasket than this app.")
+            .is_ok()
+    );
+    drop(ui);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    for text in [
+        "Set up by another version",
+        "The service did not start the server.",
+        "Try again",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
 }
 
 #[test]

@@ -3,6 +3,10 @@
 //! `tasket` checks and installs, so the app does exactly what `tasket service install` and
 //! `tasket install` do in a terminal; the app shows the JSON they print. Below them,
 //! *Remove Tasket from this computer* runs `tasket uninstall everything` the same way.
+//!
+//! After an update of the app the host's `tasket` is the new one while the service's
+//! server still runs the old: the app restarts it once by itself (plan, Phase 3b,
+//! Updates). A Claude Code plugin of the old version waits for the user, in the banner.
 
 use std::process::Output;
 use std::time::Duration;
@@ -24,6 +28,9 @@ pub(crate) struct State {
     service: Section,
     claude_code: Section,
     replace_status_line: bool,
+    /// The service's server of another version was restarted by the app, which it does
+    /// once, so a restart that fails is not tried again and again.
+    restarted_outdated: bool,
     /// Removing Tasket from this computer; once done, the app has nothing left to show.
     removal: Setup,
     /// The removal deletes the data dir too.
@@ -56,6 +63,8 @@ pub(crate) struct Status {
     /// On this machine at all: Claude Code may not be.
     present: bool,
     set_up: bool,
+    /// Set up but for the version, as an update of the app leaves it.
+    outdated: bool,
     /// What the check prints in a terminal.
     lines: Vec<String>,
 }
@@ -107,10 +116,14 @@ impl Part {
         }
     }
 
-    fn not_set_up(self) -> &'static str {
-        match self {
-            Self::Service => "The server at login is not set up yet.",
-            Self::ClaudeCode => "Tasket is not set up for Claude Code yet.",
+    fn not_set_up(self, outdated: bool) -> &'static str {
+        match (self, outdated) {
+            (Self::Service, false) => "The server at login is not set up yet.",
+            (Self::Service, true) => "The server runs another version of Tasket than this app.",
+            (Self::ClaudeCode, false) => "Tasket is not set up for Claude Code yet.",
+            (Self::ClaudeCode, true) => {
+                "Claude Code has Tasket's plugin of another version than this app."
+            }
         }
     }
 
@@ -147,6 +160,7 @@ impl From<ServiceSummary> for Status {
         Self {
             present: true,
             set_up: service.set_up,
+            outdated: service.outdated,
             lines: service.lines,
         }
     }
@@ -157,6 +171,7 @@ impl From<CheckSummary> for Status {
         Self {
             present: check.claude_code.present,
             set_up: check.claude_code.set_up,
+            outdated: check.claude_code.outdated,
             lines: check.claude_code.lines,
         }
     }
@@ -179,6 +194,19 @@ impl Section {
     fn wants_setup(&self) -> bool {
         matches!(&self.check, Some(Ok(status)) if status.present && !status.set_up)
     }
+
+    fn is_outdated(&self) -> bool {
+        matches!(&self.check, Some(Ok(status)) if status.outdated)
+    }
+
+    /// What the button that sets the part up says.
+    fn set_up_label(&self) -> &'static str {
+        if self.is_outdated() {
+            "Update"
+        } else {
+            "Set up"
+        }
+    }
 }
 
 impl State {
@@ -188,6 +216,7 @@ impl State {
             service: Section::new(),
             claude_code: Section::new(),
             replace_status_line: false,
+            restarted_outdated: false,
             removal: Setup::Closed,
             delete_data: false,
             runs: 0,
@@ -257,6 +286,9 @@ impl State {
                 if section.checking == Some(run) {
                     section.checking = None;
                     section.check = Some(checked);
+                    if part == Part::Service {
+                        return self.restart_outdated();
+                    }
                 }
             }
             Message::SetUp(part) => {
@@ -289,13 +321,15 @@ impl State {
                     Ok(said) => Setup::Done(said),
                     Err(err) => Setup::Failed(err),
                 };
-                return self.check_part(part);
+                // A restart this install held back goes now.
+                return Task::batch([self.check_part(part), self.restart_outdated()]);
             }
             Message::Close(part) => {
                 let section = self.section_mut(part);
                 if !section.is_applying() {
                     section.setup = Setup::Closed;
                 }
+                return self.restart_outdated();
             }
             Message::Remove => return self.plan_removal(),
             Message::RemovalPlanned(run, planned) => {
@@ -325,6 +359,7 @@ impl State {
                 if !matches!(self.removal, Setup::Applying) {
                     self.removal = Setup::Closed;
                 }
+                return self.restart_outdated();
             }
         }
         Task::none()
@@ -416,20 +451,47 @@ impl State {
         })
     }
 
+    /// Restarts the service's server of another version, which is all that is left to set
+    /// up then, once and without asking: the user set the service up, and the app may not
+    /// work with a server older than itself. Held back while the user works on a part or
+    /// on the removal.
+    fn restart_outdated(&mut self) -> Task<AppMessage> {
+        let Ok(host) = self.host.clone() else {
+            return Task::none();
+        };
+        if !self.service.is_outdated()
+            || self.restarted_outdated
+            || self.is_applying()
+            || !matches!(self.service.setup, Setup::Closed)
+            || !matches!(self.removal, Setup::Closed)
+        {
+            return Task::none();
+        }
+        self.restarted_outdated = true;
+        self.service.setup = Setup::Applying;
+        let args = Part::Service.install_args(&["--yes"], false);
+        Task::perform(host::run(host, args, APPLY_LIMIT), |outcome| {
+            AppMessage::Integrations(Message::Applied(Part::Service, last_word(outcome)))
+        })
+    }
+
     /// Shown above the other screens while a part is not set up.
     pub(crate) fn banner(&self) -> Option<Element<'_, AppMessage>> {
         let mut banner = Column::new().spacing(4);
         let mut any = false;
         for part in PARTS {
-            if !self.section(part).wants_setup() {
+            let section = self.section(part);
+            if !section.wants_setup() || section.is_applying() {
                 continue;
             }
             any = true;
             banner = banner.push(
                 row![
-                    text(part.not_set_up()).size(14).style(text::warning),
+                    text(part.not_set_up(section.is_outdated()))
+                        .size(14)
+                        .style(text::warning),
                     space::horizontal(),
-                    button(text("Set up").size(14))
+                    button(text(section.set_up_label()).size(14))
                         .style(button::secondary)
                         .on_press(AppMessage::Integrations(Message::SetUp(part))),
                 ]
@@ -563,6 +625,9 @@ impl State {
             Some(Ok(status)) => {
                 let state = match (status.present, status.set_up) {
                     (_, true) => text("Set up").style(text::success),
+                    (true, false) if status.outdated => {
+                        text("Set up by another version").style(text::warning)
+                    }
                     (true, false) => text("Not set up").style(text::warning),
                     (false, false) => text("Not on this machine").style(text::secondary),
                 };
@@ -573,7 +638,7 @@ impl State {
                 column = column.push(state).push(lines);
                 if section.wants_setup() && matches!(section.setup, Setup::Closed) {
                     column = column.push(
-                        button(text("Set up").size(14))
+                        button(text(section.set_up_label()).size(14))
                             .style(button::primary)
                             .on_press(AppMessage::Integrations(Message::SetUp(part))),
                     );

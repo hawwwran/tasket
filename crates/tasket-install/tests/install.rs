@@ -286,6 +286,9 @@ fn a_new_tasket_version_updates_and_reenables_the_plugin() {
     )
     .apply(Some(&claude))
     .unwrap();
+    // What an update of the app leaves: set up, by the tasket before it.
+    let updated = run_check(&machine, &claude, VERSION).claude_code;
+    assert!(updated.is_outdated(VERSION) && !updated.is_set_up(VERSION));
     claude
         .dirs
         .borrow_mut()
@@ -302,6 +305,10 @@ fn a_new_tasket_version_updates_and_reenables_the_plugin() {
     };
     assert_eq!(installed.version, "0.0.9");
     assert!(!installed.enabled);
+    assert!(
+        !report.claude_code.is_outdated(VERSION),
+        "a plugin turned off is not only of another version"
+    );
     let planned = plan(&report, InstallOptions::default());
     let kinds: Vec<&str> = planned
         .changes
@@ -320,11 +327,8 @@ fn a_new_tasket_version_updates_and_reenables_the_plugin() {
     ));
 
     planned.apply(Some(&claude)).unwrap();
-    assert!(
-        run_check(&machine, &claude, VERSION)
-            .claude_code
-            .is_set_up(VERSION)
-    );
+    let after = run_check(&machine, &claude, VERSION).claude_code;
+    assert!(after.is_set_up(VERSION) && !after.is_outdated(VERSION));
 }
 
 #[test]

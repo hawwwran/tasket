@@ -30,8 +30,15 @@ enum Step {
     /// Stops the server a client started, with this pid, and starts the service.
     Replace(u32),
     Start,
-    /// The service runs an older unit.
-    Restart,
+    /// The service runs an older unit, or a server of this other version: an update of
+    /// the app replaced the host's tasket under it.
+    Restart(Option<String>),
+}
+
+/// The server answering for the data dir.
+struct Server {
+    pid: u32,
+    version: String,
 }
 
 /// The unit's file and what `systemctl` says of it.
@@ -52,21 +59,23 @@ pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<Ex
     let unit = unit(&tasket, &absolute(&data)?)?;
     let current = Current::read(&path)?;
     let runtime = crate::runtime()?;
-    let server = runtime.block_on(server_pid(&data));
-    let steps = plan(&current, &unit, server);
+    let server = runtime.block_on(server(&data));
+    let steps = plan(&current, &unit, server.as_ref());
     let changes: Vec<String> = steps
         .iter()
         .map(|step| describe(step, &path, &tasket))
         .collect();
     // In place and enabled, yet not running the server, which none of the steps mends.
-    let shortfall =
-        (steps.is_empty() && (server.is_none() || server != current.main_pid)).then(|| {
-            format!(
-                "the service is installed but does not run the server; see journalctl --user \
+    let runs_server = server
+        .as_ref()
+        .is_some_and(|server| Some(server.pid) == current.main_pid);
+    let shortfall = (steps.is_empty() && !runs_server).then(|| {
+        format!(
+            "the service is installed but does not run the server; see journalctl --user \
                  -u {}",
-                unit_name()
-            )
-        });
+            unit_name()
+        )
+    });
     if dry_run {
         let falls_short = shortfall.is_some();
         if json {
@@ -114,7 +123,7 @@ pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<Ex
                 systemctl(&["start", &name])?;
             }
             Step::Start => systemctl(&["start", &name])?,
-            Step::Restart => systemctl(&["restart", &name])?,
+            Step::Restart(_) => systemctl(&["restart", &name])?,
         }
     }
     let served = runtime.block_on(wait_for_server(&data));
@@ -319,6 +328,7 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     // What install would write now, or why it would refuse.
     let wanted = lasting_tasket().and_then(|tasket| unit(&tasket, &absolute(&data)?));
     let mut set_up = current.enabled;
+    let mut outdated = false;
     let mut lines = Vec::new();
     match (&current.unit, &wanted) {
         (None, _) => {
@@ -346,14 +356,19 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
         if current.enabled { "yes" } else { "no" }
     ));
     lines.push(
-        match (
-            crate::runtime()?.block_on(server_pid(&data)),
-            current.main_pid,
-        ) {
-            (Some(pid), Some(main)) if pid == main => {
+        match (crate::runtime()?.block_on(server(&data)), current.main_pid) {
+            (Some(Server { pid, version }), Some(main)) if pid == main && version != VERSION => {
+                outdated = set_up;
+                set_up = false;
+                format!(
+                    "Server: run by the service, pid {pid}, of version {version}; tasket \
+                     service install restarts it at {VERSION}"
+                )
+            }
+            (Some(Server { pid, .. }), Some(main)) if pid == main => {
                 format!("Server: run by the service, pid {pid}")
             }
-            (Some(pid), _) => {
+            (Some(Server { pid, .. }), _) => {
                 set_up = false;
                 format!("Server: started by a client, pid {pid}")
             }
@@ -366,7 +381,11 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     if json {
         say!(
             "{}",
-            serde_json::to_string(&ServiceSummary { set_up, lines })?
+            serde_json::to_string(&ServiceSummary {
+                set_up,
+                outdated,
+                lines
+            })?
         );
     } else {
         for line in &lines {
@@ -380,7 +399,7 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     })
 }
 
-fn plan(current: &Current, unit: &str, server: Option<u32>) -> Vec<Step> {
+fn plan(current: &Current, unit: &str, server: Option<&Server>) -> Vec<Step> {
     let mut steps = Vec::new();
     let rewrite = current.unit.as_deref() != Some(unit);
     if rewrite {
@@ -390,11 +409,14 @@ fn plan(current: &Current, unit: &str, server: Option<u32>) -> Vec<Step> {
         steps.push(Step::Enable);
     }
     if current.active {
-        if rewrite {
-            steps.push(Step::Restart);
+        let other = server
+            .filter(|server| Some(server.pid) == current.main_pid && server.version != VERSION)
+            .map(|server| server.version.clone());
+        if rewrite || other.is_some() {
+            steps.push(Step::Restart(other));
         }
     } else {
-        steps.push(server.map_or(Step::Start, Step::Replace));
+        steps.push(server.map_or(Step::Start, |server| Step::Replace(server.pid)));
     }
     steps
 }
@@ -423,7 +445,10 @@ fn describe(step: &Step, path: &Path, tasket: &Path) -> String {
              place; agents and the app reconnect by themselves"
         ),
         Step::Start => "Start the service".into(),
-        Step::Restart => "Restart the service, so it runs the new unit".into(),
+        Step::Restart(None) => "Restart the service, so it runs the new unit".into(),
+        Step::Restart(Some(other)) => {
+            format!("Restart the service, so its server runs version {VERSION} in place of {other}")
+        }
     }
 }
 
@@ -663,10 +688,18 @@ fn systemctl_output(args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&ran.stdout).into_owned())
 }
 
-/// The pid of the server answering for this data dir, if one runs.
-async fn server_pid(data: &DataDir) -> Option<u32> {
+/// The server answering for this data dir, if one runs.
+async fn server(data: &DataDir) -> Option<Server> {
     let client = Client::connect(data).await.ok()?;
-    client.health().await.ok().map(|health| health.pid)
+    let health = client.health().await.ok()?;
+    Some(Server {
+        pid: health.pid,
+        version: health.version,
+    })
+}
+
+async fn server_pid(data: &DataDir) -> Option<u32> {
+    server(data).await.map(|server| server.pid)
 }
 
 async fn wait_for_server(data: &DataDir) -> Option<u32> {
@@ -863,20 +896,36 @@ mod tests {
     #[test]
     fn install_does_only_what_is_missing() {
         let unit = "the unit";
+        let server = |pid, version: &str| Server {
+            pid,
+            version: version.into(),
+        };
         let fresh = current(None, false, false);
         assert_eq!(
             plan(&fresh, unit, None),
             [Step::Write, Step::Enable, Step::Start]
         );
         assert_eq!(
-            plan(&fresh, unit, Some(42)),
+            plan(&fresh, unit, Some(&server(42, "0.0.1"))),
             [Step::Write, Step::Enable, Step::Replace(42)]
         );
-        assert_eq!(plan(&current(Some(unit), true, true), unit, Some(7)), []);
+        let running = current(Some(unit), true, true);
+        assert_eq!(plan(&running, unit, Some(&server(7, VERSION))), []);
         assert_eq!(
-            plan(&current(Some("an older unit"), true, true), unit, Some(7)),
-            [Step::Write, Step::Restart]
+            plan(
+                &current(Some("an older unit"), true, true),
+                unit,
+                Some(&server(7, VERSION))
+            ),
+            [Step::Write, Step::Restart(None)]
         );
+        // The app's update replaced the host's tasket under the service's server.
+        assert_eq!(
+            plan(&running, unit, Some(&server(7, "0.0.1"))),
+            [Step::Restart(Some("0.0.1".into()))]
+        );
+        // Not the service's server: the service waits to take over at the next login.
+        assert_eq!(plan(&running, unit, Some(&server(9, "0.0.1"))), []);
         assert_eq!(
             plan(&current(Some(unit), true, false), unit, None),
             [Step::Start]

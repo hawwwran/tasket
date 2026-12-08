@@ -148,6 +148,36 @@ impl MarketplaceState {
 }
 
 impl ClaudeCodeReport {
+    /// Set up but for the version: some plugin is of another version than `version`, and
+    /// the plugin files may be too. What an update of the app leaves until install runs
+    /// again.
+    pub fn is_outdated(&self, version: &str) -> bool {
+        fn installed(dir: &DirReport) -> Option<&InstalledPlugin> {
+            match &dir.plugin {
+                PluginState::Installed(plugin) => Some(plugin),
+                _ => None,
+            }
+        }
+        matches!(
+            self.plugin_files,
+            Some(FilesState::Current | FilesState::Differ)
+        ) && !self.dirs.is_empty()
+            && self.dirs.iter().all(|dir| {
+                dir.marketplace == MarketplaceState::Added
+                    && installed(dir).is_some_and(|plugin| plugin.enabled && plugin.tasket_exists)
+            })
+            && self.status_lines.iter().all(|line| {
+                matches!(
+                    line.state,
+                    StatusLineState::SetUp { .. } | StatusLineState::Taken { .. }
+                )
+            })
+            && self
+                .dirs
+                .iter()
+                .any(|dir| installed(dir).is_some_and(|plugin| plugin.version != version))
+    }
+
     /// Whether the client is on this machine, so the app's banner covers it.
     pub fn is_present(&self) -> bool {
         self.claude.is_some()

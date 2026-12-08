@@ -23,6 +23,9 @@ pub struct ClientSummary {
     /// The client is on this machine, so the app's banner covers it.
     pub present: bool,
     pub set_up: bool,
+    /// Set up by a `tasket` of another version, as an update of the app leaves it.
+    #[serde(default)]
+    pub outdated: bool,
     /// What is set up where, as `tasket install --check` prints it.
     pub lines: Vec<String>,
 }
@@ -51,22 +54,32 @@ pub struct SkippedSummary {
 /// Whether the server starts at login.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceSummary {
-    /// The unit is the one install writes and is enabled, and the service runs the server.
+    /// The unit is the one install writes and is enabled, and the service runs the server
+    /// of this version.
     pub set_up: bool,
+    /// All that but the version: the service runs a server of another version, as an
+    /// update of the app leaves it. Install restarts it.
+    #[serde(default)]
+    pub outdated: bool,
     /// What `tasket service status` prints.
     pub lines: Vec<String>,
 }
 
 impl Report {
-    /// `extra` lines follow the report's own, such as a `tasket` of another version.
+    /// `extra` lines follow the report's own: what else keeps Tasket from being set up,
+    /// such as a `tasket` of another version, which no update of the plugin mends.
     pub fn summary(&self, set_up: bool, extra: impl IntoIterator<Item = String>) -> CheckSummary {
         let mut lines = self.lines();
+        let reported = lines.len();
         lines.extend(extra);
         CheckSummary {
             version: self.version.clone(),
             claude_code: ClientSummary {
                 present: self.claude_code.is_present(),
                 set_up,
+                outdated: !set_up
+                    && lines.len() == reported
+                    && self.claude_code.is_outdated(&self.version),
                 lines,
             },
         }
