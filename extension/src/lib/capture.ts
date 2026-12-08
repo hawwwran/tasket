@@ -20,8 +20,12 @@ const STYLES = [
   "font-weight",
   "line-height",
 ];
-/** Written by Tasket's Vite plugin (Phase 5) and react-dev-inspector. */
-const SOURCE_ATTRIBUTES = ["data-tasket-src", "data-insp-path"];
+/**
+ * Tasket's Vite plugin writes an element's own place and the call site of the component
+ * that renders it; code-inspector-plugin writes the first. LocatorJS's `data-locatorjs*`
+ * are read as well.
+ */
+const SOURCE_ATTRIBUTES = ["data-tasket-src", "data-tasket-call", "data-insp-path"];
 
 export function capture(element: Element): Capture {
   return {
@@ -46,7 +50,14 @@ function describe(element: Element): Picked {
   const rect = element.getBoundingClientRect();
   const style = getComputedStyle(element);
   const attributes: Record<string, string> = {};
-  const skipped = ["class", "id", "style", ...(isField(element) ? ["value"] : [])];
+  // The source attributes go into the capture's source instead.
+  const skipped = [
+    "class",
+    "id",
+    "style",
+    ...SOURCE_ATTRIBUTES,
+    ...(isField(element) ? ["value"] : []),
+  ];
   for (const attribute of [...element.attributes].slice(0, ATTRIBUTES)) {
     if (!skipped.includes(attribute.name)) {
       attributes[attribute.name] = clip(attribute.value, ATTRIBUTE_CHARS);
@@ -78,13 +89,17 @@ function isField(element: Element): boolean {
   return element.matches("input, textarea");
 }
 
-/** The outerHTML with no field's value, the element's own or its descendants'. */
+/**
+ * The outerHTML with no field's value, the element's own or its descendants', and without
+ * the source attributes a dev build puts on every element, which would fill the 4 KB.
+ */
 function withoutValues(element: Element): string {
   const copy = element.cloneNode(true) as Element;
-  for (const field of [copy, ...copy.querySelectorAll("input, textarea")]) {
-    if (isField(field)) {
-      field.removeAttribute("value");
-      if (field.localName === "textarea") field.textContent = "";
+  for (const node of [copy, ...copy.querySelectorAll("*")]) {
+    for (const name of SOURCE_ATTRIBUTES) node.removeAttribute(name);
+    if (isField(node)) {
+      node.removeAttribute("value");
+      if (node.localName === "textarea") node.textContent = "";
     }
   }
   return copy.outerHTML;
@@ -218,18 +233,21 @@ function textOf(element: Element): string {
 /** The element's own source location, then those of the components it sits in. */
 function sourceOf(element: Element): CodeLocation[] {
   const found: CodeLocation[] = [];
-  for (let node: Element | null = element; node && found.length < SOURCES; ) {
-    for (const attribute of node.attributes) {
-      const isSource =
-        SOURCE_ATTRIBUTES.includes(attribute.name) || attribute.name.startsWith("data-locatorjs");
-      const location = isSource ? parseLocation(attribute.value) : null;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const values = [
+      ...SOURCE_ATTRIBUTES.map((name) => node!.getAttribute(name)),
+      ...[...node.attributes]
+        .filter((attribute) => attribute.name.startsWith("data-locatorjs"))
+        .map((attribute) => attribute.value),
+    ];
+    for (const value of values) {
+      const location = value ? parseLocation(value) : null;
       // One location per file: the chain should reach the components the element sits in.
       if (location && !found.some((known) => known.file === location.file)) {
         found.push(location);
-        break;
+        if (found.length === SOURCES) return found;
       }
     }
-    node = node.parentElement;
   }
   return found;
 }

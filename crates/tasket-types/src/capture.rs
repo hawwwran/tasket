@@ -12,8 +12,9 @@ pub struct Capture {
     pub page: Page,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<Element>,
-    /// Where the element is written, then where that is used, from the `data-tasket-src`,
-    /// `data-insp-path` or `data-locatorjs*` attributes a dev build adds.
+    /// Where the element is written, then where that is used, one location per file, from
+    /// the `data-tasket-src`, `data-tasket-call`, `data-insp-path` or `data-locatorjs*`
+    /// attributes a dev build adds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source: Vec<CodeLocation>,
 }

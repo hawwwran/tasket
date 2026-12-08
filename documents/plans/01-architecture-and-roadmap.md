@@ -520,8 +520,9 @@ The shape follows Cursor's Design Mode and Agentation.
 - **Element:** a unique CSS selector, tag, id, classes, role, accessible name, text (trimmed
   to ~300 characters), attributes, outerHTML (trimmed to ~4 KB), bounding box, a few
   computed styles (font, colour, display), and the ancestor chain up to five levels.
-- **Source:** whichever of `data-tasket-src`, `data-insp-path` or `data-locatorjs*` the
-  element or its ancestors carry. The React component chain is added in Phase 5.
+- **Source:** whichever of `data-tasket-src`, `data-tasket-call`, `data-insp-path` or
+  `data-locatorjs*` the element or its ancestors carry: the element's own place first, then
+  the files of the components around it, one location per file (Phase 5).
 - **Screenshot:** `captureVisibleTab`, cropped to the element plus a margin, with the element
   outlined. Stored as an attachment and returned to agents as image content.
 
@@ -668,7 +669,7 @@ tasket/
   integrations/
     claude-code/              one-plugin marketplace: .claude-plugin/marketplace.json, and the
                               plugin: plugin.json, .mcp.json, hooks, skill, monitor
-    vite-plugin/              dev-only data-tasket-src (Phase 5)
+    vite-plugin/              dev-only data-tasket-src and data-tasket-call (Phase 5)
   data/                       the launcher entry, icon and AppStream metainfo
                               (com.hawwwran.tasket.*), and install-local.sh, which puts
                               the first two in the launcher for a cargo install
@@ -1235,7 +1236,28 @@ session registers, shows its name in its status line and chains tasks.
 ### Phase 5: deeper web integration
 
 - Source attributes (the Tasket Vite plugin, or the code-inspector format) and the
-  component-file chain. An optional runtime reader for the React owner stack.
+  component-file chain. An optional runtime reader for the React owner stack. The plugin
+  and the chain built on 2026-12-08, in `integrations/vite-plugin`:
+  - Dev server only (`apply: 'serve'`, `enforce: 'pre'`), for `.jsx` and `.tsx` outside
+    `node_modules`. It parses with the plugin context's `this.parse`, which Vite 8 gives
+    TypeScript and JSX, so it needs no package of its own.
+  - Paths are relative to the repository, the nearest directory above Vite's root with
+    `.git`, as agents work there; in a monorepo the Vite root is a package below it.
+  - `exclude` leaves files alone, for those rendered by react-three-fiber, react-pdf and
+    other renderers than the DOM's, where the attributes would be props.
+  - Host elements get `data-tasket-src`, components `data-tasket-call`, each as the first
+    attribute, after any type arguments. A spread after it wins, so the DOM element keeps
+    the outermost call site that reaches it. A component that renders its element without
+    JSX, as Emotion's `styled.button` does, passes the call site on all the same.
+    Fragments get nothing: React warns about any prop on one.
+  - The attributes add no line; a map of whole lines goes with the code.
+  - The capture reads an element's `data-tasket-src`, then its `data-tasket-call`, then
+    its ancestors'. The brief writes the first location and "called from" the rest.
+  - An e2e test serves a React 19.3 app through Vite 8 with the plugin and picks its
+    `<SaveButton>`: the task names `SaveButton.tsx` at the `<button>` and
+    `OrderForm.tsx` at `<SaveButton>`, and React logs no warning. Not yet tried on the
+    motivating app, nor whether the agent's first edit lands in the right file. The
+    runtime reader for the owner stack is not built.
 - Several elements in one task; a dragged region as the screenshot.
 - Pins: open tasks shown as badges on the page, updated live.
 - A Firefox build.

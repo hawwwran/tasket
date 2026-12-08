@@ -1,0 +1,17 @@
+{
+  "name": "vite-plugin-tasket",
+  "description": "Tasket's Vite plugin: in the dev server, each JSX element carries where it is in the source, for Tasket's browser extension",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts"],
+  "peerDependencies": {
+    "vite": ">=8"
+  }
+}

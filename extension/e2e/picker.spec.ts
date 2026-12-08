@@ -10,6 +10,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createServer as createViteServer } from "vite";
+import tasketSource from "../../integrations/vite-plugin/index.js";
 
 const HERE = import.meta.dirname;
 const TASKET = process.env.TASKET_BIN ?? resolve(HERE, "../../target/debug/tasket");
@@ -79,11 +81,11 @@ async function serviceWorker(): Promise<Worker> {
   return context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
 }
 
-test("a picked element becomes a task with its context and a screenshot", async ({}, info) => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+let paired = false;
 
-  // Pairing, as the user does it: `tasket pair` shows a code, the options page takes it.
+/** Pairing, as the user does it: `tasket pair` shows a code, the options page takes it. */
+async function pair(extension: string): Promise<void> {
+  if (paired) return;
   const { code } = await api("POST", "/pair/codes");
   const options = await context.newPage();
   await options.goto(`${extension}/options.html`);
@@ -91,6 +93,22 @@ test("a picked element becomes a task with its context and a screenshot", async 
   await options.fill("#code", code);
   await options.click("button[type=submit]");
   await expect(options.locator("#paired")).toHaveText(`Paired with Tasket on port ${port}.`);
+  await options.close();
+  paired = true;
+}
+
+/** The open tab at this address, as the panel is opened for it. */
+async function tabOf(worker: Worker, url: string): Promise<number> {
+  return worker.evaluate(async (url) => {
+    const tabs: { id: number; url?: string }[] = await (globalThis as any).chrome.tabs.query({});
+    return tabs.find((tab) => tab.url?.startsWith(url))!.id;
+  }, url);
+}
+
+test("a picked element becomes a task with its context and a screenshot", async ({}, info) => {
+  const worker = await serviceWorker();
+  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+  await pair(extension);
 
   const agent = await api("POST", "/agents/register", {
     client: "claude-code",
@@ -102,10 +120,7 @@ test("a picked element becomes a task with its context and a screenshot", async 
 
   const page = await context.newPage();
   await page.goto(`${shopUrl}/orders?id=1042`);
-  const tabId = await worker.evaluate(async (url) => {
-    const tabs: { id: number; url?: string }[] = await (globalThis as any).chrome.tabs.query({});
-    return tabs.find((tab) => tab.url?.startsWith(url))?.id;
-  }, shopUrl);
+  const tabId = await tabOf(worker, shopUrl);
 
   // The panel asks which project the new site is, then offers the agent.
   const popup = await context.newPage();
@@ -185,4 +200,93 @@ test("a picked element becomes a task with its context and a screenshot", async 
   expect(label.element.tag).toBe("label");
   expect(label.element.html).toContain('type="password"');
   expect(JSON.stringify(label)).not.toContain("4711");
+});
+
+const APP = resolve(HERE, "react");
+/** The plugin's paths start at the repository, which holds the app. */
+const IN_REPOSITORY = "extension/e2e/react/";
+
+/** Where `needle` starts in a file of the React app, as Tasket's Vite plugin writes it. */
+function at(file: string, needle: string): { file: string; line: number; column: number } {
+  const text = readFileSync(join(APP, file), "utf8");
+  const before = text.slice(0, text.indexOf(needle)).split("\n");
+  return { file: IN_REPOSITORY + file, line: before.length, column: before.at(-1)!.length + 1 };
+}
+
+test("an element of a Vite dev build names its file and where it is used", async () => {
+  const worker = await serviceWorker();
+  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+  await pair(extension);
+  const agent = await api("POST", "/agents/register", {
+    client: "claude-code",
+    session_key: "e2e-react",
+    cwd: "/work/shop-web",
+    project: "shop-web",
+  });
+
+  const vite = await createViteServer({
+    configFile: false,
+    root: APP,
+    cacheDir: join(dataDir, "vite"),
+    logLevel: "silent",
+    plugins: [tasketSource()],
+  });
+  await vite.listen();
+  const url = vite.resolvedUrls!.local[0]!;
+  try {
+    const page = await context.newPage();
+    const complaints: string[] = [];
+    page.on("console", (message) => {
+      if (["error", "warning"].includes(message.type())) complaints.push(message.text());
+    });
+    await page.goto(url);
+    const save = page.getByRole("button", { name: "Save..." });
+    await expect(save).toBeVisible();
+    // A component that renders its element without JSX passes the call site on.
+    expect(await page.locator(".badge").getAttribute("data-tasket-call")).toBe(
+      Object.values(at("src/OrderForm.tsx", "<Badge")).join(":"),
+    );
+
+    const popup = await context.newPage();
+    await popup.goto(`${extension}/popup.html?tab=${await tabOf(worker, url)}`);
+    await popup.selectOption("#project", "shop-web");
+    await popup.getByRole("button", { name: "Save" }).click();
+    const mine = popup.locator("#target option", { hasText: agent.name });
+    await popup.selectOption("#target", (await mine.getAttribute("value"))!);
+    await popup.getByRole("button", { name: "Pick element" }).click();
+
+    await page.bringToFront();
+    await expect.poll(() => page.evaluate(() => !!document.querySelector("tasket-picker"))).toBe(
+      true,
+    );
+    await save.hover();
+    await save.click();
+    await page.keyboard.type("Say Save, without the dots");
+    await page.keyboard.press("Control+Enter");
+
+    const filed = async () =>
+      (await api<{ id: number; title: string }[]>("GET", "/tasks")).find((task) =>
+        task.title.startsWith("Say Save"),
+      );
+    await expect.poll(filed, { timeout: 15_000 }).toBeTruthy();
+    const { task } = await api("GET", `/tasks/${(await filed())!.id}`);
+    // The markup and attributes leave the source attributes to the source.
+    expect(JSON.stringify(task.context.element)).not.toContain("data-tasket");
+    // The file that writes the <button>, then the one that uses <SaveButton>.
+    expect(task.context.source).toEqual([
+      at("src/SaveButton.tsx", "<button"),
+      at("src/OrderForm.tsx", "<SaveButton"),
+    ]);
+    // No prop on a Fragment, nothing else React or the page complains about.
+    expect(complaints).toEqual([]);
+
+    // The module's source map names the file where it is, for the browser's devtools:
+    // Vite writes it relative to the module's own directory.
+    const served = await (await fetch(`${url}src/SaveButton.tsx`)).text();
+    const inline = /sourceMappingURL=data:application\/json;base64,(\S+)/.exec(served)![1]!;
+    const map = JSON.parse(Buffer.from(inline, "base64").toString("utf8"));
+    expect(map.sources).toEqual(["SaveButton.tsx"]);
+  } finally {
+    await vite.close();
+  }
 });

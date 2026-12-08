@@ -5,7 +5,8 @@ import type { Page } from "./Page";
 
 export type Capture = { page: Page, element?: Element | null, 
 /**
- * Where the element is written, then where that is used, from the `data-tasket-src`,
- * `data-insp-path` or `data-locatorjs*` attributes a dev build adds.
+ * Where the element is written, then where that is used, one location per file, from
+ * the `data-tasket-src`, `data-tasket-call`, `data-insp-path` or `data-locatorjs*`
+ * attributes a dev build adds.
  */
 source?: Array<CodeLocation>, };
