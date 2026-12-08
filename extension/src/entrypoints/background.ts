@@ -41,6 +41,8 @@ export default defineBackground(() => {
     await registerPins().catch(() => undefined);
     await showPins(await pinnedSites());
   });
+  // A cheap re-sync at each start, of the registration with the sites still granted.
+  browser.runtime.onStartup.addListener(() => void registerPins().catch(() => undefined));
   // The user grants a site from the panel's switch, or takes it back in Chrome's settings.
   // A grant may be broader than a site, `<all_urls>` from Chrome's site access menu.
   browser.permissions.onAdded.addListener(async () => {

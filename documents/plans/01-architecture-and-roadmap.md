@@ -1312,7 +1312,15 @@ session registers, shows its name in its status line and chains tasks.
     finds the badge on the button's corner, amber once the agent claims the task, again
     after a reload, gone from the picker's screenshot, and gone when the task is done or
     the pins are switched off. It reads the closed shadow root over CDP.
-- A Firefox build.
+- A Firefox build. Built on 2026-12-08: `pnpm build:firefox` makes an MV3 build for Firefox
+  140 or later, with its own id, `tasket@hawwwran.com`, and no data collected. The code is
+  the same: Firefox has had every API it uses since 128. The server already took a
+  `moz-extension://` origin for pairing, if Firefox sends the background's `Origin` as
+  Chrome does. Not tried in a Firefox: none is installed here,
+  and Playwright's Firefox loads no extensions. A release Firefox installs only an
+  extension Mozilla signed, which needs an addons.mozilla.org account; until then it
+  loads as a temporary add-on in `about:debugging`. `tasket extension install` stays
+  Chrome's.
 
 Done when: an element picked on a dev build carries file and line for both the host element
 and its call site, and the agent's first edit lands in the right file.

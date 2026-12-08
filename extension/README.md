@@ -1,7 +1,7 @@
 # Tasket browser extension
 
 Files a task for a coding agent from an element on a page (plan section 9). Chrome first,
-built with WXT.
+then Firefox, built with WXT.
 
 ## Build and load
 
@@ -12,6 +12,19 @@ In `chrome://extensions`, turn on Developer mode, click *Load unpacked* and pick
 `.output/chrome-mv3`. Then run `tasket pair`, or click Pair under Chrome extension in the
 app's Integrations, and type the port and code it shows into the extension's options
 page. The toolbar icon or Alt+Shift+T opens the panel.
+
+## Firefox
+
+    pnpm build:firefox
+
+builds `.output/firefox-mv3`, for Firefox 140 or later. In `about:debugging`, under This
+Firefox, *Load Temporary Add-on* takes its `manifest.json`; Firefox drops it again at the
+next start. A release Firefox installs for good only an extension Mozilla signed:
+`pnpm zip:firefox` packs one to upload to addons.mozilla.org, unlisted, under the id
+`tasket@hawwwran.com`. Pairing should be the same, as the server takes a
+`moz-extension://` origin as it takes Chrome's, but that needs Firefox to send the
+background's `Origin` and is not tried yet. The end-to-end test runs in Chromium only:
+Playwright's Firefox does not load extensions.
 
 ## Released build
 

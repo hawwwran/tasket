@@ -12,11 +12,24 @@ function release(): { key: string; update_url: string } {
   return { key, update_url };
 }
 
+// Firefox wants an id of its own, given in the manifest, as Chrome's comes from the key:
+// it keys the extension's storage, and AMO signs under it. The version is the first that
+// declares data collection; the rest Tasket uses came earlier (main world scripts in 128).
+const GECKO = {
+  gecko: {
+    id: "tasket@hawwwran.com",
+    strict_min_version: "140.0",
+    // Tasket sends nothing anywhere but to the server on the same computer.
+    data_collection_permissions: { required: ["none"] },
+  },
+};
+
 export default defineConfig({
   srcDir: "src",
-  manifest: ({ mode }) => ({
+  manifest: ({ mode, browser }) => ({
     name: "Tasket",
-    ...(mode === "release" ? release() : {}),
+    ...(mode === "release" && browser === "chrome" ? release() : {}),
+    ...(browser === "firefox" ? { browser_specific_settings: GECKO } : {}),
     description: "File a task for a coding agent from an element on a page.",
     permissions: ["activeTab", "scripting", "storage"],
     // Pins, for the sites the user switches them on for, one at a time.
