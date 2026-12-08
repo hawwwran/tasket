@@ -11,16 +11,24 @@ import type { ProjectPatch } from "@/api/ProjectPatch";
 import type { Task } from "@/api/Task";
 import { installComponentReader, READER_ARGS } from "@/lib/components";
 import { errorText, type Filed, type Replies, type Request, type Site } from "@/lib/messages";
-import { pinsOf, sitePattern, type Pin } from "@/lib/pins";
+import {
+  grantedNow,
+  pinsOf,
+  sitePattern,
+  switchedOff,
+  switchedOn,
+  withoutRevoked,
+  type Pin,
+} from "@/lib/pins";
 import { crop } from "@/lib/screenshot";
 import { call, pair, type Connection } from "@/lib/server";
 import {
   connection,
   lastTarget,
-  pinnedSites,
+  pinSites,
   setConnection,
   setLastTarget,
-  setPinnedSites,
+  setPinSites,
 } from "@/lib/settings";
 import { addressing, choices, preferred } from "@/lib/targets";
 
@@ -29,6 +37,15 @@ const FROM_PAGES: Request["type"][] = ["site", "file", "pins"];
 /** The id the pins script is registered under. */
 const PINS = "tasket-pins";
 let pinning = Promise.resolve();
+
+/**
+ * One change to the pins' sites at a time, in the order asked: the panel's "off" after a
+ * refusal comes after its "on".
+ */
+function serially(change: () => Promise<void>): Promise<void> {
+  pinning = pinning.catch(() => undefined).then(change);
+  return pinning;
+}
 
 export default defineBackground(() => {
   // Chrome installs the released extension at a start without asking, so the options
@@ -39,17 +56,30 @@ export default defineBackground(() => {
     }
     // An update takes the pins out of the open tabs, and maybe the registration with them.
     await registerPins().catch(() => undefined);
-    await showPins(await pinnedSites());
+    await showPins((await pinSites()).on);
   });
   // A cheap re-sync at each start, of the registration with the sites still granted.
   browser.runtime.onStartup.addListener(() => void registerPins().catch(() => undefined));
   // The user grants a site from the panel's switch, or takes it back in Chrome's settings.
   // A grant may be broader than a site, `<all_urls>` from Chrome's site access menu.
-  browser.permissions.onAdded.addListener(async () => {
+  browser.permissions.onAdded.addListener(async ({ origins = [] }) => {
+    await serially(async () => {
+      const sites = await pinSites();
+      const granted = await grantedOf(Object.keys(sites.pending));
+      const isGranted = (site: string) => granted.has(site);
+      await setPinSites(grantedNow(sites, isGranted, (site) => origins.includes(site), Date.now()));
+    });
     await registerPins().catch(() => undefined);
-    await showPins(await pinnedSites());
+    await showPins((await pinSites()).on);
   });
-  browser.permissions.onRemoved.addListener(() => void registerPins());
+  browser.permissions.onRemoved.addListener(async () => {
+    await serially(async () => {
+      const sites = await pinSites();
+      const granted = await grantedOf([...sites.on, ...sites.ours]);
+      await setPinSites(withoutRevoked(sites, (site) => granted.has(site)));
+    });
+    await registerPins().catch(() => undefined);
+  });
   browser.runtime.onMessage.addListener((request: Request, sender, sendResponse) => {
     answer(request, sender).then(
       (value) => sendResponse({ ok: true, value }),
@@ -113,9 +143,7 @@ async function answer(
       }
       return pins(sender.url);
     case "pin-site":
-      // In the order the panel asks: its "off" after a refusal comes after its "on".
-      pinning = pinning.catch(() => undefined).then(() => pinSite(request.url, request.on));
-      await pinning;
+      await serially(() => pinSite(request.url, request.on));
       return null;
   }
 }
@@ -163,42 +191,45 @@ async function pins(url: string): Promise<Pin[] | null> {
 
 /**
  * Pins for the page's site, on or off. On takes effect once the user grants the site,
- * which the panel asks for: here, or later through `permissions.onAdded`.
+ * which the panel asks for: the panel says "on" again then, or `permissions.onAdded`
+ * finds the grant if the panel closed while Chrome asked.
  */
 async function pinSite(url: string, on: boolean): Promise<void> {
   if (!/^https?:/.test(url)) {
     throw new Error("pins are for web pages");
   }
   const pattern = sitePattern(url);
-  const sites = new Set(await pinnedSites());
+  const sites = await pinSites();
   if (on) {
-    sites.add(pattern);
-  } else {
-    sites.delete(pattern);
-  }
-  await setPinnedSites([...sites]);
-  if (on) {
+    const granted = await browser.permissions.contains({ origins: [pattern] });
+    await setPinSites(switchedOn(sites, pattern, granted, Date.now()));
     await registerPins();
     await showPins([pattern]);
     return;
   }
+  await setPinSites(switchedOff(sites, pattern, Date.now()));
   for (const tab of await browser.tabs.query({ url: pattern })) {
     if (tab.id !== undefined) {
       await browser.tabs.sendMessage(tab.id, { type: "pins-off" }).catch(() => undefined);
     }
   }
   await registerPins();
-  // Chrome refuses to take back a host the manifest requires, as the e2e build does.
-  await browser.permissions.remove({ origins: [pattern] }).catch(() => undefined);
+  // A grant the user gave otherwise, in Chrome's site access menu, stays.
+  if (sites.ours.includes(pattern)) {
+    await browser.permissions.remove({ origins: [pattern] }).catch(() => undefined);
+  }
 }
 
-/** The sites switched on that the user has granted. */
+/** The sites switched on that Chrome still grants. */
 async function grantedSites(): Promise<string[]> {
-  const sites = await pinnedSites();
+  return [...(await grantedOf((await pinSites()).on))];
+}
+
+async function grantedOf(sites: string[]): Promise<Set<string>> {
   const granted = await Promise.all(
     sites.map((site) => browser.permissions.contains({ origins: [site] })),
   );
-  return sites.filter((_, index) => granted[index]);
+  return new Set(sites.filter((_, index) => granted[index]));
 }
 
 let registering = Promise.resolve();

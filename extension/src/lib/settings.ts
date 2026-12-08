@@ -3,6 +3,7 @@
 
 import { browser } from "#imports";
 import type { Target } from "./messages";
+import { NO_PIN_SITES, type PinSites } from "./pins";
 import type { Connection } from "./server";
 
 export async function connection(): Promise<Connection | null> {
@@ -28,14 +29,13 @@ export async function setLastTarget(url: string, target: Target): Promise<void> 
   await browser.storage.local.set({ [siteKey(url)]: target });
 }
 
-/** Match patterns, as `sitePattern` makes them. */
-export async function pinnedSites(): Promise<string[]> {
-  const stored = await browser.storage.local.get("pinnedSites");
-  return (stored.pinnedSites as string[] | undefined) ?? [];
+export async function pinSites(): Promise<PinSites> {
+  const stored = await browser.storage.local.get("pinSites");
+  return (stored.pinSites as PinSites | undefined) ?? NO_PIN_SITES;
 }
 
-export async function setPinnedSites(sites: string[]): Promise<void> {
-  await browser.storage.local.set({ pinnedSites: sites });
+export async function setPinSites(sites: PinSites): Promise<void> {
+  await browser.storage.local.set({ pinSites: sites });
 }
 
 function siteKey(url: string): string {

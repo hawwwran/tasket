@@ -1296,7 +1296,11 @@ session registers, shows its name in its status line and chains tasks.
     server's until the user switches pins on. The background keeps the sites switched on,
     registers the pins script for those granted with `scripting.registerContentScripts`,
     and puts it into their open tabs. It does so again when Chrome grants a site, as the
-    panel may close while Chrome asks, and after an update of the extension.
+    panel may close while Chrome asks, and after an update of the extension. A site
+    switched on waits five minutes for Chrome's grant, so that a refusal the panel did not
+    see, followed much later by a grant for something else, turns nothing on. Switching
+    off takes back only a grant the switch asked for, not one given in Chrome's menu. A
+    grant taken back in Chrome's settings switches the site off.
   - The script asks the background for the page's pins every three seconds while the page
     is in view; the background asks the server for the open tasks of the page that asks,
     by its URL as Chrome reports it, so a page learns only of its own tasks. A pin is the

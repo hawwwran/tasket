@@ -79,19 +79,24 @@ function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
 function pinSwitch(url: string, site: Site, fail: (error: unknown) => void): HTMLElement {
   const box = h("input", { type: "checkbox", id: "pins", checked: site.pins });
   box.addEventListener("change", () => {
-    const on = box.checked;
-    // Asked in the click, the only place Chrome asks the user for a site. The panel may
-    // close while Chrome asks; the background sets the pins up once the site is granted.
-    const granted = on
-      ? browser.permissions.request({ origins: [sitePattern(url)] })
-      : Promise.resolve(true);
-    ask({ type: "pin-site", url, on }).catch(fail);
+    if (!box.checked) {
+      ask({ type: "pin-site", url, on: false }).catch(fail);
+      return;
+    }
+    // Asked in the click, the only place Chrome asks the user for a site. The background
+    // learns of the switch first, as the panel may close while Chrome asks; then of the
+    // answer, which it also finds through `permissions.onAdded`.
+    const granted = browser.permissions.request({ origins: [sitePattern(url)] });
+    ask({ type: "pin-site", url, on: true }).catch(fail);
     const refused = (error?: unknown) => {
       box.checked = false;
       ask({ type: "pin-site", url, on: false }).catch(fail);
       if (error !== undefined) fail(error);
     };
-    granted.then((yes) => yes || refused(), refused);
+    granted.then(
+      (yes) => (yes ? ask({ type: "pin-site", url, on: true }).catch(fail) : refused()),
+      refused,
+    );
   });
   return h("label", { className: "check" }, box, "Show open tasks on this site");
 }

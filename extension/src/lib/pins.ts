@@ -48,3 +48,81 @@ export function onScreenshotting(listener: (taking: boolean) => void): () => voi
   document.addEventListener(SCREENSHOT, handle);
   return () => document.removeEventListener(SCREENSHOT, handle);
 }
+
+/** The sites pins are switched on for, as `sitePattern` makes them. */
+export interface PinSites {
+  /** Switched on, with Chrome's grant. */
+  on: string[];
+  /** Switched on, waiting for Chrome's grant until the time given. */
+  pending: Record<string, number>;
+  /** Granted through the switch: switching off takes back these grants and no others. */
+  ours: string[];
+}
+
+export const NO_PIN_SITES: PinSites = { on: [], pending: {}, ours: [] };
+
+/**
+ * How long a site switched on waits for Chrome's grant. The panel takes a refusal back
+ * itself, unless it closed while Chrome asked; then the wait runs out, so that a grant
+ * much later, for something else, does not turn pins on.
+ */
+const PENDING_FOR = 5 * 60_000;
+
+/** The switch turned on: on now if Chrome has granted the site, else waiting for that. */
+export function switchedOn(sites: PinSites, site: string, granted: boolean, now: number): PinSites {
+  const pending = waiting(sites, now);
+  if (!granted) {
+    return { ...sites, pending: { ...pending, [site]: now + PENDING_FOR } };
+  }
+  const asked = site in pending;
+  delete pending[site];
+  return {
+    on: added(sites.on, site),
+    pending,
+    ours: asked ? added(sites.ours, site) : sites.ours,
+  };
+}
+
+export function switchedOff(sites: PinSites, site: string, now: number): PinSites {
+  const pending = waiting(sites, now);
+  delete pending[site];
+  return {
+    on: sites.on.filter((on) => on !== site),
+    pending,
+    ours: sites.ours.filter((ours) => ours !== site),
+  };
+}
+
+/**
+ * Chrome granted something: the sites waiting for it that it covers are on. The grant is
+ * the switch's only where it names the site itself; one for every site came from Chrome's
+ * menu.
+ */
+export function grantedNow(
+  sites: PinSites,
+  isGranted: (site: string) => boolean,
+  isNamed: (site: string) => boolean,
+  now: number,
+): PinSites {
+  const pending = waiting(sites, now);
+  const granted = Object.keys(pending).filter(isGranted);
+  for (const site of granted) delete pending[site];
+  return {
+    on: granted.reduce(added, sites.on),
+    pending,
+    ours: granted.filter(isNamed).reduce(added, sites.ours),
+  };
+}
+
+/** Chrome took grants back, in its settings: those sites are off, until switched on again. */
+export function withoutRevoked(sites: PinSites, isGranted: (site: string) => boolean): PinSites {
+  return { ...sites, on: sites.on.filter(isGranted), ours: sites.ours.filter(isGranted) };
+}
+
+function waiting(sites: PinSites, now: number): Record<string, number> {
+  return Object.fromEntries(Object.entries(sites.pending).filter(([, until]) => until > now));
+}
+
+function added(list: string[], site: string): string[] {
+  return list.includes(site) ? list : [...list, site];
+}
