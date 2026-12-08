@@ -18,9 +18,15 @@ pub fn in_flatpak() -> bool {
 }
 
 /// The data home the host's user chose with `XDG_DATA_HOME`, from inside a Flatpak
-/// sandbox. None for the default one, `~/.local/share`, and outside a sandbox.
+/// sandbox. None when the host passed none on, or a relative one, and outside a sandbox.
 pub fn chosen_host_data_home() -> Option<PathBuf> {
     in_flatpak().then(|| chosen_on_host(set_var)).flatten()
+}
+
+/// The host's data home, from inside a Flatpak sandbox: the one its user chose, else the
+/// default, `~/.local/share`. None outside a sandbox.
+pub fn host_data_home() -> Option<PathBuf> {
+    in_flatpak().then(|| data_home_on_host(set_var)).flatten()
 }
 
 /// An environment variable; an empty one counts as unset.

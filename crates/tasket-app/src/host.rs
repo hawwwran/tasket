@@ -157,13 +157,28 @@ pub(crate) async fn run_on_host(
     args: Vec<String>,
     limit: Duration,
 ) -> Result<Output, String> {
-    let mut command = on_host(&data);
+    let data_home = paths::host_data_home();
+    let command = flatpak_on_host(&data, DataDir::chosen_by_user(), data_home.as_deref());
+    run_command(command, shown.to_owned(), args, limit).await
+}
+
+/// `flatpak-spawn` for the host's flatpak, in `data`. The session helper runs the command
+/// in its own environment, whose `XDG_DATA_HOME` may differ from the one the app was
+/// started with. The host's flatpak finds the user's installation in that data home, so
+/// the app's is passed on.
+fn flatpak_on_host(data: &Path, data_dir_chosen: bool, data_home: Option<&Path>) -> Command {
+    let mut command = on_host(data);
     // A dir the user chose, passed on to an app this starts. Only then: an app given one
     // takes it for the user's choice.
-    if DataDir::chosen_by_user() {
-        command.arg(env_arg(&data));
+    if data_dir_chosen {
+        command.arg(env_arg(data));
     }
-    run_command(command, shown.to_owned(), args, limit).await
+    if let Some(home) = data_home {
+        let mut arg = OsString::from("--env=XDG_DATA_HOME=");
+        arg.push(home);
+        command.arg(arg);
+    }
+    command
 }
 
 async fn run_command<A: AsRef<OsStr>>(
@@ -324,6 +339,21 @@ mod tests {
                 "-f",
                 "/home/u/.local/share/tasket/bin/tasket",
             ]
+        );
+        let flatpak = |data_home: Option<&str>| {
+            let data = Path::new("/home/u/.local/share/tasket");
+            args(flatpak_on_host(data, false, data_home.map(Path::new)))
+        };
+        let spawn = [
+            "flatpak-spawn",
+            "--host",
+            "--watch-bus",
+            "--directory=/home/u/.local/share/tasket",
+        ];
+        assert_eq!(flatpak(None), spawn);
+        assert_eq!(
+            flatpak(Some("/data/u")),
+            [&spawn[..], &["--env=XDG_DATA_HOME=/data/u"]].concat()
         );
     }
 }
