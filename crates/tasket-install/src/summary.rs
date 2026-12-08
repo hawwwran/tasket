@@ -16,10 +16,12 @@ pub struct CheckSummary {
     /// The version of the `tasket` that checked, which Install writes for.
     pub version: String,
     pub claude_code: ClientSummary,
-    // Codex joins here in Phase 4.
+    /// Missing from a `tasket` older than Phase 4, which knows no Codex.
+    #[serde(default)]
+    pub codex: ClientSummary,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientSummary {
     /// The client is on this machine, so the app's banner covers it.
     pub present: bool,
@@ -79,23 +81,50 @@ pub struct ServiceSummary {
 }
 
 impl Report {
-    /// `extra` lines follow the report's own: what else keeps Tasket from being set up,
-    /// such as a `tasket` of another version, which no update of the plugin mends.
-    pub fn summary(&self, set_up: bool, extra: impl IntoIterator<Item = String>) -> CheckSummary {
-        let mut lines = self.lines();
-        let reported = lines.len();
-        lines.extend(extra);
+    /// `other_version`: the `tasket` the entries would call reports another version, which
+    /// keeps every client from being set up and no update of the entries mends.
+    pub fn summary(&self, other_version: Option<String>) -> CheckSummary {
+        let fits = other_version.is_none();
+        let client = |present: bool, set_up: bool, outdated: bool, own: Vec<String>| {
+            let set_up = fits && set_up;
+            let mut lines = vec![self.tasket.describe()];
+            lines.extend(own);
+            lines.extend(other_version.clone());
+            ClientSummary {
+                present,
+                set_up,
+                outdated: fits && !set_up && outdated,
+                lines,
+            }
+        };
+        let (cc, codex) = (&self.claude_code, &self.codex);
         CheckSummary {
             version: self.version.clone(),
-            claude_code: ClientSummary {
-                present: self.claude_code.is_present(),
-                set_up,
-                outdated: !set_up
-                    && lines.len() == reported
-                    && self.claude_code.is_outdated(&self.version),
-                lines,
-            },
+            claude_code: client(
+                cc.is_present(),
+                cc.is_set_up(&self.version),
+                cc.is_outdated(&self.version),
+                self.claude_code_lines(),
+            ),
+            codex: client(
+                codex.is_present(),
+                codex.is_set_up(),
+                codex.is_outdated(),
+                codex.lines(&self.home),
+            ),
         }
+    }
+}
+
+impl CheckSummary {
+    /// Tasket is set up in each client on this machine, and there is one: what
+    /// `tasket install --check` exits with 0 for.
+    pub fn is_set_up(&self) -> bool {
+        let present: Vec<&ClientSummary> = [&self.claude_code, &self.codex]
+            .into_iter()
+            .filter(|client| client.present)
+            .collect();
+        !present.is_empty() && present.iter().all(|client| client.set_up)
     }
 }
 

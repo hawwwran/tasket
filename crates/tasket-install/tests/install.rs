@@ -1,5 +1,6 @@
 //! Check, plan and apply against a fake `claude` that keeps plugin state in memory,
-//! with two config dirs sharing one `settings.json`, as on the user's machine.
+//! with two config dirs sharing one `settings.json`, as on the user's machine; and for
+//! Codex, against a `config.toml` in the throwaway home.
 
 #![cfg(unix)]
 
@@ -12,8 +13,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tasket_install::{
     Change, ClaudeCli, ConfigDir, FilesState, InstallError, InstallOptions, PLUGIN_ID, Plan,
-    PluginState, Report, Setup, Skip, StatusLineState, TasketBinary, check, detect_config_dirs,
-    plan, removal,
+    PluginState, Report, Setup, Skip, StatusLineState, TasketBinary, check, codex_plan,
+    codex_removal, detect_config_dirs, plan, removal,
 };
 
 const VERSION: &str = "0.1.0";
@@ -173,6 +174,7 @@ fn run_check(machine: &Machine, claude: &FakeClaude, version: &str) -> Report {
         dirs: &dirs,
         claude: Some(claude),
         path_var: None,
+        codex_home: None,
     })
 }
 
@@ -474,6 +476,62 @@ fn a_dir_claude_cannot_read_is_left_alone() {
         summary.shortfall.as_deref(),
         Some("Tasket is not set up for what is left alone")
     );
+}
+
+#[test]
+fn codex_gets_tasket_and_gives_it_back() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    let config = machine.home.join(".codex/config.toml");
+    let before = run_check(&machine, &claude, VERSION);
+    assert!(!before.codex.is_present());
+    assert!(matches!(
+        codex_plan(&before).skipped.as_slice(),
+        [Skip::NoCodexHome { .. }]
+    ));
+
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let mine = "model = \"o3\"\n";
+    fs::write(&config, mine).unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(report.codex.is_present() && !report.codex.is_set_up());
+    let planned = codex_plan(&report);
+    assert_eq!(
+        descriptions(&planned, &machine.home),
+        [format!(
+            "~/.codex/config.toml: add the MCP server `tasket`, the SessionStart hook, the \
+             UserPromptSubmit hook, the Stop hook and the SessionEnd hook, calling {}",
+            machine.tasket.path().unwrap().display()
+        )]
+    );
+    planned.apply(None).unwrap();
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.codex.is_set_up(), "{:#?}", after.lines());
+    assert!(codex_plan(&after).is_empty());
+    let summary = after.summary(None);
+    assert!(summary.codex.present && summary.codex.set_up);
+    // Claude Code is there too, and not set up.
+    assert!(!summary.is_set_up());
+
+    let removing = codex_removal(&after);
+    assert_eq!(removing.changes.len(), 1);
+    removing.apply(None).unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), mine);
+    assert!(codex_removal(&run_check(&machine, &claude, VERSION)).is_empty());
+
+    // A config Codex's user broke keeps Tasket's removal from finishing only when Tasket
+    // may be in it.
+    fs::write(&config, "model = \"o3\n").unwrap();
+    let broken = codex_removal(&run_check(&machine, &claude, VERSION));
+    assert!(broken.is_empty() && broken.skipped.is_empty());
+    fs::write(&config, "[mcp_servers.tasket\n").unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+    let broken = codex_removal(&report);
+    assert!(matches!(
+        broken.skipped.as_slice(),
+        [Skip::CodexConfigUnreadable { .. }]
+    ));
+    assert!(broken.shortfall(&report).is_some());
 }
 
 #[test]

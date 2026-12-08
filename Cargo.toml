@@ -38,6 +38,8 @@ notify-rust = { version = "=4.19.0", default-features = false, features = ["z-wi
 rmcp = { version = "=3.11.0", default-features = false, features = ["macros", "server", "transport-io"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "query"] }
 tempfile = "=3.27.0"
+# Edits Codex's config.toml keeping the user's comments and layout.
+toml_edit = { version = "=0.25.20", default-features = false, features = ["parse", "display"] }
 tokio = { version = "=1.54.1", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tracing = "=0.1.44"

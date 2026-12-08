@@ -1,4 +1,5 @@
-//! Which `tasket` and `claude` binaries the integration uses (plan section 10).
+//! Which `tasket`, `claude` and `codex` binaries the integration uses, and which `tasket`
+//! a written entry runs (plan section 10).
 //!
 //! Pure apart from `from_env` and `mismatched_version`: the caller passes in `PATH`,
 //! the home dir and a test for whether a file exists, so the rules are testable
@@ -103,10 +104,63 @@ pub fn resolve_claude(
     home: &Path,
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    let name = exe("claude");
+    resolve_client("claude", path_var, home, is_file)
+}
+
+/// `codex` from `PATH`, then `~/.local/bin`.
+pub fn resolve_codex(
+    path_var: Option<&OsStr>,
+    home: &Path,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    resolve_client("codex", path_var, home, is_file)
+}
+
+fn resolve_client(
+    name: &str,
+    path_var: Option<&OsStr>,
+    home: &Path,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let name = exe(name);
     path_var
         .and_then(|var| search_path(var, &name, is_file).next())
         .or_else(|| Some(home.join(".local/bin").join(&name)).filter(|path| is_file(path)))
+}
+
+/// Whether a command's program is a `tasket`, by its file name.
+pub(crate) fn is_tasket(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|name| name == "tasket" || name == "tasket.exe")
+}
+
+/// The file a program runs from: a path as it is, a bare name from `PATH`.
+pub(crate) fn program_path(
+    program: &str,
+    path_var: Option<&OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if program.contains('/') || program.contains('\\') {
+        Some(PathBuf::from(program))
+    } else {
+        find_on_path(program, path_var, is_file)
+    }
+}
+
+/// As [`program_path`] for the first word of a command a shell runs, which expands `~/`
+/// where it is not quoted.
+pub(crate) fn shell_program_path(
+    command: &str,
+    program: &str,
+    home: &Path,
+    path_var: Option<&OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    match program.strip_prefix("~/") {
+        Some(rest) if command.trim_start().starts_with("~/") => Some(home.join(rest)),
+        _ => program_path(program, path_var, is_file),
+    }
 }
 
 /// The first `name` on `PATH`, for a bare command name in a status line.
@@ -338,5 +392,10 @@ mod tests {
             Some("/home/u/.local/bin/claude".into())
         );
         assert_eq!(resolve_claude(None, home, &files(&[])), None);
+        let is_file = files(&["/home/u/.local/bin/codex"]);
+        assert_eq!(
+            resolve_codex(Some(&path_var(&["/usr/bin"])), home, &is_file),
+            Some("/home/u/.local/bin/codex".into())
+        );
     }
 }

@@ -1,19 +1,20 @@
 //! `tasket uninstall everything`: takes Tasket off this computer, for the app's *Remove
 //! Tasket from this computer* (plan, Phase 3b), since removing a Flatpak runs no clean-up
 //! of its own. The Chrome extension's file goes first: it needs the password, and when
-//! the user does not give it nothing else has changed. Claude Code comes next, so no hook
-//! or bridge starts the server again, then the service and a server a client started,
-//! then the `tasket` the app put on the host, and with --delete-data the data dir last.
+//! the user does not give it nothing else has changed. Claude Code and Codex come next, so
+//! no hook or bridge starts the server again, then the service and a server a client
+//! started, then the `tasket` the app put on the host, and with --delete-data the data dir
+//! last.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use tasket_install::{PlanSummary, SkippedSummary, tilde};
+use tasket_install::{Integration, PlanSummary, SkippedSummary, tilde};
 use tasket_types::paths::DataDir;
 
-use crate::install::{ClaudeCodeRemoval, dry_run_status};
+use crate::install::{ClientRemoval, dry_run_status};
 use crate::output::{self, say};
 use crate::{extension, service};
 
@@ -29,7 +30,7 @@ const LEFT_ALONE: &str = "Tasket is not removed from what is left alone";
 struct Removal {
     /// None when the file could not be checked; that is left alone.
     extension: Option<extension::Removal>,
-    claude_code: ClaudeCodeRemoval,
+    clients: ClientRemoval,
     /// None when systemd cannot be read; that is left alone.
     service: Option<service::Removal>,
     data_dir: DataDir,
@@ -45,11 +46,11 @@ struct Removal {
 
 impl Removal {
     fn find(delete_data: bool) -> anyhow::Result<Self> {
-        let claude_code = ClaudeCodeRemoval::find()?;
+        let clients = ClientRemoval::find(&[Integration::ClaudeCode, Integration::Codex])?;
         // Absolute, so the lock's path matches the entries read while deleting.
-        let data = claude_code.data().clone();
+        let data = clients.data().clone();
         let data_path = data.path().to_owned();
-        let home = claude_code.home().to_owned();
+        let home = clients.home().to_owned();
         let shown = |path: &Path| tilde(path, &home);
         let mut kept = Vec::new();
         let blocking = |text: String| SkippedSummary {
@@ -80,14 +81,15 @@ impl Removal {
             }
         };
 
-        // A plugin left in Claude Code calls the host's tasket, and its files are in the
-        // data dir; a service that could not be checked, or that Tasket did not write, may
-        // run that tasket on the data dir. Both stay with any of them.
+        // A plugin left in Claude Code or entries left in Codex call the host's tasket, and
+        // the plugin's files are in the data dir; a service that could not be checked, or
+        // that Tasket did not write, may run that tasket on the data dir. Both stay with any
+        // of them.
         let service_stays = service
             .as_ref()
             .and_then(|service| service.left_alone(&home));
-        let stays_for = if claude_code.shortfall().is_some() {
-            Some("the Claude Code plugin left alone may use it")
+        let stays_for = if clients.shortfall().is_some() {
+            Some("Tasket's entries left alone in Claude Code or Codex may use it")
         } else if service.is_none() {
             Some("the server at login, not checked, may use it")
         } else if service_stays.is_some() {
@@ -152,7 +154,7 @@ impl Removal {
 
         Ok(Self {
             extension,
-            claude_code,
+            clients,
             service,
             data_dir: data,
             host_tasket,
@@ -163,13 +165,13 @@ impl Removal {
     }
 
     fn changes(&self) -> Vec<String> {
-        let home = self.claude_code.home();
+        let home = self.clients.home();
         let mut changes: Vec<String> = self
             .extension
             .iter()
             .flat_map(extension::Removal::changes)
             .collect();
-        changes.extend(self.claude_code.summary().changes);
+        changes.extend(self.clients.summary().changes);
         if let Some(service) = &self.service {
             changes.extend(service.changes(home));
         }
@@ -189,7 +191,7 @@ impl Removal {
     }
 
     fn summary(&self) -> PlanSummary {
-        let mut skipped = self.claude_code.summary().skipped;
+        let mut skipped = self.clients.summary().skipped;
         skipped.extend(self.kept.iter().cloned());
         let shortfall = skipped
             .iter()
@@ -203,17 +205,17 @@ impl Removal {
     }
 
     /// In the module doc's order. A step that fails stops the rest, so the data dir is
-    /// never deleted while a server may still hold it. Gives back Claude Code's removal,
+    /// never deleted while a server may still hold it. Gives back the clients' removal,
     /// to confirm it.
-    fn apply(self) -> anyhow::Result<ClaudeCodeRemoval> {
+    fn apply(self) -> anyhow::Result<ClientRemoval> {
         if let Some(extension) = &self.extension {
             extension
                 .apply()
                 .context("taking the extension out of Chrome")?;
         }
-        self.claude_code
+        self.clients
             .apply()
-            .context("taking Tasket out of Claude Code")?;
+            .context("taking Tasket out of Claude Code and Codex")?;
         if let Some(service) = self.service {
             service
                 .apply()
@@ -232,7 +234,7 @@ impl Removal {
                 let _ = fs::remove_dir(bin);
             }
         }
-        Ok(self.claude_code)
+        Ok(self.clients)
     }
 }
 
@@ -270,8 +272,8 @@ fn delete_data_dir(data_dir: &DataDir) -> anyhow::Result<()> {
 }
 
 /// The server's lock, taken: a server that runs or starts holds it. One can, after the
-/// service stopped: an open Claude Code session keeps its bridge and hooks until it
-/// restarts, and they start a server whenever they need one.
+/// service stopped: an open Claude Code session, or Codex's daemon, keeps its bridge and
+/// hooks until it restarts, and they start a server whenever they need one.
 fn no_server(data_dir: &DataDir, data: &Path) -> anyhow::Result<File> {
     let path = data_dir.lock();
     let file = OpenOptions::new()
@@ -283,8 +285,8 @@ fn no_server(data_dir: &DataDir, data: &Path) -> anyhow::Result<File> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => bail!(
-            "a server runs again, likely for a Claude Code session that is still open; {} \
-             stays. Restart those sessions, then run this again",
+            "a server runs again, likely for a Claude Code or Codex session that is still \
+             open; {} stays. Restart those sessions, and Codex's daemon, then run this again",
             data.display()
         ),
         Err(TryLockError::Error(err)) => {
@@ -350,15 +352,30 @@ pub(crate) fn run(options: Options) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let made = summary.changes.len();
-    let claude_code = removal.apply()?;
+    let clients = removal.apply()?;
     if summary.shortfall.is_some() {
         bail!("made the {made} changes, but {LEFT_ALONE}");
     }
-    claude_code.confirm()?;
-    say!(
-        "Done. Restart the Claude Code sessions that are open: Tasket's tools in them would \
-         start the server again."
-    );
+    clients.confirm()?;
+    let restart = match (
+        clients.changes(Integration::ClaudeCode),
+        clients.changes(Integration::Codex),
+    ) {
+        (true, true) => {
+            " Restart the Claude Code sessions that are open, and Codex's daemon with `codex \
+             app-server daemon restart`: Tasket's tools in them would start the server again."
+        }
+        (true, false) => {
+            " Restart the Claude Code sessions that are open: Tasket's tools in them would \
+             start the server again."
+        }
+        (false, true) => {
+            " Restart Codex's daemon with `codex app-server daemon restart`: Tasket's tools \
+             in it would start the server again."
+        }
+        (false, false) => "",
+    };
+    say!("Done.{restart}");
     Ok(ExitCode::SUCCESS)
 }
 

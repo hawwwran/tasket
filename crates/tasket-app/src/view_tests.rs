@@ -325,6 +325,7 @@ fn not_set_up() -> CheckSummary {
                 "  plugin: not installed".into(),
             ],
         },
+        codex: ClientSummary::default(),
     }
 }
 

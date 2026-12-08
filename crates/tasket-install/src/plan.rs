@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::binaries::TasketBinary;
 use crate::claude_cli::{self, ClaudeCli};
+use crate::codex::{self, ConfigState, Part, ServerState};
 use crate::config_dirs::ConfigDir;
 use crate::files::write_atomic;
 use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID};
@@ -29,8 +30,17 @@ pub struct Plan {
     pub changes: Vec<Change>,
     /// What the plan leaves alone, and why.
     pub skipped: Vec<Skip>,
-    /// Takes Tasket out of Claude Code, from [`removal`].
+    /// Takes Tasket out, from [`removal`] or [`codex_removal`].
     pub removes: bool,
+    pub integration: Integration,
+}
+
+/// The client a plan sets Tasket up in, or takes it out of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Integration {
+    #[default]
+    ClaudeCode,
+    Codex,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +93,19 @@ pub enum Change {
     RemovePluginFiles {
         dir: PathBuf,
     },
+    /// Puts Tasket's MCP server and hooks in Codex's `config.toml`, calling `tasket`:
+    /// `add` and `mend` are what the check found missing and what it found to differ.
+    EditCodexConfig {
+        config: PathBuf,
+        tasket: PathBuf,
+        add: Vec<Part>,
+        mend: Vec<Part>,
+    },
+    /// Takes Tasket's MCP server and hooks out of Codex's `config.toml`.
+    RemoveFromCodexConfig {
+        config: PathBuf,
+        parts: Vec<Part>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +134,19 @@ pub enum Skip {
     SettingsUnreadable {
         settings: PathBuf,
         reason: String,
+    },
+    /// No Codex home: Codex has not run yet.
+    NoCodexHome {
+        home: PathBuf,
+    },
+    CodexConfigUnreadable {
+        config: PathBuf,
+        reason: String,
+    },
+    /// An MCP server named `tasket` that runs something else.
+    CodexServerTaken {
+        config: PathBuf,
+        command: String,
     },
 }
 
@@ -250,6 +286,81 @@ pub fn removal(report: &Report) -> Plan {
     plan
 }
 
+/// What Install changes in Codex's config: one edit, which adds what is missing and mends
+/// what differs.
+pub fn codex_plan(report: &Report) -> Plan {
+    let mut plan = Plan {
+        integration: Integration::Codex,
+        ..Plan::default()
+    };
+    let Some(tasket) = report.tasket.path() else {
+        plan.skipped.push(Skip::NoTasket(report.tasket.clone()));
+        return plan;
+    };
+    let codex = &report.codex;
+    let config = codex.config_path();
+    match &codex.config {
+        ConfigState::NoHome => plan.skipped.push(Skip::NoCodexHome {
+            home: codex.home.clone(),
+        }),
+        ConfigState::Unreadable { reason, .. } => plan.skipped.push(Skip::CodexConfigUnreadable {
+            config,
+            reason: reason.clone(),
+        }),
+        ConfigState::Read {
+            server: ServerState::Taken { command },
+            ..
+        } => plan.skipped.push(Skip::CodexServerTaken {
+            config,
+            command: command.clone(),
+        }),
+        ConfigState::Read { .. } => {
+            let (add, mend) = codex.install_parts(tasket);
+            if !add.is_empty() || !mend.is_empty() {
+                plan.changes.push(Change::EditCodexConfig {
+                    config,
+                    tasket: tasket.to_path_buf(),
+                    add,
+                    mend,
+                });
+            }
+        }
+    }
+    plan
+}
+
+/// What takes Tasket out of Codex: its MCP server and hooks. An MCP server named
+/// `tasket` that runs something else is not Tasket's and stays, and so does a config that
+/// cannot be read, which holds part of Tasket only when it names it.
+pub fn codex_removal(report: &Report) -> Plan {
+    let mut plan = Plan {
+        removes: true,
+        integration: Integration::Codex,
+        ..Plan::default()
+    };
+    let codex = &report.codex;
+    let config = codex.config_path();
+    if let ConfigState::Unreadable {
+        reason,
+        mentions_tasket,
+    } = &codex.config
+    {
+        if *mentions_tasket {
+            plan.skipped.push(Skip::CodexConfigUnreadable {
+                config,
+                reason: reason.clone(),
+            });
+        }
+        return plan;
+    }
+    let parts = codex.removal_parts();
+    if !parts.is_empty() {
+        plan.changes
+            .push(Change::RemoveFromCodexConfig { config, parts });
+    }
+    plan
+}
+
 fn plugin_changes(dir: &DirReport, report: &Report, tasket: &Path, plan: &mut Plan) {
     let config_dir = &dir.dir;
     let skip_unknown = |reason: &String| Skip::Unknown {
@@ -315,6 +426,14 @@ impl Plan {
         self.changes.is_empty()
     }
 
+    /// It adds or rewrites a Codex hook, which Codex runs only once the user trusts it.
+    pub fn changes_codex_hooks(&self) -> bool {
+        self.changes.iter().any(|change| {
+            matches!(change, Change::EditCodexConfig { add, mend, .. }
+                if add.iter().chain(mend).any(|part| matches!(part, Part::Hook(_))))
+        })
+    }
+
     /// Why Tasket stays not set up once the plan is applied, as far as can be told before:
     /// a part it leaves alone, or nothing to change while `report` finds it not set up.
     /// For a removal: why part of Tasket stays.
@@ -323,9 +442,13 @@ impl Plan {
         if self.removes {
             return blocked.then_some("Tasket is not removed from what is left alone");
         }
+        let set_up = match self.integration {
+            Integration::ClaudeCode => report.claude_code.is_set_up(&report.version),
+            Integration::Codex => report.codex.is_set_up(),
+        };
         if blocked {
             Some("Tasket is not set up for what is left alone")
-        } else if self.is_empty() && !report.claude_code.is_set_up(&report.version) {
+        } else if self.is_empty() && !set_up {
             // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
             Some("Tasket is not set up in a way Install does not mend; see tasket install --check")
         } else {
@@ -448,6 +571,22 @@ impl Change {
                     tilde(dir, home)
                 )
             }
+            Self::EditCodexConfig {
+                config,
+                tasket,
+                add,
+                mend,
+            } => format!(
+                "{}: {}, calling {}",
+                tilde(config, home),
+                codex::describe_parts(&[("add", add), ("update", mend)]),
+                tasket.display()
+            ),
+            Self::RemoveFromCodexConfig { config, parts } => format!(
+                "{}: {}",
+                tilde(config, home),
+                codex::describe_parts(&[("remove", parts)])
+            ),
         }
     }
 
@@ -468,6 +607,10 @@ impl Change {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => Err(crate::io_error(dir)(err)),
                 _ => Ok(()),
             },
+            Self::EditCodexConfig { config, tasket, .. } => {
+                codex::edit(config, |doc| codex::install(doc, tasket))
+            }
+            Self::RemoveFromCodexConfig { config, .. } => codex::edit(config, codex::remove),
             Self::AddMarketplace { config_dir, .. }
             | Self::InstallPlugin { config_dir }
             | Self::UpdatePlugin { config_dir, .. }
@@ -515,7 +658,9 @@ impl Change {
             Self::WritePluginFiles { .. }
             | Self::SetStatusLine { .. }
             | Self::RemoveStatusLine { .. }
-            | Self::RemovePluginFiles { .. } => Vec::new(),
+            | Self::RemovePluginFiles { .. }
+            | Self::EditCodexConfig { .. }
+            | Self::RemoveFromCodexConfig { .. } => Vec::new(),
         }
     }
 }
@@ -554,6 +699,18 @@ impl Skip {
             Self::SettingsUnreadable { settings, reason } => format!(
                 "{}: status line left alone: {reason}",
                 tilde(settings, home)
+            ),
+            Self::NoCodexHome { home: dir } => format!(
+                "Codex: no {}; run codex once, then install again",
+                tilde(dir, home)
+            ),
+            Self::CodexConfigUnreadable { config, reason } => {
+                format!("{}: left alone: {reason}", tilde(config, home))
+            }
+            Self::CodexServerTaken { config, command } => format!(
+                "{}: left alone: its MCP server named tasket runs `{command}`; rename that one \
+                 and install again",
+                tilde(config, home)
             ),
         }
     }

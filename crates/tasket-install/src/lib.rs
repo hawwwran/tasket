@@ -14,11 +14,12 @@
 //!    for the caller to show before anything happens.
 //! 4. [`Plan::apply`] (or [`Change::apply`] one by one) carries them out.
 //!
-//! Codex joins in Phase 4, as a sibling of [`ClaudeCodeReport`] in [`Report`] and its
-//! own [`Change`] variants.
+//! For Codex it is the MCP server and the hooks in its `config.toml`: the report's
+//! [`CodexReport`], and [`codex_plan`] and [`codex_removal`] for its changes.
 
 mod binaries;
 mod claude_cli;
+mod codex;
 mod config_dirs;
 mod files;
 mod json_edit;
@@ -31,10 +32,18 @@ mod summary;
 
 use std::path::PathBuf;
 
-pub use binaries::{TasketBinary, resolve_claude};
+pub use binaries::{TasketBinary, resolve_claude, resolve_codex};
 pub use claude_cli::{ClaudeCli, SystemClaude};
+pub use codex::{
+    CodexReport, ConfigState as CodexConfigState, Entry as CodexEntry, HOME_ENV as CODEX_HOME_ENV,
+    HookEvent as CodexHookEvent, HookState as CodexHookState, Part as CodexPart,
+    ServerState as CodexServerState,
+};
 pub use config_dirs::{ConfigDir, detect_config_dirs};
-pub use plan::{ApplyError, Change, InstallOptions, Plan, Skip, plan, removal};
+pub use plan::{
+    ApplyError, Change, InstallOptions, Integration, Plan, Skip, codex_plan, codex_removal, plan,
+    removal,
+};
 pub use plugin::{FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
 pub use report::{
     ClaudeCodeReport, DirReport, InstalledPlugin, MarketplaceState, PluginState, Report, Setup,

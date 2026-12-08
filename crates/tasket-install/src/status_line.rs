@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::binaries::find_on_path;
+use crate::binaries::{is_tasket, shell_program_path};
 use crate::shell;
 
 pub(crate) const KEY: &str = "statusLine";
@@ -81,17 +81,7 @@ pub(crate) fn state(
             command: command.to_owned(),
         };
     };
-    let program = program.as_str();
-    // A shell expands `~` only where it is not quoted.
-    let tilde = command.trim_start().starts_with("~/");
-    let tasket = if let Some(rest) = program.strip_prefix("~/").filter(|_| tilde) {
-        Some(home.join(rest))
-    } else if program.contains('/') || program.contains('\\') {
-        Some(PathBuf::from(program))
-    } else {
-        find_on_path(program, path_var, is_file)
-    };
-    match tasket {
+    match shell_program_path(command, &program, home, path_var, is_file) {
         Some(tasket) if is_file(&tasket) => StatusLineState::SetUp { tasket },
         Some(tasket) => StatusLineState::Broken { tasket },
         None => StatusLineState::Broken {
@@ -105,10 +95,7 @@ pub(crate) fn state(
 fn tasket_words(command: &str) -> Option<(String, Vec<String>)> {
     let mut words = shell::split(command)?.into_iter();
     let program = words.next()?;
-    let is_tasket = Path::new(&program)
-        .file_name()
-        .is_some_and(|name| name == "tasket" || name == "tasket.exe");
-    (is_tasket && words.next()? == "statusline").then(|| (program, words.collect()))
+    (is_tasket(&program) && words.next()? == "statusline").then(|| (program, words.collect()))
 }
 
 /// The entry Tasket writes: the user's entry with `type` and `command` set, and a

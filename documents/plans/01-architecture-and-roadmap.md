@@ -483,7 +483,8 @@ needs field X" for the agent in the backend repo.
   `tasket ls`, `tasket show 14`, `tasket comment 14 "..."`, `tasket agents`,
   `tasket pause|resume Paul`, `tasket auto Paul <scope>`, `tasket open`, `tasket pair`,
   `tasket service install|uninstall`.
-- **For integrations:** `tasket mcp`, `tasket hook <event>`, `tasket statusline`,
+- **For integrations:** `tasket mcp`, `tasket hook <event> [--client codex]`,
+  `tasket statusline`,
   `tasket watch`, `tasket install claude-code|codex` (prints the changes, applies them
   after confirmation), `tasket install --check` (what is set up where), and
   `tasket uninstall claude-code|codex`, which takes out what install put in, from every
@@ -588,9 +589,9 @@ and follows `/events` in a subscription, so every view updates live.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
-  (the plugin and the status line) and in Codex (MCP entry, hooks and tool approvals in
-  `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, marked with a
-  `# tasket <version>` comment). When a part is missing, broken or written by an older
+  (the plugin and the status line) and in Codex (the MCP entry with its tools approved, and
+  the hooks, in `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, each table
+  Install adds marked with a comment). When a part is missing, broken or written by an older
   `tasket`, a banner says so and offers to install it. Install shows the changes first and
   applies them with the same code as `tasket install`; after a Codex install it says to
   restart the Codex daemon, which reads its config only at start. The app runs the host's
@@ -666,7 +667,6 @@ tasket/
   integrations/
     claude-code/              one-plugin marketplace: .claude-plugin/marketplace.json, and the
                               plugin: plugin.json, .mcp.json, hooks, skill, monitor
-    codex/                    config.toml snippets: MCP entry, hooks, tool approvals
     vite-plugin/              dev-only data-tasket-src (Phase 5)
   data/                       the launcher entry, icon and AppStream metainfo
                               (com.hawwwran.tasket.*), and install-local.sh, which puts
@@ -1186,11 +1186,38 @@ Done when, on this Zorin machine with the development install removed:
     minutes.
 - **Codex:**
   - the MCP entry in `config.toml`;
-  - the hooks for session start, user prompt submit and stop, in the same file;
+  - the hooks for session start, user prompt submit, stop and session end, in the same
+    file. Built on 2026-12-08: `tasket hook <event> --client codex` answers a Stop with
+    `decision: block` and the task as the reason, since Codex refuses fields it does not
+    know. A Codex session is an agent of its own: no process carries it across a `/clear`.
+    The session-start hook's welcome says tasks arrive when the turn ends; the `register`
+    tool's says to call `next`, as it cannot tell whether the user trusts the hooks;
   - identity from `_meta.sessionId`;
   - the status line through the MCP provider;
   - waking through `codex queue`, once a live test confirms what its source says.
-- `tasket install codex`, which the app offers as well.
+- `tasket install codex`, which the app offers as well. Built on 2026-12-08, with
+  `toml_edit`, so the user's comments and layout stay:
+  - It writes `[mcp_servers.tasket]` (`command`, `args = ["mcp"]`,
+    `default_tools_approval_mode = "approve"`) and one `[[hooks.<Event>]]` group per event.
+    Codex runs hook commands through `$SHELL -lc`, so the path is quoted for a shell.
+  - Codex keys a hook's trust by its place (`<source>:<event>:<group>:<index>`), so
+    Install appends Tasket's group after the user's and mends one of Tasket's in place,
+    which leaves the user's hooks in their places. Dropping a second one of Tasket's, or
+    Uninstall, moves the hooks after it up, and Codex asks the user to trust those again.
+    Tasket never trusts the hooks for the user: Codex asks at the next start.
+  - Uninstall, `everything` included, counts a config it cannot parse as part of Tasket
+    left behind only when the text names `tasket`, and one it cannot read at all always.
+  - Tasket's entries are told apart by their command, `tasket` as the program file name,
+    then `hook` for a hook. An MCP server named `tasket` that runs something else is left
+    alone, and Install says so.
+  - The check calls Codex present once its home exists, as Install needs only that; it
+    shows where `codex` is, from `PATH` or `~/.local/bin`. `--check` exits 0 when each
+    client present is set up.
+  - After a change Install says to restart the daemon, which reads the config only when
+    it starts. `tasket uninstall codex` takes the entries out, and `uninstall everything`
+    includes it.
+  - Verified against Codex 0.174 with a throwaway `CODEX_HOME`: `codex mcp list` lists the
+    server and `codex doctor` loads the config. Not yet tried in a live Codex session.
 
 Done when: a task assigned to an idle Claude session starts with nobody typing. A Codex
 session registers, shows its name in its status line and chains tasks.

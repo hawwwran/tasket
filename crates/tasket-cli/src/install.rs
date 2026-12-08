@@ -1,6 +1,7 @@
-//! `tasket install` and `tasket uninstall`: set up the Claude Code plugin and status line
-//! (plan section 10), or take them out again, showing every change first and making them
-//! only once the user agrees. `tasket uninstall everything` is the remove module's.
+//! `tasket install` and `tasket uninstall`: set up the Claude Code plugin and status line,
+//! or Codex's MCP server and hooks (plan section 10), or take them out again, showing every
+//! change first and making them only once the user agrees. `tasket uninstall everything`
+//! is the remove module's.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,9 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Args, ValueEnum};
 use tasket_install::{
-    Change, ClaudeCli, ConfigDir, InstallOptions, Plan, PlanSummary, Report, Setup, Skip,
-    SystemClaude, TasketBinary, check, detect_config_dirs, plan, removal,
+    CODEX_HOME_ENV, Change, ClaudeCli, ConfigDir, InstallOptions, Integration, Plan, PlanSummary,
+    Report, Setup, Skip, SystemClaude, TasketBinary, check, codex_plan, codex_removal,
+    detect_config_dirs, plan, removal,
 };
 use tasket_types::paths::DataDir;
 
@@ -24,7 +26,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[command(group(ArgGroup::new("reads").args(["check", "dry_run"])))]
 pub(crate) struct Install {
     target: Option<Target>,
-    /// Show what is set up where and change nothing. Exits with 0 when all of it is.
+    /// Show what is set up where and change nothing. Exits with 0 when Tasket is set up in
+    /// each client on this computer.
     #[arg(long)]
     check: bool,
     /// Show what Install would change, and change nothing.
@@ -36,7 +39,7 @@ pub(crate) struct Install {
     /// Only this Claude Code config dir, instead of every one found.
     #[arg(long, value_name = "DIR")]
     config_dir: Option<PathBuf>,
-    /// Replace another tool's status line with Tasket's.
+    /// Replace another tool's Claude Code status line with Tasket's.
     #[arg(long, conflicts_with = "check")]
     replace_status_line: bool,
     /// Apply the changes without asking.
@@ -61,11 +64,13 @@ pub(crate) struct Uninstall {
     yes: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Target {
     /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
     /// config dir.
     ClaudeCode,
+    /// The MCP server and the hooks in Codex's config.toml, in $CODEX_HOME or ~/.codex.
+    Codex,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -73,6 +78,8 @@ enum UninstallTarget {
     /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
     /// config dir.
     ClaudeCode,
+    /// The MCP server and the hooks in Codex's config.toml.
+    Codex,
     /// All Tasket set up on this computer: Claude Code, the service, a running server and
     /// the `tasket` the app put on the host. The data dir stays without --delete-data.
     Everything,
@@ -87,11 +94,14 @@ struct Machine {
     claude: Option<SystemClaude>,
     dirs: Vec<ConfigDir>,
     path_var: Option<OsString>,
+    codex_home: Option<OsString>,
 }
 
 impl Machine {
-    /// `config_dir` limits it to that Claude Code config dir.
-    fn find(config_dir: Option<&Path>) -> anyhow::Result<Self> {
+    /// `config_dir` limits it to that Claude Code config dir. Without `claude_code` it
+    /// looks for no Claude Code at all, so a change to Codex does not wait for `claude` or
+    /// fail on its config dirs.
+    fn find(config_dir: Option<&Path>, claude_code: bool) -> anyhow::Result<Self> {
         // The same source as `DataDir`'s default, so `HOME` moves both unless
         // `TASKET_DATA_DIR` is set.
         let home = directories::BaseDirs::new()
@@ -102,6 +112,7 @@ impl Machine {
         let data = DataDir::at(std::path::absolute(data.path()).context("resolving the data dir")?);
         let exe = std::env::current_exe().ok();
         let dirs = match config_dir {
+            _ if !claude_code => Vec::new(),
             Some(dir) => {
                 let dir = std::path::absolute(dir).context("resolving --config-dir")?;
                 let dir = ConfigDir::new(dir, &home);
@@ -116,8 +127,9 @@ impl Machine {
         };
         Ok(Self {
             tasket: TasketBinary::from_env(exe.as_deref()),
-            claude: SystemClaude::from_env(&home),
+            claude: SystemClaude::from_env(&home).filter(|_| claude_code),
             path_var: std::env::var_os("PATH"),
+            codex_home: std::env::var_os(CODEX_HOME_ENV),
             home,
             data,
             exe,
@@ -138,17 +150,18 @@ impl Machine {
             dirs: &self.dirs,
             claude: self.claude(),
             path_var: self.path_var.as_deref(),
+            codex_home: self.codex_home.as_deref(),
         }
     }
 
-    /// Makes the changes, or says how far they got.
-    fn apply(&self, planned: &Plan) -> anyhow::Result<()> {
+    /// Makes the changes, or says how far they got. `before` were made already, of
+    /// `total` in all, as the user saw them numbered.
+    fn apply(&self, planned: &Plan, before: usize, total: usize) -> anyhow::Result<()> {
         if let Err(failed) = planned.apply(self.claude()) {
+            let done = before + failed.done;
             bail!(
-                "made {} of {} changes; change {} failed: {}",
-                failed.done,
-                planned.changes.len(),
-                failed.done + 1,
+                "made {done} of {total} changes; change {} failed: {}",
+                done + 1,
                 failed.error
             );
         }
@@ -157,7 +170,18 @@ impl Machine {
 }
 
 pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
-    let machine = Machine::find(args.config_dir.as_deref())?;
+    if args.target == Some(Target::Codex) {
+        if args.config_dir.is_some() {
+            bail!("--config-dir goes with claude-code");
+        }
+        if args.replace_status_line {
+            bail!("--replace-status-line goes with claude-code");
+        }
+    }
+    let machine = Machine::find(
+        args.config_dir.as_deref(),
+        args.target != Some(Target::Codex),
+    )?;
     let (home, tasket) = (&machine.home, &machine.tasket);
     let setup = machine.setup();
     let report = check(&setup);
@@ -166,18 +190,16 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         .zip(tasket.mismatched_version(machine.exe.as_deref(), VERSION));
 
     if args.check {
-        let set_up = mismatch.is_none() && report.claude_code.is_set_up(VERSION);
         let other_version = mismatch.as_ref().map(|(path, reported)| {
             format!(
                 "{} reports version {reported}, not {VERSION} like this tasket",
                 path.display()
             )
         });
+        let summary = report.summary(other_version.clone());
+        let set_up = summary.is_set_up();
         if args.json {
-            say!(
-                "{}",
-                serde_json::to_string(&report.summary(set_up, other_version))?
-            );
+            say!("{}", serde_json::to_string(&summary)?);
         } else {
             for line in report.lines().into_iter().chain(other_version) {
                 say!("{line}");
@@ -190,19 +212,25 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         });
     }
 
+    let Some(target) = args.target else {
+        bail!("give a client to install for, or --check");
+    };
     if let Some((path, reported)) = mismatch {
         bail!(
-            "the plugin would call {}, which reports version {reported}, not {VERSION} like \
-             this tasket; put this one on PATH first, or install with that one",
+            "Tasket's entries would call {}, which reports version {reported}, not {VERSION} \
+             like this tasket; put this one on PATH first, or install with that one",
             path.display()
         );
     }
-    let planned = plan(
-        &report,
-        InstallOptions {
-            replace_taken_status_line: args.replace_status_line,
-        },
-    );
+    let planned = match target {
+        Target::ClaudeCode => plan(
+            &report,
+            InstallOptions {
+                replace_taken_status_line: args.replace_status_line,
+            },
+        ),
+        Target::Codex => codex_plan(&report),
+    };
     let shortfall = planned.shortfall(&report);
     if args.dry_run {
         if args.json {
@@ -240,34 +268,64 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         data.create()
             .with_context(|| format!("creating {}", data.path().display()))?;
     }
-    machine.apply(&planned)?;
+    machine.apply(&planned, 0, planned.changes.len())?;
     if let Some(why) = shortfall {
         bail!("made the {} changes, but {why}", planned.changes.len());
     }
     // The plan leaves alone what reinstalling does not mend, as for an empty plan above.
-    if !check(&setup).claude_code.is_set_up(VERSION) {
+    let after = check(&setup);
+    let set_up = match target {
+        Target::ClaudeCode => after.claude_code.is_set_up(VERSION),
+        Target::Codex => after.codex.is_set_up(),
+    };
+    if !set_up {
         bail!(
             "made the {} changes, but Tasket is still not set up; see tasket install --check",
             planned.changes.len()
         );
     }
-    say!("Done. Claude Code sessions load the plugin when they start, or after /reload-plugins.");
+    match target {
+        Target::ClaudeCode => say!(
+            "Done. Claude Code sessions load the plugin when they start, or after \
+             /reload-plugins."
+        ),
+        // The daemon the TUI runs on reads config.toml only when it starts (Phase 0
+        // results, spike 4), and Codex runs no hook the user has not trusted.
+        // One line: the app shows the last.
+        Target::Codex => {
+            let hooks = planned.changes_codex_hooks();
+            say!(
+                "Done. Codex reads its config when its daemon starts: once no Codex session is \
+                 working, run `codex app-server daemon restart`.{}",
+                if hooks {
+                    " The next Codex session asks you to trust Tasket's hooks; it runs them \
+                     only once you do."
+                } else {
+                    ""
+                }
+            );
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
-    if args.target == UninstallTarget::Everything {
-        return crate::remove::run(crate::remove::Options {
-            dry_run: args.dry_run,
-            json: args.json,
-            yes: args.yes,
-            delete_data: args.delete_data,
-        });
-    }
+    let integration = match args.target {
+        UninstallTarget::Everything => {
+            return crate::remove::run(crate::remove::Options {
+                dry_run: args.dry_run,
+                json: args.json,
+                yes: args.yes,
+                delete_data: args.delete_data,
+            });
+        }
+        UninstallTarget::ClaudeCode => Integration::ClaudeCode,
+        UninstallTarget::Codex => Integration::Codex,
+    };
     if args.delete_data {
         bail!("--delete-data goes with everything");
     }
-    let removing = ClaudeCodeRemoval::find()?;
+    let removing = ClientRemoval::find(&[integration])?;
     let shortfall = removing.shortfall();
     if args.dry_run {
         if args.json {
@@ -296,27 +354,41 @@ pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
     }
     removing.apply()?;
     removing.confirm()?;
-    say!("Done. Restart the Claude Code sessions that are open, or run /reload-plugins in them.");
+    match integration {
+        Integration::ClaudeCode => say!(
+            "Done. Restart the Claude Code sessions that are open, or run /reload-plugins in \
+             them."
+        ),
+        // As after an install: the daemon keeps the config it started with.
+        Integration::Codex => say!(
+            "Done. Codex keeps Tasket's server until its daemon restarts: once no Codex \
+             session is working, run `codex app-server daemon restart`."
+        ),
+    }
     Ok(ExitCode::SUCCESS)
 }
 
-/// Taking Tasket out of Claude Code, as worked out for this machine.
-pub(crate) struct ClaudeCodeRemoval {
+/// Taking Tasket out of clients, as worked out for this machine from one check.
+pub(crate) struct ClientRemoval {
     machine: Machine,
     report: Report,
-    plan: Plan,
+    /// One per client, in the order they are applied.
+    plans: Vec<Plan>,
 }
 
-impl ClaudeCodeRemoval {
-    pub(crate) fn find() -> anyhow::Result<Self> {
+impl ClientRemoval {
+    pub(crate) fn find(integrations: &[Integration]) -> anyhow::Result<Self> {
         // Every config dir: they share the plugin's files and may share a settings.json.
-        let machine = Machine::find(None)?;
+        let machine = Machine::find(None, integrations.contains(&Integration::ClaudeCode))?;
         let report = check(&machine.setup());
-        let plan = removal(&report);
+        let plans = integrations
+            .iter()
+            .map(|&integration| removing(integration, &report))
+            .collect();
         Ok(Self {
             machine,
             report,
-            plan,
+            plans,
         })
     }
 
@@ -330,41 +402,96 @@ impl ClaudeCodeRemoval {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.plan.is_empty()
+        self.plans.iter().all(Plan::is_empty)
     }
 
-    /// Why part of Tasket stays in Claude Code after the changes, when it does.
+    /// Whether it changes anything in this client.
+    pub(crate) fn changes(&self, integration: Integration) -> bool {
+        self.plans
+            .iter()
+            .any(|plan| plan.integration == integration && !plan.is_empty())
+    }
+
+    /// Why part of Tasket stays in a client after the changes, when it does.
     pub(crate) fn shortfall(&self) -> Option<&str> {
-        self.plan.shortfall(&self.report)
+        self.plans
+            .iter()
+            .find_map(|plan| plan.shortfall(&self.report))
     }
 
     pub(crate) fn summary(&self) -> PlanSummary {
-        self.plan.summary(&self.report)
+        let mut summary = PlanSummary {
+            changes: Vec::new(),
+            skipped: Vec::new(),
+            shortfall: self.shortfall().map(str::to_owned),
+        };
+        for plan in &self.plans {
+            let part = plan.summary(&self.report);
+            summary.changes.extend(part.changes);
+            summary.skipped.extend(part.skipped);
+        }
+        summary
     }
 
     pub(crate) fn show(&self) {
-        show(&self.plan, self.home());
+        let all = Plan {
+            changes: self
+                .plans
+                .iter()
+                .flat_map(|plan| plan.changes.clone())
+                .collect(),
+            skipped: self
+                .plans
+                .iter()
+                .flat_map(|plan| plan.skipped.clone())
+                .collect(),
+            ..Plan::default()
+        };
+        show(&all, self.home());
     }
 
     pub(crate) fn apply(&self) -> anyhow::Result<()> {
-        self.machine.apply(&self.plan)
+        let total = self.plans.iter().map(|plan| plan.changes.len()).sum();
+        let mut before = 0;
+        for plan in &self.plans {
+            self.machine.apply(plan, before, total)?;
+            before += plan.changes.len();
+        }
+        Ok(())
     }
 
-    /// After [`Self::apply`]: fails unless no part of Tasket is left in Claude Code.
+    /// After [`Self::apply`]: fails unless no part of Tasket is left in the clients.
     pub(crate) fn confirm(&self) -> anyhow::Result<()> {
-        let made = self.plan.changes.len();
+        let made: usize = self.plans.iter().map(|plan| plan.changes.len()).sum();
         if let Some(why) = self.shortfall() {
             bail!("made the {made} changes, but {why}");
         }
         let after = check(&self.machine.setup());
-        let again = removal(&after);
-        if !again.is_empty() || again.shortfall(&after).is_some() {
-            bail!(
-                "made the {made} changes, but Tasket is still in Claude Code; see tasket install \
-                 --check"
-            );
+        for plan in &self.plans {
+            let again = removing(plan.integration, &after);
+            if !again.is_empty() || again.shortfall(&after).is_some() {
+                bail!(
+                    "made the {made} changes, but Tasket is still in {}; see tasket install \
+                     --check",
+                    client_name(plan.integration)
+                );
+            }
         }
         Ok(())
+    }
+}
+
+fn client_name(integration: Integration) -> &'static str {
+    match integration {
+        Integration::ClaudeCode => "Claude Code",
+        Integration::Codex => "Codex",
+    }
+}
+
+fn removing(integration: Integration, report: &Report) -> Plan {
+    match integration {
+        Integration::ClaudeCode => removal(report),
+        Integration::Codex => codex_removal(report),
     }
 }
 
@@ -420,7 +547,9 @@ mod tests {
         assert!(!parses(&[]));
         assert!(!parses(&["--check", "claude-code"]));
         assert!(!parses(&["--check", "--yes"]));
-        assert!(!parses(&["codex"]));
+        assert!(parses(&["codex", "--dry-run", "--json"]));
+        assert!(!parses(&["--check", "codex"]));
+        assert!(!parses(&["cursor"]));
         assert!(parses(&["--check", "--json"]));
         assert!(parses(&["claude-code", "--dry-run", "--json"]));
         assert!(parses(&[
@@ -439,6 +568,7 @@ mod tests {
             |args: &[&str]| Cli::try_parse_from(["tasket", "uninstall"].iter().chain(args)).is_ok();
         assert!(parses(&["claude-code"]));
         assert!(parses(&["claude-code", "--yes"]));
+        assert!(parses(&["codex", "--dry-run", "--json"]));
         assert!(!parses(&["claude-code", "--config-dir", "/tmp/x"]));
         assert!(parses(&["claude-code", "--dry-run", "--json"]));
         assert!(!parses(&[]));

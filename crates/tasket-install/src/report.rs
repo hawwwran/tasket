@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::binaries::TasketBinary;
 use crate::claude_cli::{self, ClaudeCli, ListedPlugin};
+use crate::codex::{self, CodexReport};
 use crate::config_dirs::ConfigDir;
 use crate::files::{identity, resolve_links};
 use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
@@ -27,8 +28,10 @@ pub struct Setup<'a> {
     pub dirs: &'a [ConfigDir],
     /// `None` when `claude` was not found; the plugin's state is then unknown.
     pub claude: Option<&'a dyn ClaudeCli>,
-    /// `PATH`, to find the `tasket` of a status line that names no dir.
+    /// `PATH`, to find `codex`, and the `tasket` of an entry that names no dir.
     pub path_var: Option<&'a OsStr>,
+    /// `CODEX_HOME`, where Codex keeps its config when it is not `~/.codex`.
+    pub codex_home: Option<&'a OsStr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,7 +40,7 @@ pub struct Report {
     pub version: String,
     pub tasket: TasketBinary,
     pub claude_code: ClaudeCodeReport,
-    // Codex joins here in Phase 4.
+    pub codex: CodexReport,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -207,9 +210,16 @@ impl ClaudeCodeReport {
 impl Report {
     /// The report as lines of text, for the CLI.
     pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![self.tasket.describe()];
+        lines.extend(self.claude_code_lines());
+        lines.extend(self.codex.lines(&self.home));
+        lines
+    }
+
+    pub(crate) fn claude_code_lines(&self) -> Vec<String> {
         let home = &self.home;
         let cc = &self.claude_code;
-        let mut lines = vec![self.tasket.describe()];
+        let mut lines = Vec::new();
         lines.push(match &cc.claude {
             Some(claude) => format!("claude: {}", claude.display()),
             None => "claude: not found on PATH or in ~/.local/bin".to_owned(),
@@ -270,6 +280,7 @@ pub fn check(setup: &Setup) -> Report {
             dirs,
             status_lines,
         },
+        codex: codex::check(setup.home, setup.codex_home, setup.path_var, &is_file),
     }
 }
 
