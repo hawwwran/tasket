@@ -120,6 +120,7 @@ pub(crate) enum Shortcut {
 
 const LOAD_RETRY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(30);
+const CODE_TICK: Duration = Duration::from_secs(1);
 
 impl App {
     /// `host` checks and installs the integrations, or says why it cannot.
@@ -192,6 +193,10 @@ impl App {
             subscriptions.push(
                 iced::time::every(update::EVERY).map(|_| Message::Update(update::Message::Check)),
             );
+        }
+        // So that a pairing code is taken down as it expires.
+        if self.integrations.code_live() {
+            subscriptions.push(iced::time::every(CODE_TICK).map(|_| Message::Tick));
         }
         Subscription::batch(subscriptions)
     }

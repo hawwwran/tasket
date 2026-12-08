@@ -573,6 +573,12 @@ impl State {
         })
     }
 
+    /// A pairing code is shown that has not expired yet.
+    pub(crate) fn code_live(&self) -> bool {
+        matches!(&self.pairing, Pairing::Code(code, issued)
+            if issued.elapsed() < Duration::from_secs(code.expires_in))
+    }
+
     /// Shown above the other screens while a part is not set up.
     pub(crate) fn banner(&self) -> Option<Element<'_, AppMessage>> {
         let mut banner = Column::new().spacing(4);
@@ -834,7 +840,7 @@ impl State {
         );
         match &self.pairing {
             Pairing::None | Pairing::Asking(_) => {}
-            // The view is drawn again at least every half minute.
+            // Drawn again each second while the code is live: see `code_live`.
             Pairing::Code(code, issued)
                 if issued.elapsed() >= Duration::from_secs(code.expires_in) =>
             {
