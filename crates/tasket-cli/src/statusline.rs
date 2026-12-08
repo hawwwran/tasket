@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use tasket_client::Client;
+use tasket_mcp::brief;
 use tasket_types::paths::DataDir;
 use tasket_types::{AgentView, Client as Kind};
 
@@ -53,33 +54,10 @@ pub(crate) async fn line(data: &DataDir) -> String {
 
 /// `Tasket  Paul · working on shop-web · 2 queued · #14 in progress`
 fn render(view: &AgentView) -> String {
-    let agent = &view.agent;
-    let mut parts = vec![format!("{BOLD}{}{RESET}", printable(&agent.name))];
-    if let Some(note) = &agent.note {
-        parts.push(printable(note));
-    }
-    if view.queued > 0 {
-        parts.push(format!("{} queued", view.queued));
-    }
-    if let Some(task) = &view.current {
-        parts.push(format!("#{} in progress", task.id));
-    }
-    if view.questions > 0 {
-        let noun = if view.questions == 1 {
-            "question"
-        } else {
-            "questions"
-        };
-        parts.push(format!("{} {noun} for you", view.questions));
-    }
-    if agent.paused {
-        parts.push("paused".into());
-    }
+    let mut parts = vec![format!(
+        "{BOLD}{}{RESET}",
+        brief::printable(&view.agent.name)
+    )];
+    parts.extend(brief::status_parts(view));
     format!("{DIM}Tasket{RESET}  {}", parts.join(" · "))
-}
-
-/// Agents write their notes, and a newline or an escape sequence in one would break
-/// the row or drive the terminal.
-fn printable(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).collect()
 }

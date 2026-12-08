@@ -180,6 +180,19 @@ impl TasketApi for Bridge {
         }
     }
 
+    /// Codex's status line asks this every second, with no tool call to come between, so
+    /// a server that went away is looked for again here; one is never started for it.
+    async fn agent_by_session(&self, kind: Kind, session: &str) -> ApiResult<Option<AgentView>> {
+        match self.client().agent_by_session(kind, session).await {
+            Err(err) if unreachable(&err) => {
+                let fresh = Client::connect(&self.data).await.map_err(failed)?;
+                *self.client.lock().unwrap_or_else(PoisonError::into_inner) = fresh.clone();
+                fresh.agent_by_session(kind, session).await.map_err(failed)
+            }
+            found => found.map_err(failed),
+        }
+    }
+
     async fn agents(&self) -> ApiResult<Vec<AgentView>> {
         self.client()
             .agents(&AgentQuery::default())

@@ -1194,7 +1194,15 @@ Done when, on this Zorin machine with the development install removed:
     The session-start hook's welcome says tasks arrive when the turn ends; the `register`
     tool's says to call `next`, as it cannot tell whether the user trusts the hooks;
   - identity from `_meta.sessionId`;
-  - the status line through the MCP provider;
+  - the status line through the MCP provider. Built on 2026-12-08: the `register` tool,
+    titled "Tasket", advertises `ui://tasket/statusline`, and the bridge answers each read
+    with the line Claude Code shows, the name in bold. A read always gets an answer within
+    half a second (`Tasket` before the agent registers, `Tasket offline` without a server),
+    since the first failed or late read stops Codex reading until the provider is picked
+    again. The snapshot's thread id is the agent's session for a root thread; a subagent
+    thread maps to its root through the tool calls, which carry both ids. The user turns
+    on "Custom status line" in `/experimental`, restarts Codex and picks Tasket in
+    `/statusline`. Tried over stdio as Codex sends the read; not yet in a live Codex;
   - waking through `codex queue`, once a live test confirms what its source says.
 - `tasket install codex`, which the app offers as well, in a Codex section of the
   integrations view and in the banner. Built on 2026-12-08, with

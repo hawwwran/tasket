@@ -295,6 +295,40 @@ pub fn wake(task: &TaskBrief) -> String {
     )
 }
 
+/// What a status line shows after the agent's name, in Claude Code and in Codex alike:
+/// `working on shop-web`, `2 queued`, `#14 in progress`, `1 question for you`, `paused`.
+pub fn status_parts(view: &AgentView) -> Vec<String> {
+    let agent = &view.agent;
+    let mut parts = Vec::new();
+    if let Some(note) = &agent.note {
+        parts.push(printable(note));
+    }
+    if view.queued > 0 {
+        parts.push(format!("{} queued", view.queued));
+    }
+    if let Some(task) = &view.current {
+        parts.push(format!("#{} in progress", task.id));
+    }
+    if view.questions > 0 {
+        let noun = if view.questions == 1 {
+            "question"
+        } else {
+            "questions"
+        };
+        parts.push(format!("{} {noun} for you", view.questions));
+    }
+    if agent.paused {
+        parts.push("paused".into());
+    }
+    parts
+}
+
+/// Agents write their notes, and a newline or an escape sequence in one would break a
+/// status line or drive the terminal.
+pub fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// One line per agent for the `agents` tool.
 pub fn agent_line(view: &AgentView) -> String {
     let agent = &view.agent;

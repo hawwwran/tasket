@@ -4,23 +4,28 @@
 
 pub mod brief;
 mod params;
+mod statusline;
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, RequestMetaObject, ServerCapabilities,
-    ServerConfig,
+    CallToolResult, ContentBlock, Implementation, JsonObject, ReadResourceRequestParams,
+    ReadResourceResponse, RequestMetaObject, ServerCapabilities, ServerConfig,
 };
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use tasket_types::{
-    AgentId, AgentPatch, AgentView, AttachmentId, Claim, Complete, NewComment, NewTask,
+    AgentId, AgentPatch, AgentView, AttachmentId, Claim, Client, Complete, NewComment, NewTask,
     NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus,
 };
+
+use statusline::Seen;
 
 use params::{
     CommentParams, CompleteParams, CreateParams, NextParams, NoteParams, TaskParams, TasksParams,
@@ -44,6 +49,12 @@ pub struct Call {
 pub trait TasketApi: Send + Sync + 'static {
     /// The agent making the call, registered first when it is new.
     fn caller(&self, call: &Call) -> impl Future<Output = ApiResult<AgentView>> + Send;
+    /// The agent of a client's session, if it registered. Registers nobody.
+    fn agent_by_session(
+        &self,
+        client: Client,
+        session: &str,
+    ) -> impl Future<Output = ApiResult<Option<AgentView>>> + Send;
     fn agents(&self) -> impl Future<Output = ApiResult<Vec<AgentView>>> + Send;
     fn agent_by_name(&self, name: &str) -> impl Future<Output = ApiResult<AgentView>> + Send;
     fn update_agent(
@@ -80,6 +91,9 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
 pub struct TasketTools<A> {
     api: Arc<A>,
     tool_router: ToolRouter<Self>,
+    /// Codex's subagent threads, each with its root's session, as their tool calls name
+    /// both: the status line of a thread names only the thread.
+    sessions: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl<A> Clone for TasketTools<A> {
@@ -87,9 +101,14 @@ impl<A> Clone for TasketTools<A> {
         Self {
             api: Arc::clone(&self.api),
             tool_router: self.tool_router.clone(),
+            sessions: Arc::clone(&self.sessions),
         }
     }
 }
+
+/// More subagent threads than one bridge should see; past it the oldest are forgotten
+/// all at once, and a thread that calls a tool again is learned again.
+const THREADS_KEPT: usize = 1024;
 
 type ToolResult = Result<CallToolResult, ErrorData>;
 
@@ -101,13 +120,8 @@ fn reply(outcome: ApiResult<String>) -> ToolResult {
     })
 }
 
-fn call_of(meta: &RequestMetaObject) -> Call {
-    Call {
-        session_id: meta
-            .get("sessionId")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-    }
+fn meta_str<'a>(meta: &'a RequestMetaObject, key: &str) -> Option<&'a str> {
+    meta.get(key).and_then(serde_json::Value::as_str)
 }
 
 // Every tool resolves its caller first, even when the answer does not depend on who
@@ -119,20 +133,19 @@ impl<A: TasketApi> TasketTools<A> {
         Self {
             api: Arc::new(api),
             tool_router: Self::tool_router(),
+            sessions: Arc::default(),
         }
     }
 
+    // It also offers Codex's status line, which Codex's picker lists under this title.
     #[tool(
+        title = "Tasket",
         description = "Register with Tasket, or look up who you are: your agent name and how \
-                       tasks reach you. Safe to call again."
+                       tasks reach you. Safe to call again.",
+        meta = statusline::advertisement()
     )]
     async fn register(&self, meta: RequestMetaObject) -> ToolResult {
-        reply(
-            self.api
-                .caller(&call_of(&meta))
-                .await
-                .map(|me| brief::welcome(&me, false)),
-        )
+        reply(self.me(&meta).await.map(|me| brief::welcome(&me, false)))
     }
 
     #[tool(description = "Set the one-line note others see on what you work on.")]
@@ -298,7 +311,48 @@ impl<A: TasketApi> TasketTools<A> {
 
 impl<A: TasketApi> TasketTools<A> {
     async fn me(&self, meta: &RequestMetaObject) -> ApiResult<AgentView> {
-        self.api.caller(&call_of(meta)).await
+        self.api.caller(&self.call_of(meta)).await
+    }
+
+    /// Who makes the call, as its `_meta` says. A Codex subagent's thread is learned on
+    /// the way, for its status line.
+    fn call_of(&self, meta: &RequestMetaObject) -> Call {
+        let session_id = meta_str(meta, "sessionId");
+        if let (Some(session), Some(thread)) = (session_id, meta_str(meta, "threadId"))
+            && session != thread
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            if sessions.len() >= THREADS_KEPT && !sessions.contains_key(thread) {
+                sessions.clear();
+            }
+            sessions.insert(thread.to_owned(), session.to_owned());
+        }
+        Call {
+            session_id: session_id.map(str::to_owned),
+        }
+    }
+
+    /// Codex's status line for the thread it shows; an answer every time.
+    async fn status_line(&self, meta: &JsonObject) -> ReadResourceResponse {
+        let seen = match statusline::thread(meta) {
+            None => Seen::Unknown,
+            Some(thread) => {
+                let session = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(thread)
+                    .cloned()
+                    .unwrap_or_else(|| thread.to_owned());
+                let lookup = self.api.agent_by_session(Client::Codex, &session);
+                match tokio::time::timeout(statusline::BUDGET, lookup).await {
+                    Ok(Ok(Some(view))) => Seen::Agent(Box::new(view)),
+                    Ok(Ok(None)) => Seen::Unknown,
+                    Ok(Err(_)) | Err(_) => Seen::Offline,
+                }
+            }
+        };
+        statusline::answer(&seen).into()
     }
 
     async fn patch_me(&self, meta: &RequestMetaObject, patch: AgentPatch) -> ApiResult<AgentView> {
@@ -476,9 +530,31 @@ impl<A: TasketApi> TasketTools<A> {
 #[tool_handler]
 impl<A: TasketApi> ServerHandler for TasketTools<A> {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("tasket", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
+    }
+
+    // The status line is the only resource. It is not listed: only Codex reads it, from
+    // the `register` tool's advertisement.
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != statusline::URI {
+            return Err(ErrorData::resource_not_found(
+                format!("no resource {}", request.uri),
+                None,
+            ));
+        }
+        // The request's own `_meta`, or the context's, wherever rmcp left it.
+        let meta = request.meta.unwrap_or(context.meta);
+        Ok(self.status_line(&meta.0.0).await)
     }
 }
 
