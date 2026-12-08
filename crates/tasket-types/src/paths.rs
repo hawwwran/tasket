@@ -17,9 +17,10 @@ pub fn in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
 }
 
-/// The host's `XDG_DATA_HOME`, from inside a Flatpak sandbox; None outside one.
-pub fn host_data_home() -> Option<PathBuf> {
-    in_flatpak().then(|| data_home_on_host(set_var)).flatten()
+/// The data home the host's user chose with `XDG_DATA_HOME`, from inside a Flatpak
+/// sandbox. None for the default one, `~/.local/share`, and outside a sandbox.
+pub fn chosen_host_data_home() -> Option<PathBuf> {
+    in_flatpak().then(|| chosen_on_host(set_var)).flatten()
 }
 
 /// An environment variable; an empty one counts as unset.
@@ -27,13 +28,16 @@ fn set_var(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty())
 }
 
+fn data_home_on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    chosen_on_host(&var).or_else(|| Some(PathBuf::from(var("HOME")?).join(".local/share")))
+}
+
 /// The sandbox's own `XDG_DATA_HOME` points into `~/.var/app`. Flatpak passes the host's on
 /// as `HOST_XDG_DATA_HOME` when the host sets one.
-fn data_home_on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn chosen_on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     var("HOST_XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .or_else(|| Some(PathBuf::from(var("HOME")?).join(".local/share")))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -272,6 +276,7 @@ mod tests {
             Some(DataDir::at("/home/u/.local/share/tasket"))
         );
         assert_eq!(DataDir::on_host(env(&[])), None);
+        assert_eq!(chosen_on_host(env(&[("HOME", "/home/u")])), None);
     }
 
     #[cfg(unix)]

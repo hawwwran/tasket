@@ -46,8 +46,8 @@ impl Running {
         if !tasket_types::paths::in_flatpak() {
             return None;
         }
-        // Flatpak's user installation is in the host's data home.
-        let user = tasket_types::paths::host_data_home().map(|home| home.join("flatpak"));
+        // Flatpak's user installation is in the host's data home, when its user chose one.
+        let user = tasket_types::paths::chosen_host_data_home().map(|home| home.join("flatpak"));
         Self::parse(
             &std::fs::read_to_string("/.flatpak-info").ok()?,
             user.as_deref(),
@@ -73,11 +73,14 @@ impl Running {
             }
         }
         let path = path?;
+        // In the data home the user chose, else in the default one, wherever HOME is.
+        let in_user = match user {
+            Some(user) => Path::new(path).starts_with(user),
+            None => path.contains("/.local/share/flatpak/"),
+        };
         let scope = if path.starts_with("/var/lib/flatpak/") {
             "--system"
-        } else if path.contains("/.local/share/flatpak/")
-            || user.is_some_and(|user| Path::new(path).starts_with(user))
-        {
+        } else if in_user {
             "--user"
         } else {
             return None;
@@ -419,6 +422,8 @@ mod tests {
         assert_eq!(Running::parse(&chosen, data_home).unwrap().scope, "--user");
         let elsewhere = INFO.replace("/var/lib/flatpak/", "/mnt/extra/flatpak/");
         assert_eq!(Running::parse(&elsewhere, data_home), None);
+        // The default place is another installation once the data home is elsewhere.
+        assert_eq!(Running::parse(&user, data_home), None);
     }
 
     #[test]
