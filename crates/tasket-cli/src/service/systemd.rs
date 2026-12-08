@@ -154,34 +154,58 @@ pub(super) struct Removal {
     link: PathBuf,
     linked: bool,
     current: Current,
-    /// For `everything`: the file systemd loads a unit of Tasket's name from, when that is
-    /// not the one `install` writes. What it runs is not known, and it is not Tasket's to
-    /// remove.
-    foreign: Option<PathBuf>,
+    /// For `everything`: why the service is left alone, when it is.
+    stays: Option<Stays>,
     /// For `everything`: the data dir of a server a client started, which goes too.
     every_server: Option<DataDir>,
     /// That server's pid when the removal was worked out, to show.
     client_server: Option<u32>,
 }
 
+/// A service `tasket uninstall everything` leaves alone, and with it the host's tasket and
+/// the data dir it may run.
+enum Stays {
+    /// A unit of Tasket's name that systemd loads from a file `install` did not write:
+    /// what it runs is not known, and it is not Tasket's to remove.
+    Foreign(PathBuf),
+    /// No systemd runs here, yet Tasket's unit or link is in place: a machine that shares
+    /// this home may start it. Only those two are looked for; a unit of Tasket's name in
+    /// another of systemd's folders, which only systemd could name, goes unseen.
+    Unseen,
+}
+
+fn leave_alone(current: &Current, path: &Path, linked: bool, systemd: bool) -> Option<Stays> {
+    if systemd {
+        foreign(current.fragment.as_deref(), path).map(Stays::Foreign)
+    } else {
+        (current.unit.is_some() || linked).then_some(Stays::Unseen)
+    }
+}
+
 /// `everything`, for `tasket uninstall everything`, which removes the host's tasket and
 /// the data dir next: also stops a server a client started, rather than leaving it to
-/// run, and leaves alone a unit of Tasket's name loaded from another file, which may run
-/// them.
+/// run, goes on without systemd, and leaves alone a unit that may run what goes next.
 pub(super) fn removal(everything: bool) -> anyhow::Result<Removal> {
     let path = unit_path()?;
-    let current = Current::read(&path)?;
+    // A container may reach the host's user manager without systemd of its own, so
+    // systemctl is asked first. One that runs and does not answer may start the unit; and
+    // the service's own commands need systemd.
+    let (current, systemd) = match Current::read(&path) {
+        Ok(current) => (current, true),
+        Err(_) if everything && !systemd_runs() => (Current::without_systemd(&path)?, false),
+        Err(err) => return Err(err),
+    };
     let link = path
         .with_file_name("default.target.wants")
         .join(unit_name());
     let linked = fs::symlink_metadata(&link).is_ok();
-    let foreign = everything
-        .then(|| foreign(current.fragment.as_deref(), &path))
+    let stays = everything
+        .then(|| leave_alone(&current, &path, linked, systemd))
         .flatten();
     let every_server = everything.then(data_dir).transpose()?;
     // A unit left alone may run its server through a wrapper, under another pid than its
     // own: every server stays with it.
-    let client_server = match every_server.as_ref().filter(|_| foreign.is_none()) {
+    let client_server = match every_server.as_ref().filter(|_| stays.is_none()) {
         Some(data) => crate::runtime()?
             .block_on(server_pid(data))
             .filter(|&pid| Some(pid) != current.main_pid),
@@ -192,7 +216,7 @@ pub(super) fn removal(everything: bool) -> anyhow::Result<Removal> {
         link,
         linked,
         current,
-        foreign,
+        stays,
         every_server,
         client_server,
     })
@@ -201,23 +225,32 @@ pub(super) fn removal(everything: bool) -> anyhow::Result<Removal> {
 impl Removal {
     fn installed(&self) -> bool {
         let current = &self.current;
-        self.foreign.is_none()
+        self.stays.is_none()
             && (current.unit.is_some() || current.enabled || current.active || self.linked)
     }
 
     /// Why the service stays, when it does.
     pub(super) fn left_alone(&self, home: &Path) -> Option<String> {
-        let file = self.foreign.as_ref()?;
         let ours = match (&self.current.unit, self.linked) {
-            (Some(_), _) => format!("; so does Tasket's own, {}", tilde(&self.path, home)),
-            (None, true) => format!("; so does Tasket's link, {}", tilde(&self.link, home)),
-            (None, false) => String::new(),
+            (Some(_), _) => Some(format!("unit {}", tilde(&self.path, home))),
+            (None, true) => Some(format!("link {}", tilde(&self.link, home))),
+            (None, false) => None,
         };
-        Some(format!(
-            "the server at login stays, and any server running: systemd loads it from {}, \
-             which Tasket did not write{ours}",
-            tilde(file, home)
-        ))
+        match self.stays.as_ref()? {
+            Stays::Foreign(file) => Some(format!(
+                "the server at login stays, and any server running: systemd loads it from {}, \
+                 which Tasket did not write{}",
+                tilde(file, home),
+                ours.map(|ours| format!("; so does Tasket's {ours}"))
+                    .unwrap_or_default()
+            )),
+            Stays::Unseen => Some(format!(
+                "the server at login stays, and any server running: no systemd runs here, \
+                 and a machine that shares this home may start Tasket's {}; delete it if none \
+                 does",
+                ours.unwrap_or_default()
+            )),
+        }
     }
 
     pub(super) fn changes(&self, home: &Path) -> Vec<String> {
@@ -267,11 +300,7 @@ impl Removal {
             }
             systemctl(&["daemon-reload"])?;
         }
-        if let Some(data) = self
-            .every_server
-            .as_ref()
-            .filter(|_| self.foreign.is_none())
-        {
+        if let Some(data) = self.every_server.as_ref().filter(|_| self.stays.is_none()) {
             // Read again: the one shown may have ended while the user read the changes,
             // and its pid gone to another process. The service's own has stopped above.
             let runtime = crate::runtime()?;
@@ -506,13 +535,38 @@ fn absolute(data: &DataDir) -> anyhow::Result<PathBuf> {
     std::path::absolute(data.path()).context("resolving the data dir")
 }
 
+/// Whether a systemd may start the unit: this machine's init, as sd_booted(3) tells, or a
+/// user manager whose runtime dir a container shares with its host. Neither runs in WSL
+/// without systemd.
+fn systemd_runs() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|dir| Path::new(&dir).join("systemd").is_dir())
+}
+
+fn read_unit(path: &Path) -> anyhow::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
 impl Current {
+    /// Where no systemd runs, nothing here starts the unit. Its file may still be there,
+    /// in a home shared with a machine that runs systemd.
+    fn without_systemd(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            unit: read_unit(path)?,
+            enabled: false,
+            active: false,
+            main_pid: None,
+            fragment: None,
+        })
+    }
+
     fn read(path: &Path) -> anyhow::Result<Self> {
-        let unit = match fs::read_to_string(path) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-        };
+        let unit = read_unit(path)?;
         let name = unit_name();
         let shown =
             systemctl_output(&["show", "--property=ActiveState,MainPID,FragmentPath", &name])?;
@@ -678,8 +732,12 @@ mod tests {
     }
 
     fn removal(path: &Path, current: Current, linked: bool) -> Removal {
+        built(path, current, linked, true)
+    }
+
+    fn built(path: &Path, current: Current, linked: bool, systemd: bool) -> Removal {
         Removal {
-            foreign: foreign(current.fragment.as_deref(), path),
+            stays: leave_alone(&current, path, linked, systemd),
             link: path.with_file_name("default.target.wants/com.hawwwran.tasket.service"),
             path: path.to_owned(),
             linked,
@@ -687,6 +745,29 @@ mod tests {
             every_server: None,
             client_server: None,
         }
+    }
+
+    #[test]
+    fn without_systemd_a_unit_in_place_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("com.hawwwran.tasket.service");
+        let unread = || Current::without_systemd(&path).unwrap();
+        let nothing = built(&path, unread(), false, false);
+        assert!(!nothing.installed());
+        assert_eq!(nothing.left_alone(home.path()), None);
+
+        let linked = built(&path, unread(), true, false);
+        assert!(linked.left_alone(home.path()).is_some());
+        fs::write(&path, "the unit").unwrap();
+        let shared = built(&path, unread(), false, false);
+        assert!(!shared.installed());
+        assert_eq!(shared.changes(home.path()), Vec::<String>::new());
+        assert!(
+            shared
+                .left_alone(home.path())
+                .unwrap()
+                .contains("may start Tasket's unit ~/com.hawwwran.tasket.service;")
+        );
     }
 
     #[test]

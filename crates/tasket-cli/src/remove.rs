@@ -74,7 +74,8 @@ impl Removal {
             blocking: true,
             status_line_taken: false,
         };
-        // Without a systemd to ask there may still be a service; the rest goes all the same.
+        // A service that could not be checked may still start a server; the rest goes all
+        // the same.
         let service = match service::Removal::find() {
             Ok(service) => Some(service),
             Err(err) => {
