@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::files::write_atomic;
+use crate::shell;
 
 pub const MARKETPLACE_NAME: &str = "tasket";
 /// `<plugin>@<marketplace>`, as `claude plugin` commands name it.
@@ -58,7 +59,7 @@ pub(crate) struct File {
 /// The files as they are written for this `tasket` and version.
 pub(crate) fn render(tasket: &Path, version: &str) -> Vec<File> {
     let tasket = tasket.to_string_lossy();
-    let tasket_sh = json_text(&shell_word(&tasket));
+    let tasket_sh = json_text(&shell::quote(&tasket));
     let tasket = json_text(&tasket);
     let version = json_text(version);
     TEMPLATES
@@ -71,11 +72,6 @@ pub(crate) fn render(tasket: &Path, version: &str) -> Vec<File> {
                 .replace(VERSION, &version),
         })
         .collect()
-}
-
-/// `text` in single quotes, each of its own closed, escaped and reopened.
-fn shell_word(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `text` escaped to sit between the quotes of a JSON string: every placeholder is in
