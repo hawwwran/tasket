@@ -25,26 +25,6 @@ pub(crate) struct Options {
 
 const LEFT_ALONE: &str = "Tasket is not removed from what is left alone";
 
-/// What the data dir may hold for --delete-data to delete it: Tasket's files only, so a
-/// `TASKET_DATA_DIR` pointed at a folder with other things in it is never emptied.
-fn is_taskets(name: &str) -> bool {
-    matches!(name, "token" | "server.lock" | "app.lock" | "attachments")
-        || name.starts_with("tasket.db")
-        || name.starts_with("server.log")
-        // With server.json.partial, which a server that died while writing it leaves.
-        || name.starts_with("server.json")
-}
-
-/// What `bin/` and `integrations/` may hold. The host's tasket goes through a temporary
-/// file beside it.
-fn is_taskets_in(folder: &str, name: &str) -> bool {
-    match folder {
-        "bin" => name == "tasket" || (name.starts_with(".tasket.") && name.ends_with(".new")),
-        "integrations" => name == "claude-code",
-        _ => false,
-    }
-}
-
 struct Removal {
     claude_code: ClaudeCodeRemoval,
     /// None when systemd cannot be read; that is left alone.
@@ -136,7 +116,7 @@ impl Removal {
             )));
             None
         } else {
-            match foreign_entries(&data_path) {
+            match foreign_entries(&data) {
                 Ok(foreign) if foreign.is_empty() => Some(data_path),
                 Ok(foreign) => {
                     kept.push(blocking(format!(
@@ -238,7 +218,9 @@ impl Removal {
 /// still runs, and the removal fails on a dir that is not empty.
 fn delete_data_dir(data_dir: &DataDir) -> anyhow::Result<()> {
     let data = data_dir.path();
-    let (lock, bin) = (data_dir.lock(), data.join("bin"));
+    let lock = data_dir.lock();
+    let host_tasket = data_dir.host_tasket();
+    let bin = host_tasket.parent().unwrap_or(data).to_owned();
     let deleting = || format!("deleting {}", data.display());
     let delete = |path: &Path| {
         if fs::symlink_metadata(path)?.is_dir() {
@@ -286,29 +268,37 @@ fn no_server(data_dir: &DataDir, data: &Path) -> anyhow::Result<File> {
     }
 }
 
-fn foreign_entries(data: &Path) -> anyhow::Result<Vec<String>> {
-    let names = |dir: &Path| -> anyhow::Result<Vec<String>> {
+/// What the data dir holds that is not Tasket's, down to the entries of its own folders:
+/// --delete-data deletes Tasket's files only, so a `TASKET_DATA_DIR` pointed at a folder
+/// with other things in it is never emptied.
+fn foreign_entries(data: &DataDir) -> anyhow::Result<Vec<String>> {
+    let names = |dir: &Path| -> anyhow::Result<Vec<PathBuf>> {
         let mut names = Vec::new();
         for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
             let name = entry
                 .with_context(|| format!("reading {}", dir.display()))?
                 .file_name();
-            names.push(name.to_string_lossy().into_owned());
+            names.push(PathBuf::from(name));
         }
         Ok(names)
     };
     let mut foreign = Vec::new();
-    for name in names(data)? {
-        if matches!(name.as_str(), "bin" | "integrations") && data.join(&name).is_dir() {
-            for inner in names(&data.join(&name))? {
-                if !is_taskets_in(&name, &inner) {
-                    foreign.push(format!("{name}/{inner}"));
+    for name in names(data.path())? {
+        if !data.owns(&name) {
+            foreign.push(name);
+        } else if data.path().join(&name).is_dir() {
+            for inner in names(&data.path().join(&name))? {
+                let entry = name.join(inner);
+                if !data.owns(&entry) {
+                    foreign.push(entry);
                 }
             }
-        } else if !is_taskets(&name) {
-            foreign.push(name);
         }
     }
+    let mut foreign: Vec<String> = foreign
+        .iter()
+        .map(|entry| entry.display().to_string())
+        .collect();
     foreign.sort();
     Ok(foreign)
 }
@@ -376,27 +366,25 @@ mod tests {
     #[test]
     fn only_taskets_own_files_let_the_data_dir_go() {
         let dir = tempfile::tempdir().unwrap();
-        for name in [
-            "tasket.db",
-            "tasket.db-wal",
-            "tasket.db.bak-2026-12-07",
-            "token",
-        ] {
+        let data = DataDir::at(dir.path());
+        for name in ["tasket.db", "tasket.db-wal", "token"] {
             fs::write(dir.path().join(name), "").unwrap();
         }
         fs::create_dir(dir.path().join("attachments")).unwrap();
+        fs::write(dir.path().join("attachments/17"), "").unwrap();
         fs::create_dir_all(dir.path().join("integrations/claude-code")).unwrap();
         fs::create_dir(dir.path().join("bin")).unwrap();
-        fs::write(dir.path().join("bin/tasket"), "").unwrap();
-        fs::write(dir.path().join("bin/.tasket.42.new"), "").unwrap();
-        assert!(foreign_entries(dir.path()).unwrap().is_empty());
+        fs::write(data.host_tasket(), "").unwrap();
+        fs::write(data.new_host_tasket(42), "").unwrap();
+        assert_eq!(foreign_entries(&data).unwrap(), Vec::<String>::new());
 
-        fs::write(dir.path().join("notes.md"), "").unwrap();
+        // A backup the user made of the database is theirs.
+        fs::write(dir.path().join("tasket.db.bak"), "").unwrap();
         fs::create_dir(dir.path().join("Documents")).unwrap();
         fs::write(dir.path().join("bin/other-tool"), "").unwrap();
         assert_eq!(
-            foreign_entries(dir.path()).unwrap(),
-            ["Documents", "bin/other-tool", "notes.md"]
+            foreign_entries(&data).unwrap(),
+            ["Documents", "bin/other-tool", "tasket.db.bak"]
         );
     }
 }

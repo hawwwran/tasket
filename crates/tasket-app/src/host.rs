@@ -43,7 +43,7 @@ impl Host {
                 data.path().display()
             );
         }
-        provide(&exe.with_file_name("tasket"), &tasket)
+        provide(&exe.with_file_name("tasket"), data)
             .map_err(|err| format!("putting tasket in {}: {err}", tasket.display()))?;
         Ok(Self::Flatpak {
             tasket,
@@ -104,18 +104,19 @@ fn env_arg(data: &Path) -> OsString {
     arg
 }
 
-/// Puts `bundled` at `target` unless that holds the same bytes. A new file is renamed over
-/// the old one, so MCP bridges still running keep the binary they started with.
-fn provide(bundled: &Path, target: &Path) -> io::Result<()> {
+/// Puts `bundled` in `data` as the host's tasket unless that holds the same bytes. A new
+/// file is renamed over the old one, so MCP bridges still running keep the binary they
+/// started with.
+fn provide(bundled: &Path, data: &DataDir) -> io::Result<()> {
+    let target = data.host_tasket();
     let bytes = fs::read(bundled)?;
-    if fs::read(target).is_ok_and(|old| old == bytes) {
+    if fs::read(&target).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
-    let dir = target
-        .parent()
-        .ok_or_else(|| io::Error::other("no dir to put it in"))?;
-    fs::create_dir_all(dir)?;
-    let new = dir.join(format!(".tasket.{}.new", std::process::id()));
+    let new = data.new_host_tasket(std::process::id());
+    if let Some(dir) = new.parent() {
+        fs::create_dir_all(dir)?;
+    }
     let written = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -124,7 +125,7 @@ fn provide(bundled: &Path, target: &Path) -> io::Result<()> {
         let mut file = options.open(&new)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        fs::rename(&new, target)
+        fs::rename(&new, &target)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&new);
@@ -233,17 +234,18 @@ mod tests {
     fn the_bundled_tasket_replaces_the_host_one_only_when_it_differs() {
         let dir = tempfile::tempdir().unwrap();
         let bundled = dir.path().join("app/tasket");
-        let target = dir.path().join("data/bin/tasket");
+        let data = DataDir::at(dir.path().join("data"));
+        let target = data.host_tasket();
         fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         fs::write(&bundled, b"version 1").unwrap();
 
-        provide(&bundled, &target).unwrap();
+        provide(&bundled, &data).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"version 1");
         let mode = fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         let first = fs::metadata(&target).unwrap().ino();
 
-        provide(&bundled, &target).unwrap();
+        provide(&bundled, &data).unwrap();
         assert_eq!(
             fs::metadata(&target).unwrap().ino(),
             first,
@@ -251,7 +253,7 @@ mod tests {
         );
 
         fs::write(&bundled, b"version 2").unwrap();
-        provide(&bundled, &target).unwrap();
+        provide(&bundled, &data).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"version 2");
         // A new file, so a bridge that runs the old one keeps it.
         assert_ne!(fs::metadata(&target).unwrap().ino(), first);

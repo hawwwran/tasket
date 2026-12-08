@@ -15,7 +15,7 @@ const POLL: Duration = Duration::from_millis(100);
 const PROBE: Duration = Duration::from_millis(500);
 /// How long to keep waiting after our server failed, in case another client's won.
 const AFTER_EXIT: Duration = Duration::from_secs(2);
-/// A log past this size is moved aside to `server.log.old` before the next start.
+/// A log past this size is moved aside to `DataDir::old_log` before the next start.
 const LOG_LIMIT: u64 = 1024 * 1024;
 
 /// Starts a server with `tasket`, a command that runs the `tasket` binary and takes `serve`
@@ -25,7 +25,7 @@ pub(crate) async fn start(data: &DataDir, mut tasket: Command) -> Result<()> {
         .map_err(io_error(format!("creating {}", data.path().display())))?;
     let log_path = data.log();
     if std::fs::metadata(&log_path).is_ok_and(|meta| meta.len() > LOG_LIMIT) {
-        let _ = std::fs::rename(&log_path, log_path.with_extension("log.old"));
+        let _ = std::fs::rename(&log_path, data.old_log());
     }
     let log = OpenOptions::new()
         .create(true)

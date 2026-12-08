@@ -47,8 +47,7 @@ pub(crate) fn load_or_create_token(data: &DataDir) -> Result<String, ServeError>
 pub(crate) fn write_server_info(data: &DataDir, info: &ServerInfo) -> Result<(), ServeError> {
     let path = data.server_info();
     let json = serde_json::to_vec_pretty(info).expect("ServerInfo serializes");
-    // Written aside and renamed, so a client never reads half a file.
-    let partial = path.with_extension("json.partial");
+    let partial = data.server_info_partial();
     fs::write(&partial, json)
         .and_then(|()| fs::rename(&partial, &path))
         .map_err(io_error(format!("writing {}", path.display())))
@@ -79,13 +78,7 @@ pub(crate) fn private_database(data: &DataDir) -> Result<(), ServeError> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         options.mode(0o600);
         options.open(&path).map_err(io_error(what))?;
-        let mut files = vec![path.clone()];
-        for suffix in ["-wal", "-shm"] {
-            let mut name = path.clone().into_os_string();
-            name.push(suffix);
-            files.push(name.into());
-        }
-        for file in files {
+        for file in std::iter::once(path.clone()).chain(data.database_sidecars()) {
             // Some filesystems have no modes to set; the server still runs there.
             match fs::set_permissions(&file, fs::Permissions::from_mode(0o600)) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => {
