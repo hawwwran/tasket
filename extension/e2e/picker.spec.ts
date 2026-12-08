@@ -294,3 +294,91 @@ test("an element of a Vite dev build names its file and where it is used", async
     await vite.close();
   }
 });
+
+test("Shift+click picks several elements, and a drag picks a region", async ({}, info) => {
+  const worker = await serviceWorker();
+  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+  await pair(extension);
+  const agent = await api("POST", "/agents/register", {
+    client: "claude-code",
+    session_key: "e2e-several",
+    cwd: "/work/shop-web",
+    project: "shop-web",
+  });
+  const url = `${shopUrl}/several`;
+  const page = await context.newPage();
+  await page.goto(url);
+  const tabId = await tabOf(worker, url);
+
+  const pickers = () => page.evaluate(() => document.querySelectorAll("tasket-picker").length);
+  const startPicking = async () => {
+    // The last picker's host stays for its toast, a few seconds.
+    await expect.poll(pickers, { timeout: 10_000 }).toBe(0);
+    const popup = await context.newPage();
+    await popup.goto(`${extension}/popup.html?tab=${tabId}`);
+    const mine = popup.locator("#target option", { hasText: agent.name });
+    await popup.selectOption("#target", (await mine.getAttribute("value"))!);
+    await popup.getByRole("button", { name: "Pick element" }).click();
+    await popup.close();
+    await page.bringToFront();
+    await expect.poll(pickers).toBe(1);
+  };
+  const file = async (comment: string) => {
+    await page.keyboard.type(comment);
+    await page.keyboard.press("Control+Enter");
+    const filed = async () =>
+      (await api<{ id: number; title: string }[]>("GET", "/tasks")).find(
+        (task) => task.title === comment,
+      );
+    await expect.poll(filed, { timeout: 15_000 }).toBeTruthy();
+    const detail = await api("GET", `/tasks/${(await filed())!.id}`);
+    expect(detail.attachments).toHaveLength(1);
+    const png = Buffer.from(await api<ArrayBuffer>("GET", `/attachments/${detail.attachments[0].id}`));
+    writeFileSync(info.outputPath(`${detail.task.id}.png`), png);
+    return { context: detail.task.context, size: [png.readUInt32BE(16), png.readUInt32BE(20)] };
+  };
+
+  await startPicking();
+  await page.getByRole("button", { name: "Cancel" }).click({ modifiers: ["Shift"] });
+  await page.getByRole("button", { name: "Save..." }).click();
+  const two = await file("Make both buttons the same width");
+  expect(two.context.element).toMatchObject({ tag: "button", text: "Cancel" });
+  expect(two.context.source).toEqual([{ file: "src/orders/OrderForm.tsx", line: 88, column: 7 }]);
+  expect(two.context.more).toHaveLength(1);
+  expect(two.context.more[0].element).toMatchObject({ tag: "button", text: "Save..." });
+  expect(two.context.more[0].source).toEqual([
+    { file: "src/orders/SaveButton.tsx", line: 12, column: 5 },
+    { file: "src/orders/OrderForm.tsx", line: 88, column: 7 },
+  ]);
+  expect(two.context.region).toBeUndefined();
+  // Both buttons and the 32 px margin around them.
+  const [cancel, save] = [two.context.element.rect, two.context.more[0].element.rect];
+  const spans = (from: number, to: number) => Math.round(to - from + 64);
+  expect(two.size).toEqual([
+    spans(cancel.x, save.x + save.width),
+    spans(Math.min(cancel.y, save.y), Math.max(cancel.y + cancel.height, save.y + save.height)),
+  ]);
+
+  await page.evaluate(() => (document.body.style.height = "3000px"));
+  await startPicking();
+  // A drag taken back to where it started picks nothing, neither region nor element.
+  await page.mouse.move(20, 60);
+  await page.mouse.down();
+  await page.mouse.move(80, 120, { steps: 3 });
+  await page.mouse.move(21, 61, { steps: 3 });
+  await page.mouse.up();
+  await page.mouse.move(20, 60);
+  await page.mouse.down();
+  await page.mouse.move(320, 200, { steps: 5 });
+  await page.mouse.up();
+  // Scrolled away while writing, the region comes back into view for the shot, at the top.
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(400);
+  const region = await file("Tighten the spacing in this part");
+  expect(region.context.region).toEqual({ x: 20, y: 0, width: 300, height: 140 });
+  expect(region.context.element).toBeUndefined();
+  expect(region.size).toEqual([300, 140]);
+  // The page saw none of it: the form was not submitted, no text was selected.
+  expect(await page.evaluate(() => (window as any).saved)).toBe(0);
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+});

@@ -138,16 +138,12 @@ async function file(
   const attachments: number[] = [];
   let noScreenshot: string | null = null;
   try {
-    const element = capture.element;
-    if (!element?.rect || !capture.page.viewport) {
-      throw new Error("the element has no position");
-    }
     // The capture is of whichever tab is active in the window.
     if (!(await browser.tabs.get(tab.id!)).active) {
       throw new Error("the tab was no longer in front");
     }
     const shot = await browser.tabs.captureVisibleTab(tab.windowId!, { format: "png" });
-    const image = await crop(shot, element.rect, capture.page.viewport);
+    const image = await crop(shot, capture);
     attachments.push((await call<Attachment>(server, "POST", "/attachments", image)).id);
   } catch (error) {
     noScreenshot = errorText(error);

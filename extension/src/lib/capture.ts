@@ -3,7 +3,9 @@
 
 import type { Capture } from "@/api/Capture";
 import type { CodeLocation } from "@/api/CodeLocation";
-import type { Element as Picked } from "@/api/Element";
+import type { Element as Described } from "@/api/Element";
+import type { Picked } from "@/api/Picked";
+import type { Rect } from "@/api/Rect";
 import { componentsOf } from "@/lib/components";
 
 const TEXT_CHARS = 300;
@@ -28,7 +30,9 @@ const STYLES = [
  */
 const SOURCE_ATTRIBUTES = ["data-tasket-src", "data-tasket-call", "data-insp-path"];
 
-export function capture(element: Element): Capture {
+/** The first element as the task's element, the others after it; `region` in the viewport. */
+export function capture(elements: Element[], region: Rect | null): Capture {
+  const [first, ...others] = elements.map(picked);
   return {
     page: {
       url: location.href,
@@ -36,6 +40,16 @@ export function capture(element: Element): Capture {
       viewport: { width: innerWidth, height: innerHeight },
       device_pixel_ratio: devicePixelRatio,
     },
+    element: first?.element ?? null,
+    source: first?.source ?? [],
+    components: first?.components ?? [],
+    more: others,
+    region,
+  };
+}
+
+function picked(element: Element): Picked {
+  return {
     element: describe(element),
     source: sourceOf(element),
     components: componentsOf(element),
@@ -48,7 +62,7 @@ export function shortName(element: Element): string {
   return `${short(element)} ${Math.round(rect.width)}×${Math.round(rect.height)}`;
 }
 
-function describe(element: Element): Picked {
+function describe(element: Element): Described {
   const rect = element.getBoundingClientRect();
   const style = getComputedStyle(element);
   const attributes: Record<string, string> = {};

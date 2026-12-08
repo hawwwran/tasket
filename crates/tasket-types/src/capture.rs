@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// extension sends; another client may send more.
 pub const COMPONENTS_SHOWN: usize = 10;
 
+/// The most of [`Capture::more`] that agents and the app are shown, as many as the
+/// extension takes.
+pub const MORE_SHOWN: usize = 9;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Capture {
@@ -23,6 +27,24 @@ pub struct Capture {
     pub source: Vec<CodeLocation>,
     /// The React components around the element, from React's owner chain in a dev build:
     /// the one whose JSX wrote it first, then the one that rendered that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
+    /// The other elements the user picked for the same task, with Shift+click.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Picked>,
+    /// The part of the viewport the user dragged out, to which the screenshot is cropped.
+    /// In CSS pixels from the viewport's top left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Rect>,
+}
+
+/// One more element picked for a task, with its own source and components.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Picked {
+    pub element: Element,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Vec<CodeLocation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
 }

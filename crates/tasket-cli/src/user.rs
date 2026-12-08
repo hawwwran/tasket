@@ -9,8 +9,8 @@ use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
     AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, MAX_ATTACHMENT, MAX_TASK_IMAGE_BYTES,
-    MAX_TASK_IMAGES, Millis, NewComment, NewTask, PairingId, ProjectQuery, Source, Task, TaskId,
-    TaskQuery, TaskStatus, Turn,
+    MAX_TASK_IMAGES, MORE_SHOWN, Millis, NewComment, NewTask, PairingId, ProjectQuery, Source,
+    Task, TaskId, TaskQuery, TaskStatus, Turn,
 };
 
 use crate::output::say;
@@ -177,6 +177,21 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
             say!(
                 "Element: {}",
                 element.selector.replace(char::is_control, " ")
+            );
+        }
+        for picked in capture.more.iter().take(MORE_SHOWN) {
+            say!(
+                "Also: {}",
+                picked.element.selector.replace(char::is_control, " ")
+            );
+        }
+        if let Some(region) = capture.region {
+            say!(
+                "Region: {:.0}x{:.0} at {:.0},{:.0}",
+                region.width,
+                region.height,
+                region.x,
+                region.y
             );
         }
     }

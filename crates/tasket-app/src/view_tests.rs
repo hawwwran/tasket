@@ -12,8 +12,8 @@ use tasket_install::{
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, Element, Event, ImageType, Page, PairCode, Project, Source, Task, TaskDetail,
-    TaskStatus, Turn,
+    CommentKind, Element, Event, ImageType, Page, PairCode, Picked, Project, Source, Task,
+    TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen};
@@ -185,6 +185,16 @@ pub(crate) fn detail() -> TaskDetail {
             column: Some(5),
         }],
         components: vec!["SaveButton".into(), "CartPage".into()],
+        more: vec![Picked {
+            element: Element {
+                selector: "#cancel".into(),
+                tag: "button".into(),
+                ..Element::default()
+            },
+            source: Vec::new(),
+            components: Vec::new(),
+        }],
+        region: None,
     });
     TaskDetail {
         task,
@@ -283,6 +293,7 @@ fn the_task_view_shows_the_capture_the_question_and_an_answer_box() {
         "#save",
         "src/cart/SaveButton.tsx:12:5",
         "SaveButton in CartPage",
+        "#cancel",
         "There are two Save buttons on that page. Which one?",
         "Answer",
     ] {

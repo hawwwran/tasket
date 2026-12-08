@@ -2,6 +2,8 @@
 import type { CodeLocation } from "./CodeLocation";
 import type { Element } from "./Element";
 import type { Page } from "./Page";
+import type { Picked } from "./Picked";
+import type { Rect } from "./Rect";
 
 export type Capture = { page: Page, element?: Element | null, 
 /**
@@ -14,4 +16,13 @@ source?: Array<CodeLocation>,
  * The React components around the element, from React's owner chain in a dev build:
  * the one whose JSX wrote it first, then the one that rendered that.
  */
-components?: Array<string>, };
+components?: Array<string>, 
+/**
+ * The other elements the user picked for the same task, with Shift+click.
+ */
+more?: Array<Picked>, 
+/**
+ * The part of the viewport the user dragged out, to which the screenshot is cropped.
+ * In CSS pixels from the viewport's top left.
+ */
+region?: Rect | null, };

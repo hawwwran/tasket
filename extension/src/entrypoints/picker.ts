@@ -1,13 +1,20 @@
-// The element picker, injected into the page when the user clicks "Pick element". Its UI
-// sits in a closed shadow root, so the page's CSS does not reach it.
+// The element picker, injected into the page when the user clicks "Pick element". A click
+// picks the element under the pointer, Shift+click picks several, and a drag picks a
+// region of the page for the screenshot. Its UI sits in a closed shadow root, so the
+// page's CSS does not reach it.
 
 import { defineUnlistedScript } from "#imports";
+import type { Rect } from "@/api/Rect";
 import { capture, shortName } from "@/lib/capture";
 import { ask, errorText, type Site, type Target } from "@/lib/messages";
 import { choices, sameTarget } from "@/lib/targets";
 
 /** Set while a picker runs in this page, so a second click does not start another. */
 const RUNNING = Symbol.for("tasket.picker");
+/** The first and tasket-types' MORE_SHOWN, as many as the brief and the app show. */
+const PICKED = 10;
+/** CSS pixels a press moves, across and down both, before it is a drag. */
+const DRAG = 5;
 
 export default defineUnlistedScript(() => {
   const page = window as unknown as Record<symbol, boolean>;
@@ -22,6 +29,10 @@ const STYLE = `
 * { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
 .box { position: fixed; pointer-events: none; z-index: 2147483646;
   border: 2px solid #e5484d; background: rgba(229, 72, 77, 0.12); border-radius: 2px; }
+.area { border-style: dashed; }
+.number { position: absolute; top: -9px; left: -9px; min-width: 18px; height: 18px;
+  padding: 0 4px; border-radius: 9px; background: #e5484d; color: #fff; font-size: 11px;
+  line-height: 18px; text-align: center; }
 .label { position: fixed; pointer-events: none; z-index: 2147483647; padding: 2px 6px;
   background: #e5484d; color: #fff; border-radius: 3px; font-size: 12px; white-space: nowrap; }
 .hint { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
@@ -43,10 +54,16 @@ button:disabled { opacity: 0.6; cursor: default; }
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
 `;
 
-/** Events the page must not see while the user points at its elements. */
+/**
+ * Events the page must not see while the user points at its elements; selecting text and
+ * native drags would start from a press too.
+ */
 const POINTER_EVENTS = [
   "pointerdown",
   "pointerup",
+  "pointercancel",
+  "selectstart",
+  "dragstart",
   "mousedown",
   "mouseup",
   "click",
@@ -61,8 +78,27 @@ class Picker {
   private readonly box = this.part("div", "box");
   private readonly label = this.part("div", "label");
   private readonly hint = this.part("div", "hint");
+  private readonly area = this.part("div", "box area");
   private state: "picking" | "composing" | "filing" | "done" = "picking";
+  /** The element under the pointer. */
   private current: Element | null = null;
+  /** The elements picked for the task, the first first, each with its mark. */
+  private picked: Element[] = [];
+  private marks: HTMLElement[] = [];
+  /**
+   * Where the pointer went down, in the document, where it is now, in the viewport, and
+   * whether it has moved to a drag.
+   */
+  private press: { x: number; y: number; at: Point; dragging: boolean } | null = null;
+  /** The click that ends a drag taken back to its start, which picks nothing. */
+  private dropClick = false;
+  /** The element clicked to open the comment box, which the box sits by. */
+  private clicked: Element | null = null;
+  /**
+   * The dragged region, in the document, so that it stays on its part of the page when the
+   * window scrolls. A container that scrolls inside the page moves its content under it.
+   */
+  private region: Rect | null = null;
   private site: Site | null = null;
   private form: HTMLFormElement | null = null;
 
@@ -72,9 +108,11 @@ class Picker {
     const style = document.createElement("style");
     style.textContent = STYLE;
     this.root.prepend(style);
-    this.hint.textContent = "Click an element · Alt+↑ parent · Esc cancel";
+    this.hint.textContent = this.hintText();
+    this.area.hidden = true;
     document.documentElement.append(this.host);
     addEventListener("mousemove", this.onMove, true);
+    addEventListener("pointermove", this.onDrag, true);
     addEventListener("keydown", this.onKey, true);
     addEventListener("scroll", this.redraw, true);
     addEventListener("resize", this.redraw, true);
@@ -97,6 +135,7 @@ class Picker {
     if (this.state === "done") return;
     this.state = "done";
     removeEventListener("mousemove", this.onMove, true);
+    removeEventListener("pointermove", this.onDrag, true);
     removeEventListener("keydown", this.onKey, true);
     removeEventListener("scroll", this.redraw, true);
     removeEventListener("resize", this.redraw, true);
@@ -104,10 +143,9 @@ class Picker {
       removeEventListener(type, this.onPointer, true);
     }
     if (message) {
-      this.box.remove();
-      this.label.remove();
-      this.hint.remove();
-      this.form?.remove();
+      for (const part of [...this.root.children]) {
+        if (part.localName !== "style") part.remove();
+      }
       this.toast(message);
       setTimeout(() => this.host.remove(), 4000);
     } else {
@@ -129,19 +167,88 @@ class Picker {
   private readonly onPointer = (event: Event): void => {
     // The comment box is ours: its clicks go through. The page sees none until the picker
     // is done, so a stray click cannot submit its form or leave with the comment unsent.
+    // Chrome sends no mousedown or mouseup for a pointerdown kept from the page, so the
+    // drag goes by pointer events.
     if (event.composedPath().includes(this.host)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (event.type === "click" && this.state === "picking" && this.current) {
-      this.compose();
+    if (this.state !== "picking") return;
+    const pointer = event as MouseEvent;
+    if (event.type === "pointerdown" && pointer.button === 0) {
+      const at = { clientX: pointer.clientX, clientY: pointer.clientY };
+      this.press = { x: at.clientX + scrollX, y: at.clientY + scrollY, at, dragging: false };
+      this.dropClick = false;
+    } else if (event.type === "pointercancel") {
+      this.endDrag();
+    } else if (event.type === "pointerup") {
+      const press = this.press;
+      this.press = null;
+      if (press?.dragging) {
+        const dragged = spanned(press, pointer);
+        if (isDrag(dragged)) {
+          // The click that follows finds the picker composing and is dropped.
+          this.region = dragged;
+          this.compose();
+        } else {
+          this.endDrag();
+          this.dropClick = true;
+        }
+      }
+    } else if (event.type === "click" && this.dropClick) {
+      this.dropClick = false;
+    } else if (event.type === "click" && this.current) {
+      if (pointer.shiftKey) {
+        this.toggle(this.current);
+      } else {
+        // With the most picked already, the click only opens the comment box.
+        if (!this.picked.includes(this.current) && this.picked.length < PICKED) {
+          this.picked.push(this.current);
+        }
+        if (this.picked.includes(this.current)) this.clicked = this.current;
+        this.mark();
+        this.compose();
+      }
     }
   };
+
+  private readonly onDrag = (event: PointerEvent): void => {
+    const press = this.press;
+    if (this.state !== "picking" || !press) return;
+    // The button came up where the picker did not see it, outside the window.
+    if (!(event.buttons & 1)) {
+      this.endDrag();
+      return;
+    }
+    press.at = { clientX: event.clientX, clientY: event.clientY };
+    press.dragging ||= isDrag(spanned(press, press.at));
+    if (press.dragging) {
+      this.box.hidden = this.label.hidden = true;
+      this.area.hidden = false;
+      this.redraw();
+    }
+  };
+
+  /** A press that picks nothing after all. */
+  private endDrag(): void {
+    this.press = null;
+    this.area.hidden = true;
+    this.box.hidden = this.label.hidden = false;
+  }
 
   private readonly onKey = (event: KeyboardEvent): void => {
     if (event.key === "Escape" && this.state !== "filing") {
       event.preventDefault();
       event.stopImmediatePropagation();
       this.stop();
+    } else if (
+      this.state === "picking" &&
+      event.key === "Enter" &&
+      this.picked.length > 0 &&
+      !this.press?.dragging
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.compose();
     } else if (this.state === "picking" && event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -166,28 +273,83 @@ class Picker {
   };
 
   private readonly redraw = (): void => {
-    if (!this.current) return;
-    const rect = this.current.getBoundingClientRect();
-    Object.assign(this.box.style, {
-      left: `${rect.left}px`,
-      top: `${rect.top}px`,
-      width: `${rect.width}px`,
-      height: `${rect.height}px`,
+    if (this.current) {
+      const rect = this.current.getBoundingClientRect();
+      cover(this.box, rect);
+      this.label.textContent = shortName(this.current);
+      const above = rect.top > 24;
+      Object.assign(this.label.style, {
+        left: `${Math.max(0, rect.left)}px`,
+        top: above ? `${rect.top - 22}px` : `${rect.bottom + 4}px`,
+      });
+    }
+    this.picked.forEach((element, index) => {
+      const mark = this.marks[index];
+      if (!mark) return;
+      // The page took it away; filing leaves it out.
+      mark.hidden = !element.isConnected;
+      cover(mark, element.getBoundingClientRect());
     });
-    this.label.textContent = shortName(this.current);
-    const above = rect.top > 24;
-    Object.assign(this.label.style, {
-      left: `${Math.max(0, rect.left)}px`,
-      top: above ? `${rect.top - 22}px` : `${rect.bottom + 4}px`,
-    });
+    if (this.region) {
+      cover(this.area, inView(this.region));
+    } else if (this.press?.dragging) {
+      cover(this.area, inView(spanned(this.press, this.press.at)));
+    }
     if (this.form) {
-      this.place(this.form, rect);
+      this.place(this.form, this.anchor());
     }
   };
+
+  /** Shift+click: the element joins the picked, or leaves them. */
+  private toggle(element: Element): void {
+    const index = this.picked.indexOf(element);
+    if (index !== -1) {
+      this.picked.splice(index, 1);
+    } else if (this.picked.length < PICKED) {
+      this.picked.push(element);
+    }
+    this.mark();
+    this.hint.textContent = this.hintText();
+  }
+
+  private hintText(): string {
+    const count = this.picked.length;
+    if (count === 0) {
+      return "Click an element · Shift+click several · Drag a region · Alt+↑ parent · Esc cancel";
+    }
+    if (count < PICKED) {
+      return `${count} picked · Shift+click more · Click the last or Enter to write · Esc cancel`;
+    }
+    return `${count} picked, the most · Enter to write · Esc cancel`;
+  }
+
+  /** A box on each element picked, numbered once there are several. */
+  private mark(): void {
+    for (const mark of this.marks) mark.remove();
+    this.marks = this.picked.map((_, index) => {
+      const mark = this.part("div", "box");
+      if (this.picked.length > 1) {
+        const number = document.createElement("span");
+        number.className = "number";
+        number.textContent = String(index + 1);
+        mark.append(number);
+      }
+      return mark;
+    });
+    this.redraw();
+  }
+
+  /** What the comment box sits by: the region, else the element clicked or picked last. */
+  private anchor(): Rect {
+    if (this.region) return inView(this.region);
+    return (this.clicked ?? this.picked.at(-1)!).getBoundingClientRect();
+  }
 
   private compose(): void {
     this.state = "composing";
     this.hint.remove();
+    // The marks and the region show what was picked.
+    this.box.hidden = this.label.hidden = true;
     const form = this.part("form", "");
     const select = document.createElement("select");
     this.fillTargets(select);
@@ -217,8 +379,13 @@ class Picker {
 
   private async file(): Promise<void> {
     const form = this.form;
-    const element = this.current;
-    if (!form || !element) return;
+    // The page may have taken one away since it was picked.
+    const elements = this.picked.filter((element) => element.isConnected);
+    if (!form) return;
+    if (elements.length === 0 && !this.region) {
+      this.problem("What was picked is no longer on the page.");
+      return;
+    }
     if (!this.site) {
       this.problem("The agents are still loading.");
       return;
@@ -233,10 +400,14 @@ class Picker {
     }
     this.state = "filing";
     form.querySelector("button")!.disabled = true;
-    // Instant even where the page scrolls smoothly: the rect is read right after.
-    element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    // The page may have scrolled since the user dragged the region out.
+    if (this.region) {
+      reveal([inView(this.region)]);
+    } else {
+      bringIntoView(elements);
+    }
     await frames(2);
-    const captured = capture(element);
+    const captured = capture(elements, this.region && inViewport(inView(this.region)));
     // The screenshot is of the page alone.
     this.host.style.display = "none";
     await frames(2);
@@ -244,7 +415,12 @@ class Picker {
       const filed = await ask({ type: "file", comment, target, capture: captured });
       this.host.style.display = "";
       const whom = target.kind === "agent" ? ` for ${target.name}` : "";
-      const note = filed.noScreenshot ? ` (no screenshot: ${filed.noScreenshot})` : "";
+      const gone = this.picked.length - elements.length;
+      const notes = [
+        gone > 0 ? `without ${gone} element${gone > 1 ? "s" : ""} the page removed` : "",
+        filed.noScreenshot ? `no screenshot: ${filed.noScreenshot}` : "",
+      ].filter((note) => note);
+      const note = notes.length > 0 ? ` (${notes.join("; ")})` : "";
       this.stop(`Filed #${filed.task.id}${whom}${note}`);
     } catch (error) {
       this.host.style.display = "";
@@ -284,15 +460,15 @@ class Picker {
     this.part("div", "toast").textContent = message;
   }
 
-  /** Below the element when it fits, else above, always inside the viewport. */
-  private place(form: HTMLElement, rect: DOMRect): void {
+  /** Below what was picked when it fits, else above, always inside the viewport. */
+  private place(form: HTMLElement, rect: Rect): void {
     const height = form.offsetHeight || 170;
     const width = form.offsetWidth || 360;
-    let top = rect.bottom + 8;
+    let top = rect.y + rect.height + 8;
     if (top + height > innerHeight - 8) {
-      top = rect.top - height - 8 >= 8 ? rect.top - height - 8 : innerHeight - height - 8;
+      top = rect.y - height - 8 >= 8 ? rect.y - height - 8 : innerHeight - height - 8;
     }
-    const left = Math.min(Math.max(8, rect.left), innerWidth - width - 8);
+    const left = Math.min(Math.max(8, rect.x), innerWidth - width - 8);
     Object.assign(form.style, { top: `${Math.max(8, top)}px`, left: `${Math.max(8, left)}px` });
   }
 
@@ -307,6 +483,78 @@ class Picker {
     this.root.append(element);
     return element;
   }
+}
+
+type Point = Pick<MouseEvent, "clientX" | "clientY">;
+
+/** The rectangle between where a press started and where the pointer is, in the document. */
+function spanned(press: { x: number; y: number }, pointer: Point): Rect {
+  const x = pointer.clientX + scrollX;
+  const y = pointer.clientY + scrollY;
+  return {
+    x: Math.min(press.x, x),
+    y: Math.min(press.y, y),
+    width: Math.abs(x - press.x),
+    height: Math.abs(y - press.y),
+  };
+}
+
+function isDrag(dragged: Rect): boolean {
+  return dragged.width > DRAG && dragged.height > DRAG;
+}
+
+/**
+ * The first element in view, then all of them where they fit together. Instant even where
+ * the page scrolls smoothly: the rects are read right after.
+ */
+function bringIntoView(elements: Element[]): void {
+  elements[0]?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  reveal(elements.map((element) => element.getBoundingClientRect()));
+}
+
+/** Scrolls the window so that the rects, in the viewport, are in it, or their start. */
+function reveal(rects: Rect[]): void {
+  const shift = (start: number, end: number, size: number) =>
+    start < 0 || end - start > size ? start : end > size ? end - size : 0;
+  scrollBy({
+    left: shift(
+      Math.min(...rects.map((rect) => rect.x)),
+      Math.max(...rects.map((rect) => rect.x + rect.width)),
+      innerWidth,
+    ),
+    top: shift(
+      Math.min(...rects.map((rect) => rect.y)),
+      Math.max(...rects.map((rect) => rect.y + rect.height)),
+      innerHeight,
+    ),
+    behavior: "instant",
+  });
+}
+
+/** A region in the document, where it is in the viewport now. */
+function inView(region: Rect): Rect {
+  return { ...region, x: region.x - scrollX, y: region.y - scrollY };
+}
+
+/** The part of a rect in the viewport inside it, as much as the screenshot can show. */
+function inViewport(rect: Rect): Rect {
+  const x = Math.max(0, rect.x);
+  const y = Math.max(0, rect.y);
+  return {
+    x,
+    y,
+    width: Math.max(0, Math.min(innerWidth, rect.x + rect.width) - x),
+    height: Math.max(0, Math.min(innerHeight, rect.y + rect.height) - y),
+  };
+}
+
+function cover(part: HTMLElement, rect: Rect): void {
+  Object.assign(part.style, {
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  });
 }
 
 function frames(count: number): Promise<void> {

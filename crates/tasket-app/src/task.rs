@@ -8,8 +8,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Task as Command, Theme};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentKind, NewComment, TaskDetail, TaskId,
-    TaskPatch, TaskStatus,
+    AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentKind, MORE_SHOWN, NewComment,
+    TaskDetail, TaskId, TaskPatch, TaskStatus,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
@@ -387,6 +387,24 @@ fn captured(detail: &TaskDetail) -> Option<Element<'_, AppMessage>> {
             ]
             .spacing(SPACING),
         );
+    }
+    for picked in capture.more.iter().take(MORE_SHOWN) {
+        lines = lines.push(
+            row![
+                muted("Also"),
+                text(&picked.element.selector)
+                    .size(13)
+                    .font(iced::Font::MONOSPACE)
+            ]
+            .spacing(SPACING),
+        );
+    }
+    if let Some(region) = capture.region {
+        let area = format!(
+            "{:.0}x{:.0} at {:.0},{:.0}",
+            region.width, region.height, region.x, region.y
+        );
+        lines = lines.push(row![muted("Region"), text(area).size(13)].spacing(SPACING));
     }
     Some(
         container(lines)

@@ -509,7 +509,8 @@ needs field X" for the agent in the backend repo.
    Extension shortcuts are handled by the browser, so they also work on GNOME Wayland.
 2. **Pick.** An overlay in a shadow root, so page CSS does not leak in. Hover highlights the
    element with a label (`button.css-...-SaveButton 120×32`). Alt+Up moves to the parent,
-   click selects, Esc cancels.
+   click selects, Esc cancels. Shift+click picks several elements, up to ten, and a drag
+   picks a region of the page for the screenshot (Phase 5).
 3. **File.** A comment box opens next to the element with the agent preselected. Ctrl+Enter
    files the task.
 
@@ -526,8 +527,11 @@ The shape follows Cursor's Design Mode and Agentation.
   the files of the components around it, one location per file (Phase 5).
 - **Components:** in a React dev build, the names along React's owner chain: the component
   whose JSX wrote the element, then the one that rendered that (Phase 5).
-- **Screenshot:** `captureVisibleTab`, cropped to the element plus a margin, with the element
-  outlined. Stored as an attachment and returned to agents as image content.
+- **More elements and a region:** the others picked with Shift+click, each with its own
+  source and components, and the region dragged out, in the viewport (Phase 5).
+- **Screenshot:** `captureVisibleTab`, cropped to the elements plus a margin, or to the
+  region, with the elements outlined. Stored as an attachment and returned to agents as
+  image content.
 
 ### Talking to the server
 
@@ -1267,7 +1271,23 @@ session registers, shows its name in its status line and chains tasks.
     names from `_debugOwner`: fibers, and React 19's server component records. The brief
     shows them as `React:   <SaveButton> in <OrderForm>`. Production builds keep no owner
     chain, so they give none.
-- Several elements in one task; a dragged region as the screenshot.
+- Several elements in one task; a dragged region as the screenshot. Built on 2026-12-08:
+  - Shift+click adds an element or drops it, numbered once there are several, up to ten.
+    A plain click adds the one under the pointer and opens the comment box; Enter opens
+    it for those picked. The first is the task's element, the others go in `more`.
+  - A press that moves more than five pixels across and down is a drag, and its
+    rectangle the region, cut to the viewport when it is sent.
+    The picker keeps it in document coordinates, so it stays on its part of the page when
+    the window scrolls, scrolls it back into view before the shot, and sends it in the
+    viewport's. A container that scrolls inside the page is not followed. The page sees
+    no pointer press while picking, so Chrome sends no mousedown or mouseup: the drag
+    goes by pointer events. Text selection and native drags are kept from starting.
+  - The screenshot is the region when there is one, else the elements together plus the
+    margin; every picked element is outlined.
+  - The brief writes each further element under `Also:` with its source and components,
+    then `Region:`. The app's task view lists them.
+  - An e2e test Shift+clicks Cancel, clicks Save and checks both and the crop around
+    them, then drags a region and checks it and a crop of its size.
 - Pins: open tasks shown as badges on the page, updated live.
 - A Firefox build.
 
