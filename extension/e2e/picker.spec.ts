@@ -104,6 +104,14 @@ async function pair(extension: string): Promise<void> {
   paired = true;
 }
 
+/**
+ * The pickers in a page. A picker's host stays a few seconds after it files, for its toast,
+ * so a test that picks again waits for none before it starts the next, then for one.
+ */
+function pickers(page: Page): Promise<number> {
+  return page.evaluate(() => document.querySelectorAll("tasket-picker").length);
+}
+
 /** The open tab at this address, as the panel is opened for it. */
 async function tabOf(worker: Worker, url: string): Promise<number> {
   return worker.evaluate(async (url) => {
@@ -141,8 +149,7 @@ test("a picked element becomes a task with its context and a screenshot", async 
   await popup.getByRole("button", { name: "Pick element" }).click();
 
   await page.bringToFront();
-  const picking = () => page.evaluate(() => !!document.querySelector("tasket-picker"));
-  await expect.poll(picking).toBe(true);
+  await expect.poll(() => pickers(page)).toBe(1);
   const save = page.getByRole("button", { name: "Save..." });
   await save.hover();
   await save.click();
@@ -194,9 +201,10 @@ test("a picked element becomes a task with its context and a screenshot", async 
   await expect(again.locator("li")).toContainText("queued");
 
   // Alt+Up from the PIN field picks its label; no field's value leaves the page.
+  await expect.poll(() => pickers(page), { timeout: 10_000 }).toBe(0);
   await again.getByRole("button", { name: "Pick element" }).click();
   await page.bringToFront();
-  await expect.poll(picking).toBe(true);
+  await expect.poll(() => pickers(page)).toBe(1);
   await page.locator("input[name=pin]").hover();
   await page.keyboard.press("Alt+ArrowUp");
   // A click without moving: a move would point the picker back at the field.
@@ -265,9 +273,7 @@ test("an element of a Vite dev build names its file and where it is used", async
     await popup.getByRole("button", { name: "Pick element" }).click();
 
     await page.bringToFront();
-    await expect.poll(() => page.evaluate(() => !!document.querySelector("tasket-picker"))).toBe(
-      true,
-    );
+    await expect.poll(() => pickers(page)).toBe(1);
     await save.hover();
     await save.click();
     await page.keyboard.type("Say Save, without the dots");
@@ -317,10 +323,8 @@ test("Shift+click picks several elements, and a drag picks a region", async ({},
   await page.goto(url);
   const tabId = await tabOf(worker, url);
 
-  const pickers = () => page.evaluate(() => document.querySelectorAll("tasket-picker").length);
   const startPicking = async () => {
-    // The last picker's host stays for its toast, a few seconds.
-    await expect.poll(pickers, { timeout: 10_000 }).toBe(0);
+    await expect.poll(() => pickers(page), { timeout: 10_000 }).toBe(0);
     const popup = await context.newPage();
     await popup.goto(`${extension}/popup.html?tab=${tabId}`);
     const mine = popup.locator("#target option", { hasText: agent.name });
@@ -328,7 +332,7 @@ test("Shift+click picks several elements, and a drag picks a region", async ({},
     await popup.getByRole("button", { name: "Pick element" }).click();
     await popup.close();
     await page.bringToFront();
-    await expect.poll(pickers).toBe(1);
+    await expect.poll(() => pickers(page)).toBe(1);
   };
   const file = async (comment: string) => {
     await page.keyboard.type(comment);
@@ -498,9 +502,7 @@ test("pins show a page's open tasks on it and follow them", async () => {
   await popup.selectOption("#target", (await mine.getAttribute("value"))!);
   await popup.getByRole("button", { name: "Pick element" }).click();
   await page.bringToFront();
-  await expect.poll(() => page.evaluate(() => !!document.querySelector("tasket-picker"))).toBe(
-    true,
-  );
+  await expect.poll(() => pickers(page)).toBe(1);
   // Under the badge, on the button's corner: the badge takes no click, the button is picked.
   await page.mouse.move(save.x + save.width - 3, save.y + 2);
   await page.mouse.down();
