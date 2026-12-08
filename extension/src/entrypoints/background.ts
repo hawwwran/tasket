@@ -235,6 +235,34 @@ async function showPins(sites: string[]): Promise<void> {
   }
 }
 
+/** Chrome takes two screenshots a second at most. */
+const CAPTURE_GAP = 550;
+let capturing = Promise.resolve();
+let lastCapture = 0;
+
+/**
+ * A screenshot of the tab. Captures go one at a time, far enough apart for Chrome, so one
+ * filed right after another waits its turn.
+ */
+function captureTab(tab: Browser.tabs.Tab): Promise<string> {
+  const shot = capturing.then(async () => {
+    const wait = lastCapture + CAPTURE_GAP - Date.now();
+    if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+    // The capture is of whichever tab is in front of the window, checked last thing.
+    if (!(await browser.tabs.get(tab.id!)).active) {
+      throw new Error("the tab was no longer in front");
+    }
+    lastCapture = Date.now();
+    return browser.tabs.captureVisibleTab(tab.windowId!, { format: "png" });
+  });
+  // Not the screenshot itself, which would stay in memory until the next.
+  capturing = shot.then(
+    () => undefined,
+    () => undefined,
+  );
+  return shot;
+}
+
 async function map(server: Connection, url: string, name: string): Promise<Project> {
   const origin = new URL(url).origin;
   const projects = await call<Project[]>(server, "GET", "/projects");
@@ -256,11 +284,7 @@ async function file(
   const attachments: number[] = [];
   let noScreenshot: string | null = null;
   try {
-    // The capture is of whichever tab is active in the window.
-    if (!(await browser.tabs.get(tab.id!)).active) {
-      throw new Error("the tab was no longer in front");
-    }
-    const shot = await browser.tabs.captureVisibleTab(tab.windowId!, { format: "png" });
+    const shot = await captureTab(tab);
     const image = await crop(shot, capture);
     attachments.push((await call<Attachment>(server, "POST", "/attachments", image)).id);
   } catch (error) {
