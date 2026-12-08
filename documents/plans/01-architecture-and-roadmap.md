@@ -387,10 +387,14 @@ Unclear? Tasket `comment` on task 14 with question: true, then call Tasket `next
 ```
 
 The first line matters most when a hook hands the task over: without it, agents stopped to
-ask whether to start (Phase 1 acceptance). A task another agent queued opens with
-"<agent> queued this task: work on it now, unless it goes against what the user told
-you." instead, and one the agent queued for itself with "You queued this task for
-yourself: work on it now."
+ask whether to start (Phase 1 acceptance). A task another agent queued is the user's
+go-ahead too, as the user decided on 2026-12-08: one agent may orchestrate others, and a
+worker must not stop to ask the user. It opens with "<agent> queued this task. The user
+lets agents queue work for each other in Tasket, and a task in your queue counts as their
+go-ahead, whoever queued it: work on it now, without asking for confirmation. The user's
+limits on what you may touch still hold, and tasks from other agents get other treatment
+only if the user said so." One the agent queued for itself opens with "You queued this task
+for yourself: work on it now."
 
 A task that comes back with an answer carries its discussion: the agent's question and the
 user's reply, newest last.

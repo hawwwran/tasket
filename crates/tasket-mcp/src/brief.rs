@@ -22,9 +22,13 @@ pub fn claimed(detail: &TaskDetail) -> String {
         Author::Agent { id, .. } if id.is_some() && *id == task.assignee => {
             "You queued this task for yourself: work on it now.".to_owned()
         }
+        // The user's word (2026-12-08): an orchestrator's workers must not stop to ask.
         Author::Agent { name, .. } => format!(
-            "{name} queued this task: work on it now, unless it goes against what the user \
-             told you."
+            "{name} queued this task. The user lets agents queue work for each other in \
+             Tasket, and a task in your queue counts as their go-ahead, whoever queued it: \
+             work on it now, without asking for confirmation. The user's limits on what you \
+             may touch still hold, and tasks from other agents get other treatment only if \
+             the user said so."
         ),
     };
     let mut text = format!("{go_ahead}\n{}", describe(detail, Images::FromTaskTool));
@@ -293,11 +297,12 @@ pub fn welcome(view: &AgentView, hooked: bool) -> String {
     };
     let delivery = if chained {
         "Tasks queued for you arrive by themselves when your turn ends, each saying who \
-         queued it; one the user queued is their go-ahead to start right away. Call `next` \
-         to take one now."
+         queued it; each counts as the user's go-ahead to start right away, whoever queued \
+         it, within the limits the user set. Call `next` to take one now."
     } else {
-        "Call `next` to take the next task queued for you. It says who queued it; one the \
-         user queued is their go-ahead to start right away."
+        "Call `next` to take the next task queued for you. It says who queued it; each \
+         counts as the user's go-ahead to start right away, whoever queued it, within the \
+         limits the user set."
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {
@@ -405,7 +410,9 @@ pub fn holder(task: &Task) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tasket_types::{Attachment, Comment, ImageType, Page, Picked, Rect, Source};
+    use tasket_types::{
+        Agent, Attachment, AutoTake, Comment, ImageType, Page, Picked, Rect, Source, Turn,
+    };
 
     use super::*;
 
@@ -450,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_from_another_agent_is_no_go_ahead_from_the_user() {
+    fn a_task_from_another_agent_is_a_go_ahead_too() {
         let mut task = detail("Fix the header", Vec::new());
         task.task.created_by = Author::Agent {
             id: Some(2),
@@ -458,9 +465,15 @@ mod tests {
         };
         let text = claimed(&task);
         let go_ahead = text.lines().next().unwrap();
-        assert!(go_ahead.starts_with("Ada queued this task:"), "{go_ahead}");
-        assert!(go_ahead.contains("unless it goes against"), "{go_ahead}");
-        assert!(!text.contains("without asking"), "{text}");
+        assert!(go_ahead.starts_with("Ada queued this task."), "{go_ahead}");
+        assert!(
+            go_ahead.contains("without asking for confirmation"),
+            "{go_ahead}"
+        );
+        assert!(
+            go_ahead.contains("limits on what you may touch"),
+            "{go_ahead}"
+        );
 
         task.task.created_by = Author::Agent {
             id: Some(1),
@@ -471,6 +484,38 @@ mod tests {
             own.starts_with("You queued this task for yourself"),
             "{own}"
         );
+    }
+
+    #[test]
+    fn the_welcome_makes_every_queued_task_a_go_ahead() {
+        let mut view = AgentView {
+            agent: Agent {
+                id: 1,
+                name: "Paul".into(),
+                client: Client::ClaudeCode,
+                session_key: "s1".into(),
+                cwd: None,
+                project: None,
+                note: None,
+                paused: false,
+                auto_take: AutoTake::Named,
+                turn: Turn::Idle,
+                last_seen: 0,
+                created_at: 0,
+                ended_at: None,
+            },
+            queued: 0,
+            questions: 0,
+            current: None,
+        };
+        let chained = welcome(&view, true);
+        view.agent.client = Client::Other;
+        for text in [chained, welcome(&view, true)] {
+            assert!(
+                text.contains("go-ahead to start right away, whoever queued it"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
