@@ -4,7 +4,7 @@
 //! as GNOME Software's does in the background; the app notices that too, and Restart starts
 //! the new build and ends this one. Installed with cargo, the app checks nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::widget::{button, container, row, space, text};
@@ -46,10 +46,15 @@ impl Running {
         if !tasket_types::paths::in_flatpak() {
             return None;
         }
-        Self::parse(&std::fs::read_to_string("/.flatpak-info").ok()?)
+        // Flatpak's user installation is in the host's data home.
+        let user = tasket_types::paths::host_data_home().map(|home| home.join("flatpak"));
+        Self::parse(
+            &std::fs::read_to_string("/.flatpak-info").ok()?,
+            user.as_deref(),
+        )
     }
 
-    fn parse(info: &str) -> Option<Self> {
+    fn parse(info: &str, user: Option<&Path>) -> Option<Self> {
         let mut section = "";
         let (mut path, mut commit, mut arch, mut branch) = (None, None, None, None);
         for line in info.lines() {
@@ -70,7 +75,9 @@ impl Running {
         let path = path?;
         let scope = if path.starts_with("/var/lib/flatpak/") {
             "--system"
-        } else if path.contains("/.local/share/flatpak/") {
+        } else if path.contains("/.local/share/flatpak/")
+            || user.is_some_and(|user| Path::new(path).starts_with(user))
+        {
             "--user"
         } else {
             return None;
@@ -396,7 +403,7 @@ mod tests {
     #[test]
     fn the_running_build_is_read_from_the_sandbox() {
         assert_eq!(
-            Running::parse(INFO),
+            Running::parse(INFO, None),
             Some(Running {
                 scope: "--system",
                 arch: "x86_64".into(),
@@ -405,14 +412,18 @@ mod tests {
             })
         );
         let user = INFO.replace("/var/lib/flatpak/", "/home/u/.local/share/flatpak/");
-        assert_eq!(Running::parse(&user).unwrap().scope, "--user");
+        assert_eq!(Running::parse(&user, None).unwrap().scope, "--user");
+        // In a data home of the user's choice.
+        let chosen = INFO.replace("/var/lib/flatpak/", "/data/u/flatpak/");
+        let data_home = Some(Path::new("/data/u/flatpak"));
+        assert_eq!(Running::parse(&chosen, data_home).unwrap().scope, "--user");
         let elsewhere = INFO.replace("/var/lib/flatpak/", "/mnt/extra/flatpak/");
-        assert_eq!(Running::parse(&elsewhere), None);
+        assert_eq!(Running::parse(&elsewhere, data_home), None);
     }
 
     #[test]
     fn the_remote_list_names_the_running_build_with_a_version_when_it_knows_one() {
-        let running = Running::parse(INFO).unwrap();
+        let running = Running::parse(INFO, None).unwrap();
         let ours = env!("CARGO_PKG_VERSION");
         let line = |branch: &str, version: &str| {
             format!("com.hawwwran.tasket\tx86_64\t{branch}\t{version}\n")
@@ -438,7 +449,7 @@ mod tests {
 
     #[test]
     fn an_update_is_offered_then_a_restart() {
-        let mut state = State::new(Running::parse(INFO), PathBuf::from("/data"));
+        let mut state = State::new(Running::parse(INFO, None), PathBuf::from("/data"));
         assert!(state.enabled());
         assert!(state.banner(true).is_none());
         let _ = state.update(Message::Checked(Ok(Found::Available(Some("9.9.9".into())))));
@@ -494,7 +505,7 @@ mod tests {
 
     #[test]
     fn an_update_that_installs_nothing_says_so() {
-        let mut state = State::new(Running::parse(INFO), PathBuf::from("/data"));
+        let mut state = State::new(Running::parse(INFO, None), PathBuf::from("/data"));
         let _ = state.update(Message::Checked(Ok(Found::Available(None))));
         let _ = state.update(Message::Update);
         let _ = state.update(Message::Verified(Ok(Found::Available(None))));

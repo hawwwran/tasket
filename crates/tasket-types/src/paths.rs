@@ -17,6 +17,25 @@ pub fn in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
 }
 
+/// The host's `XDG_DATA_HOME`, from inside a Flatpak sandbox; None outside one.
+pub fn host_data_home() -> Option<PathBuf> {
+    in_flatpak().then(|| data_home_on_host(set_var)).flatten()
+}
+
+/// An environment variable; an empty one counts as unset.
+fn set_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// The sandbox's own `XDG_DATA_HOME` points into `~/.var/app`. Flatpak passes the host's on
+/// as `HOST_XDG_DATA_HOME` when the host sets one.
+fn data_home_on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("HOST_XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(PathBuf::from(var("HOME")?).join(".local/share")))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DataDir(PathBuf);
 
@@ -29,21 +48,16 @@ impl DataDir {
             return Some(Self(dir.into()));
         }
         if in_flatpak() {
-            return Self::on_host(|name| std::env::var_os(name).filter(|value| !value.is_empty()));
+            return Self::on_host(set_var);
         }
         let dirs = directories::ProjectDirs::from("com", "hawwwran", "tasket")?;
         Some(Self(dirs.data_dir().to_owned()))
     }
 
-    /// The host's dir from inside a Flatpak sandbox, whose own `XDG_DATA_HOME` points into
-    /// `~/.var/app`. Flatpak passes the host's on as `HOST_XDG_DATA_HOME` when the host
-    /// sets one; the name in it is the one `ProjectDirs` gives on Linux.
+    /// The host's dir from inside a Flatpak sandbox; the name in the host's data home is
+    /// the one `ProjectDirs` gives on Linux.
     fn on_host(var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        let data_home = var("HOST_XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .or_else(|| Some(PathBuf::from(var("HOME")?).join(".local/share")))?;
-        Some(Self(data_home.join("tasket")))
+        Some(Self(data_home_on_host(var)?.join("tasket")))
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
