@@ -596,7 +596,8 @@ and follows `/events` in a subscription, so every view updates live.
   applies them with the same code as `tasket install`; after a Codex install it says to
   restart the Codex daemon, which reads its config only at start. The app runs the host's
   `tasket` for all of it: `tasket install --check --json` for the report,
-  `tasket install claude-code --dry-run --json` for the changes, and `--yes` to make them.
+  `tasket install claude-code|codex --dry-run --json` for the changes, and `--yes` to make
+  them. One run of the check reports on both clients.
   The view and the banner cover the server at login the same way, with
   `tasket service status --json` and `tasket service install --dry-run --json`.
   - **Config dirs:** `~/.claude`, every `~/.claude-*` dir with a `.credentials.json` or
@@ -1195,7 +1196,8 @@ Done when, on this Zorin machine with the development install removed:
   - identity from `_meta.sessionId`;
   - the status line through the MCP provider;
   - waking through `codex queue`, once a live test confirms what its source says.
-- `tasket install codex`, which the app offers as well. Built on 2026-12-08, with
+- `tasket install codex`, which the app offers as well, in a Codex section of the
+  integrations view and in the banner. Built on 2026-12-08, with
   `toml_edit`, so the user's comments and layout stay:
   - It writes `[mcp_servers.tasket]` (`command`, `args = ["mcp"]`,
     `default_tools_approval_mode = "approve"`) and one `[[hooks.<Event>]]` group per event.

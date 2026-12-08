@@ -1,21 +1,22 @@
 //! The integrations view (plan section 10, Integrations): whether the server starts at
-//! login, whether Tasket is set up for Claude Code and whether Chrome installs the
-//! extension, and setting each up. The host's `tasket` checks and installs, so the app
-//! does exactly what `tasket service install`, `tasket install` and `tasket extension
-//! install` do in a terminal; the app shows the JSON they print. The extension is then
-//! paired with a code from the server, as `tasket pair` shows it. Below them, *Remove
-//! Tasket from this computer* runs `tasket uninstall everything` the same way.
+//! login, whether Tasket is set up for Claude Code and for Codex, and whether Chrome
+//! installs the extension, and setting each up. The host's `tasket` checks and installs,
+//! so the app does exactly what `tasket service install`, `tasket install` and `tasket
+//! extension install` do in a terminal; the app shows the JSON they print. The extension
+//! is then paired with a code from the server, as `tasket pair` shows it. Below them,
+//! *Remove Tasket from this computer* runs `tasket uninstall everything` the same way.
 //!
 //! After an update of the app the host's `tasket` is the new one while the service's
 //! server still runs the old: the app restarts it once by itself (plan, Phase 3b,
-//! Updates). A Claude Code plugin of the old version waits for the user, in the banner.
+//! Updates). A Claude Code plugin of the old version, or Codex entries not as this app
+//! writes them, wait for the user, in the banner.
 
 use std::process::Output;
 use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, checkbox, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Font, Length, Task};
-use tasket_install::{CheckSummary, ExtensionSummary, PlanSummary, ServiceSummary};
+use tasket_install::{CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary};
 use tasket_types::paths::{DataDir, in_flatpak};
 use tasket_types::{APP_ID, PairCode};
 
@@ -32,6 +33,7 @@ pub(crate) struct State {
     data: DataDir,
     service: Section,
     claude_code: Section,
+    codex: Section,
     extension: Section,
     pairing: Pairing,
     replace_status_line: bool,
@@ -62,10 +64,18 @@ enum Pairing {
 pub(crate) enum Part {
     Service,
     ClaudeCode,
+    Codex,
     Extension,
 }
 
-const PARTS: [Part; 3] = [Part::Service, Part::ClaudeCode, Part::Extension];
+const PARTS: [Part; 4] = [
+    Part::Service,
+    Part::ClaudeCode,
+    Part::Codex,
+    Part::Extension,
+];
+/// The parts one `tasket install --check` reports on, so one run checks them all.
+const CLIENTS: [Part; 2] = [Part::ClaudeCode, Part::Codex];
 
 #[derive(Debug)]
 struct Section {
@@ -134,6 +144,7 @@ impl Part {
         match self {
             Self::Service => "Server at login",
             Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
             Self::Extension => "Chrome extension",
         }
     }
@@ -152,6 +163,8 @@ impl Part {
             (Self::ClaudeCode, true) => {
                 "Claude Code has Tasket's plugin of another version than this app."
             }
+            (Self::Codex, false) => "Tasket is not set up for Codex yet.",
+            (Self::Codex, true) => "Codex has Tasket's entries, but not as this app writes them.",
             (Self::Extension, _) => "Chrome is not set up to install Tasket's extension yet.",
         }
     }
@@ -159,7 +172,7 @@ impl Part {
     fn check_args(self) -> Vec<&'static str> {
         match self {
             Self::Service => vec!["service", "status", "--json"],
-            Self::ClaudeCode => vec!["install", "--check", "--json"],
+            Self::ClaudeCode | Self::Codex => vec!["install", "--check", "--json"],
             Self::Extension => vec!["extension", "status", "--json"],
         }
     }
@@ -168,6 +181,7 @@ impl Part {
         let mut args = match self {
             Self::Service => vec!["service", "install"],
             Self::ClaudeCode => vec!["install", "claude-code"],
+            Self::Codex => vec!["install", "codex"],
             Self::Extension => vec!["extension", "install"],
         };
         args.extend_from_slice(extra);
@@ -181,7 +195,10 @@ impl Part {
     fn status(self, json: &[u8]) -> serde_json::Result<Status> {
         Ok(match self {
             Self::Service => serde_json::from_slice::<ServiceSummary>(json)?.into(),
-            Self::ClaudeCode => serde_json::from_slice::<CheckSummary>(json)?.into(),
+            Self::ClaudeCode => serde_json::from_slice::<CheckSummary>(json)?
+                .claude_code
+                .into(),
+            Self::Codex => serde_json::from_slice::<CheckSummary>(json)?.codex.into(),
             Self::Extension => serde_json::from_slice::<ExtensionSummary>(json)?.into(),
         })
     }
@@ -209,13 +226,13 @@ impl From<ExtensionSummary> for Status {
     }
 }
 
-impl From<CheckSummary> for Status {
-    fn from(check: CheckSummary) -> Self {
+impl From<ClientSummary> for Status {
+    fn from(client: ClientSummary) -> Self {
         Self {
-            present: check.claude_code.present,
-            set_up: check.claude_code.set_up,
-            outdated: check.claude_code.outdated,
-            lines: check.claude_code.lines,
+            present: client.present,
+            set_up: client.set_up,
+            outdated: client.outdated,
+            lines: client.lines,
         }
     }
 }
@@ -259,6 +276,7 @@ impl State {
             data,
             service: Section::new(),
             claude_code: Section::new(),
+            codex: Section::new(),
             extension: Section::new(),
             pairing: Pairing::None,
             replace_status_line: false,
@@ -273,6 +291,7 @@ impl State {
         match part {
             Part::Service => &self.service,
             Part::ClaudeCode => &self.claude_code,
+            Part::Codex => &self.codex,
             Part::Extension => &self.extension,
         }
     }
@@ -281,37 +300,56 @@ impl State {
         match part {
             Part::Service => &mut self.service,
             Part::ClaudeCode => &mut self.claude_code,
+            Part::Codex => &mut self.codex,
             Part::Extension => &mut self.extension,
         }
     }
 
-    /// Checks every part.
+    /// Checks every part, the clients in one run.
     pub(crate) fn check(&mut self) -> Task<AppMessage> {
-        Task::batch(PARTS.map(|part| self.check_part(part)))
+        let parts = PARTS.into_iter().filter(|part| *part != Part::Codex);
+        Task::batch(parts.map(|part| self.check_part(part)).collect::<Vec<_>>())
     }
 
-    /// Starts a check. One started earlier still runs, and its result is dropped. None
-    /// starts during an install, which would show it half done; the install checks after.
+    /// Starts a check: of a client, of both, which one run of `tasket install --check`
+    /// reports on. One started earlier still runs, and its result is dropped. None starts
+    /// during an install, which would show it half done; the install checks after.
     fn check_part(&mut self, part: Part) -> Task<AppMessage> {
-        if self.section(part).is_applying() {
+        let parts: &[Part] = if CLIENTS.contains(&part) {
+            &CLIENTS
+        } else {
+            &[part]
+        };
+        if parts.iter().any(|&part| self.section(part).is_applying()) {
             return Task::none();
         }
-        let host = match &self.host {
-            Ok(host) => host.clone(),
+        let host = match self.host.clone() {
+            Ok(host) => host,
             Err(err) => {
-                self.section_mut(part).check = Some(Err(err.clone()));
+                for &part in parts {
+                    self.section_mut(part).check = Some(Err(err.clone()));
+                }
                 return Task::none();
             }
         };
         let run = self.next_run();
-        self.section_mut(part).checking = Some(run);
-        Task::perform(
-            host::run(host, part.check_args(), READ_LIMIT),
-            move |outcome| {
-                let checked = read(outcome, |json| part.status(json));
-                AppMessage::Integrations(Message::Checked(part, run, checked))
-            },
-        )
+        for &part in parts {
+            self.section_mut(part).checking = Some(run);
+        }
+        let parts = parts.to_vec();
+        Task::future(host::run(host, part.check_args(), READ_LIMIT)).then(move |outcome| {
+            Task::batch(
+                parts
+                    .iter()
+                    .map(|&part| {
+                        let checked = read(outcome.clone(), |json| part.status(json));
+                        Task::done(AppMessage::Integrations(Message::Checked(
+                            part, run, checked,
+                        )))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
     }
 
     /// An install under way, which closing the window waits for: the app's end would
@@ -599,12 +637,12 @@ impl State {
             .push(heading("Remove Tasket from this computer"))
             .push(
                 text(if in_flatpak() {
-                    "Takes Tasket out of Chrome and Claude Code, stops the server and its \
-                     start at login, and removes the tasket this app put on the computer. The \
-                     app itself goes after that."
+                    "Takes Tasket out of Chrome, Claude Code and Codex, stops the server and \
+                     its start at login, and removes the tasket this app put on the computer. \
+                     The app itself goes after that."
                 } else {
-                    "Takes Tasket out of Chrome and Claude Code, and stops the server and its \
-                     start at login."
+                    "Takes Tasket out of Chrome, Claude Code and Codex, and stops the server \
+                     and its start at login."
                 })
                 .size(14),
             );
@@ -688,6 +726,10 @@ impl State {
             Some(Ok(status)) => {
                 let state = match (status.present, status.set_up) {
                     (_, true) => text("Set up").style(text::success),
+                    // Codex's entries carry no version: only how they are written differs.
+                    (true, false) if status.outdated && part == Part::Codex => {
+                        text("Set up differently").style(text::warning)
+                    }
                     (true, false) if status.outdated => {
                         text("Set up by another version").style(text::warning)
                     }

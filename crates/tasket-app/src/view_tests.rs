@@ -345,19 +345,24 @@ fn service_set_up() -> ServiceSummary {
     }
 }
 
-/// Boot checked the service in the first run and Claude Code in the second. The third, of
+/// Boot checked the service in the first run and both clients in the second. The third, of
 /// the extension, is left out: its section then shows nothing to set up.
-fn checked(app: &mut App, service: ServiceSummary, claude_code: CheckSummary) {
+fn checked(app: &mut App, service: ServiceSummary, clients: CheckSummary) {
     let _ = app.update(integrations(integrations::Message::Checked(
         Part::Service,
         1,
         Ok(service.into()),
     )));
-    let _ = app.update(integrations(integrations::Message::Checked(
-        Part::ClaudeCode,
-        2,
-        Ok(claude_code.into()),
-    )));
+    for (part, client) in [
+        (Part::ClaudeCode, clients.claude_code),
+        (Part::Codex, clients.codex),
+    ] {
+        let _ = app.update(integrations(integrations::Message::Checked(
+            part,
+            2,
+            Ok(client.into()),
+        )));
+    }
 }
 
 #[test]
@@ -386,6 +391,31 @@ fn a_banner_offers_to_set_up_what_is_not() {
         ),
         "{messages:?}"
     );
+}
+
+#[test]
+fn codex_is_offered_from_the_same_check_as_claude_code() {
+    let mut app = loaded();
+    let mut clients = not_set_up();
+    clients.codex = ClientSummary {
+        present: true,
+        set_up: false,
+        outdated: false,
+        lines: vec![
+            "tasket: /home/user/.local/bin/tasket".into(),
+            "codex: /usr/bin/codex".into(),
+            "~/.codex/config.toml:".into(),
+            "  MCP server tasket: not added".into(),
+        ],
+    };
+    checked(&mut app, service_set_up(), clients);
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Tasket is not set up for Codex yet.").is_ok());
+    drop(ui);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("  MCP server tasket: not added").is_ok());
+    keep(&mut ui, "integrations-codex");
 }
 
 #[test]
@@ -613,7 +643,12 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
         4,
         Ok(plan),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    // Tall enough for the removal under every section, without scrolling.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        (1024.0, 1400.0),
+        app.view(window::Id::unique()),
+    );
     for text in [
         "Remove Tasket from this computer",
         "2. stop the server a client started, pid 4242",
