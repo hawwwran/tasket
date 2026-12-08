@@ -9,6 +9,7 @@ import type { NewTask } from "@/api/NewTask";
 import type { Project } from "@/api/Project";
 import type { ProjectPatch } from "@/api/ProjectPatch";
 import type { Task } from "@/api/Task";
+import { installComponentReader, READER_ARGS } from "@/lib/components";
 import { errorText, type Filed, type Replies, type Request, type Site } from "@/lib/messages";
 import { crop } from "@/lib/screenshot";
 import { call, pair, type Connection } from "@/lib/server";
@@ -62,6 +63,16 @@ async function answer(
       await setLastTarget(request.url, request.target);
       return null;
     case "pick":
+      // The picker reads React's components through it; a page it cannot reach still
+      // gets the picker.
+      await browser.scripting
+        .executeScript({
+          target: { tabId: request.tabId },
+          world: "MAIN",
+          func: installComponentReader,
+          args: [...READER_ARGS, browser.runtime.getManifest().version],
+        })
+        .catch(() => undefined);
       await browser.scripting.executeScript({
         target: { tabId: request.tabId },
         files: ["/picker.js"],

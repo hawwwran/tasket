@@ -8,8 +8,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Task as Command, Theme};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AttachmentId, Author, Change, CommentKind, NewComment, TaskDetail, TaskId, TaskPatch,
-    TaskStatus,
+    AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentKind, NewComment, TaskDetail, TaskId,
+    TaskPatch, TaskStatus,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
@@ -374,6 +374,16 @@ fn captured(detail: &TaskDetail) -> Option<Element<'_, AppMessage>> {
                 text(location.to_string())
                     .size(13)
                     .font(iced::Font::MONOSPACE)
+            ]
+            .spacing(SPACING),
+        );
+    }
+    if !capture.components.is_empty() {
+        let chain = capture.components.iter().take(COMPONENTS_SHOWN).cloned();
+        lines = lines.push(
+            row![
+                muted("React"),
+                text(chain.collect::<Vec<_>>().join(" in ")).size(13)
             ]
             .spacing(SPACING),
         );

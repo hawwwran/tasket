@@ -184,6 +184,7 @@ pub(crate) fn detail() -> TaskDetail {
             line: Some(12),
             column: Some(5),
         }],
+        components: vec!["SaveButton".into(), "CartPage".into()],
     });
     TaskDetail {
         task,
@@ -281,6 +282,7 @@ fn the_task_view_shows_the_capture_the_question_and_an_answer_box() {
         "http://localhost:5173/cart",
         "#save",
         "src/cart/SaveButton.tsx:12:5",
+        "SaveButton in CartPage",
         "There are two Save buttons on that page. Which one?",
         "Answer",
     ] {

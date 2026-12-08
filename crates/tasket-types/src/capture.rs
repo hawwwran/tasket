@@ -6,6 +6,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// The most of [`Capture::components`] that agents and the app are shown, as many as the
+/// extension sends; another client may send more.
+pub const COMPONENTS_SHOWN: usize = 10;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Capture {
@@ -17,6 +21,10 @@ pub struct Capture {
     /// attributes a dev build adds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source: Vec<CodeLocation>,
+    /// The React components around the element, from React's owner chain in a dev build:
+    /// the one whose JSX wrote it first, then the one that rendered that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

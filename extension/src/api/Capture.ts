@@ -9,4 +9,9 @@ export type Capture = { page: Page, element?: Element | null,
  * the `data-tasket-src`, `data-tasket-call`, `data-insp-path` or `data-locatorjs*`
  * attributes a dev build adds.
  */
-source?: Array<CodeLocation>, };
+source?: Array<CodeLocation>, 
+/**
+ * The React components around the element, from React's owner chain in a dev build:
+ * the one whose JSX wrote it first, then the one that rendered that.
+ */
+components?: Array<string>, };

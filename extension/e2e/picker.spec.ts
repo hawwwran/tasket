@@ -163,6 +163,8 @@ test("a picked element becomes a task with its context and a screenshot", async 
     { file: "src/orders/SaveButton.tsx", line: 12, column: 5 },
     { file: "src/orders/OrderForm.tsx", line: 88, column: 7 },
   ]);
+  // No React on the page, so no components.
+  expect(task.context.components).toBeUndefined();
   const found = (selector: string) => document.querySelector(selector)?.textContent;
   expect(await page.evaluate(found, task.context.element.selector)).toBe("Save...");
   expect(await page.evaluate(() => (window as any).saved)).toBe(0);
@@ -277,6 +279,8 @@ test("an element of a Vite dev build names its file and where it is used", async
       at("src/SaveButton.tsx", "<button"),
       at("src/OrderForm.tsx", "<SaveButton"),
     ]);
+    // React's owner chain, read in the page's own world: who wrote it, who rendered that.
+    expect(task.context.components).toEqual(["SaveButton", "OrderForm"]);
     // No prop on a Fragment, nothing else React or the page complains about.
     expect(complaints).toEqual([]);
 

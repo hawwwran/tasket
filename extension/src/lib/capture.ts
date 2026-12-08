@@ -4,6 +4,7 @@
 import type { Capture } from "@/api/Capture";
 import type { CodeLocation } from "@/api/CodeLocation";
 import type { Element as Picked } from "@/api/Element";
+import { componentsOf } from "@/lib/components";
 
 const TEXT_CHARS = 300;
 const HTML_CHARS = 4096;
@@ -37,6 +38,7 @@ export function capture(element: Element): Capture {
     },
     element: describe(element),
     source: sourceOf(element),
+    components: componentsOf(element),
   };
 }
 
