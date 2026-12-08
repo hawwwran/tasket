@@ -50,6 +50,8 @@ struct Current {
     main_pid: Option<u32>,
     /// The file systemd loaded the unit from, when it knows the unit.
     fragment: Option<PathBuf>,
+    /// Masked by the user, so that nothing starts it.
+    masked: bool,
 }
 
 pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
@@ -60,7 +62,12 @@ pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<Ex
     let current = Current::read(&path)?;
     let runtime = crate::runtime()?;
     let server = runtime.block_on(server(&data));
-    let steps = plan(&current, &unit, server.as_ref());
+    // A masked unit is the user's to unmask: nothing is planned, and the shortfall says so.
+    let steps = if current.masked {
+        Vec::new()
+    } else {
+        plan(&current, &unit, server.as_ref())
+    };
     let changes: Vec<String> = steps
         .iter()
         .map(|step| describe(step, &path, &tasket))
@@ -69,13 +76,17 @@ pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<Ex
     let runs_server = server
         .as_ref()
         .is_some_and(|server| Some(server.pid) == current.main_pid);
-    let shortfall = (steps.is_empty() && !runs_server).then(|| {
-        format!(
-            "the service is installed but does not run the server; see journalctl --user \
-                 -u {}",
-            unit_name()
-        )
-    });
+    let shortfall = if current.masked {
+        Some(masked())
+    } else {
+        (steps.is_empty() && !runs_server).then(|| {
+            format!(
+                "the service is installed but does not run the server; see journalctl \
+                 --user -u {}",
+                unit_name()
+            )
+        })
+    };
     if dry_run {
         let falls_short = shortfall.is_some();
         if json {
@@ -331,6 +342,10 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     let mut outdated = false;
     let mut lines = Vec::new();
     match (&current.unit, &wanted) {
+        _ if current.masked => {
+            lines.push(format!("Unit: {}", masked()));
+            set_up = false;
+        }
         (None, _) => {
             lines.push("Unit: not installed".to_owned());
             set_up = false;
@@ -569,7 +584,11 @@ fn systemd_runs() -> bool {
             .is_some_and(|dir| Path::new(&dir).join("systemd").is_dir())
 }
 
+/// The unit at Tasket's path; a mask there is the user's and no unit of Tasket's.
 fn read_unit(path: &Path) -> anyhow::Result<Option<String>> {
+    if is_mask(path) {
+        return Ok(None);
+    }
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -587,14 +606,18 @@ impl Current {
             active: false,
             main_pid: None,
             fragment: None,
+            masked: is_mask(path),
         })
     }
 
     fn read(path: &Path) -> anyhow::Result<Self> {
         let unit = read_unit(path)?;
         let name = unit_name();
-        let shown =
-            systemctl_output(&["show", "--property=ActiveState,MainPID,FragmentPath", &name])?;
+        let shown = systemctl_output(&[
+            "show",
+            "--property=ActiveState,MainPID,FragmentPath,LoadState",
+            &name,
+        ])?;
         let property = |key: &str| {
             shown
                 .lines()
@@ -614,8 +637,26 @@ impl Current {
             fragment: Some(property("FragmentPath"))
                 .filter(|file| !file.is_empty())
                 .map(PathBuf::from),
+            // A mask at Tasket's path counts before systemd has loaded it, as install would
+            // write the unit through it into /dev/null.
+            masked: property("LoadState") == "masked" || is_mask(path),
         })
     }
+}
+
+/// What `systemctl --user mask` puts at a unit's path.
+fn is_mask(path: &Path) -> bool {
+    fs::read_link(path).is_ok_and(|target| target == Path::new("/dev/null"))
+}
+
+/// Why install leaves a masked unit be, and what lets it start again.
+fn masked() -> String {
+    let name = unit_name();
+    format!(
+        "{name} is masked in systemd, so nothing starts it; once it is unmasked \
+         (`systemctl --user unmask {name}` for a mask of the user's), tasket service install \
+         sets it up"
+    )
 }
 
 /// The file systemd loads a unit of Tasket's name from, when that is not `path`. A masked
@@ -761,7 +802,19 @@ mod tests {
             active,
             main_pid: active.then_some(7),
             fragment: None,
+            masked: false,
         }
+    }
+
+    #[test]
+    fn a_mask_at_tasket_s_path_is_no_unit_of_tasket_s() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("com.hawwwran.tasket.service");
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        assert_eq!(read_unit(&path).unwrap(), None);
+        assert!(Current::without_systemd(&path).unwrap().masked);
+        let masked = removal(&path, Current::without_systemd(&path).unwrap(), false);
+        assert!(!masked.installed(), "the user's mask stays");
     }
 
     fn removal(path: &Path, current: Current, linked: bool) -> Removal {
