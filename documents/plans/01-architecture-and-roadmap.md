@@ -449,7 +449,7 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
 - `POST /pair` (no token; section 4); `POST /pair/codes`; `GET /pairings`;
   `DELETE /pairings/{id}`
 - `GET, POST /projects` (`?url=` gives the project the page belongs to);
-  `PATCH /projects/{name}` (its URL prefixes)
+  `PATCH /projects/{name}` (its URL prefixes, or a page whose prefix moves to it)
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
   the whole entity for every change. A client resumes with `Last-Event-ID`; `reload`
@@ -550,7 +550,8 @@ know. Pairing tells the extension the port.
 Projects: an origin (plus an optional path prefix) maps to a project. The first time a task
 is filed from a new origin, the panel asks which project it belongs to. The mapping orders
 the agent list and fills `task.project`. The longest prefix of a page wins, and mapping a
-prefix to another project moves it there. The server lists every project a task or agent
+prefix to another project moves it there. The panel's Change maps the page again: the
+prefix that gives it its project moves, so a page under a path of its own moves alone. The server lists every project a task or agent
 has named.
 
 ### Source location with React 19

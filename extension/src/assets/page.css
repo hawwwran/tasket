@@ -10,6 +10,7 @@ select, input, button { font: inherit; padding: 5px 8px; border: 1px solid var(-
   border-radius: 5px; }
 button { cursor: pointer; }
 button.primary { background: #1c1c1f; color: #fff; border-color: #1c1c1f; }
+button.link { padding: 0; border: 0; background: none; color: inherit; text-decoration: underline; }
 button:disabled { opacity: 0.6; cursor: default; }
 .row { display: flex; gap: 6px; }
 .row > select, .row > input { flex: 1; min-width: 0; }

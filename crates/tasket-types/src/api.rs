@@ -158,6 +158,10 @@ pub struct ProjectPatch {
     /// Replaces its URL prefixes. A prefix another project has moves to this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub urls: Option<Vec<String>>,
+    /// Maps this page here, besides `urls`: the prefix that gave the page its project
+    /// before this patch moves to this one, or the page's origin does when none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// Query of `GET /projects`.

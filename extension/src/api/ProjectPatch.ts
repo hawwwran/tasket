@@ -7,4 +7,9 @@ export type ProjectPatch = {
 /**
  * Replaces its URL prefixes. A prefix another project has moves to this one.
  */
-urls?: Array<string> | null, };
+urls?: Array<string> | null, 
+/**
+ * Maps this page here, besides `urls`: the prefix that gave the page its project
+ * before this patch moves to this one, or the page's origin does when none did.
+ */
+page?: string | null, };

@@ -35,21 +35,8 @@ impl Store {
 
     /// The project a page belongs to: the one with the longest URL prefix of it.
     pub fn project_for_url(&self, url: &str) -> Result<Option<Project>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT prefix, project FROM project_urls")?;
-        let url = lowercase_origin(url);
-        let mut best: Option<(String, String)> = None;
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            let (prefix, project): (String, String) = row?;
-            let longer = best
-                .as_ref()
-                .is_none_or(|(known, _)| prefix.len() > known.len());
-            if longer && covers(&prefix, &url) {
-                best = Some((prefix, project));
-            }
-        }
-        best.map(|(_, project)| get(&self.conn, &project))
+        covering(&self.conn, url)?
+            .map(|(_, project)| get(&self.conn, &project))
             .transpose()
     }
 
@@ -77,8 +64,14 @@ impl Store {
     pub fn update_project(&mut self, name: &str, patch: &ProjectPatch) -> Result<Project> {
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
-        get(&tx, name)?;
-        if let Some(urls) = &patch.urls {
+        let known = get(&tx, name)?;
+        let mut urls = patch.urls.clone();
+        if let Some(page) = &patch.page {
+            let mut kept = urls.unwrap_or(known.urls);
+            kept.push(page_prefix(&tx, page)?);
+            urls = Some(kept);
+        }
+        if let Some(urls) = &urls {
             let mut changed = set_urls(&tx, name, urls)?;
             changed.insert(name.to_owned());
             record_all(&tx, &changed, &mut out)?;
@@ -100,6 +93,41 @@ pub(crate) fn note_in(tx: &Transaction, name: &str, out: &mut Vec<Event>) -> Res
         record_all(tx, &BTreeSet::from([name.to_owned()]), out)?;
     }
     Ok(())
+}
+
+/// The longest prefix that covers the page, with its project.
+fn covering(conn: &Connection, url: &str) -> Result<Option<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT prefix, project FROM project_urls")?;
+    let url = lowercase_origin(url);
+    let mut best: Option<(String, String)> = None;
+    for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+        let (prefix, project): (String, String) = row?;
+        let longer = best
+            .as_ref()
+            .is_none_or(|(known, _)| prefix.len() > known.len());
+        if longer && covers(&prefix, &url) {
+            best = Some((prefix, project));
+        }
+    }
+    Ok(best)
+}
+
+/// The prefix that gives the page its project, or the page's origin when none does.
+fn page_prefix(conn: &Connection, page: &str) -> Result<String> {
+    let page = page.trim();
+    if let Some((prefix, _)) = covering(conn, page)? {
+        return Ok(prefix);
+    }
+    let origin = match page.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+            // Without a `user:password@`, which is no part of the origin.
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            format!("{scheme}://{host}")
+        }
+        None => page.to_owned(),
+    };
+    url_prefix(&origin)
 }
 
 /// Gives the project these prefixes, and only these. Returns the other projects a

@@ -295,14 +295,13 @@ function captureTab(tab: Browser.tabs.Tab): Promise<string> {
 }
 
 async function map(server: Connection, url: string, name: string): Promise<Project> {
-  const origin = new URL(url).origin;
   const projects = await call<Project[]>(server, "GET", "/projects");
-  const known = projects.find((project) => project.name === name);
-  if (!known) {
-    const body: NewProject = { name, urls: [origin] };
-    return call<Project>(server, "POST", "/projects", body);
+  if (!projects.some((project) => project.name === name)) {
+    const body: NewProject = { name };
+    await call<Project>(server, "POST", "/projects", body);
   }
-  const patch: ProjectPatch = { urls: [...known.urls, origin] };
+  // The server moves the prefix that gives the page its project, or maps its origin.
+  const patch: ProjectPatch = { page: url };
   return call<Project>(server, "PATCH", `/projects/${encodeURIComponent(name)}`, patch);
 }
 

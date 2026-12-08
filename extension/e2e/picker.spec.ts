@@ -230,6 +230,48 @@ function at(file: string, needle: string): { file: string; line: number; column:
   return { file: IN_REPOSITORY + file, line: before.length, column: before.at(-1)!.length + 1 };
 }
 
+test("the panel moves a site to another project", async () => {
+  const worker = await serviceWorker();
+  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+  await pair(extension);
+  // The shop under another origin, which no other test maps.
+  const url = shopUrl.replace("localhost", "127.0.0.1");
+  const page = await context.newPage();
+  await page.goto(url);
+  const popup = await context.newPage();
+  await popup.goto(`${extension}/popup.html?tab=${await tabOf(worker, url)}`);
+  const name = async (project: string) => {
+    await popup.selectOption("#project", { label: "New project..." });
+    await popup.getByPlaceholder("Project name").fill(project);
+    await popup.getByRole("button", { name: "Save" }).click();
+    await expect(popup.getByText("Project:")).toContainText(project);
+  };
+  const projectOf = async (path: string) =>
+    (
+      await api<{ name: string }[]>("GET", `/projects?url=${encodeURIComponent(url + path)}`)
+    ).map((project) => project.name);
+  await name("shop-typo");
+  await popup.getByRole("button", { name: "Change" }).click();
+  await expect(popup.locator("#project")).toHaveValue("shop-typo");
+  await popup.getByRole("button", { name: "Cancel" }).click();
+  await expect(popup.getByText("Project:")).toContainText("shop-typo");
+  await popup.getByRole("button", { name: "Change" }).click();
+  await name("shop-admin");
+  expect(await projectOf("/orders")).toEqual(["shop-admin"]);
+
+  // A page under a path of its own moves alone, and the rest of the site stays.
+  await api("PATCH", "/projects/shop-typo", { urls: [`${url}/admin`] });
+  await page.goto(`${url}/admin/users`);
+  await popup.reload();
+  await expect(popup.getByText("Project:")).toContainText("shop-typo");
+  await popup.getByRole("button", { name: "Change" }).click();
+  await name("shop-users");
+  expect(await projectOf("/admin/users")).toEqual(["shop-users"]);
+  expect(await projectOf("/orders")).toEqual(["shop-admin"]);
+  await popup.close();
+  await page.close();
+});
+
 test("an element of a Vite dev build names its file and where it is used", async () => {
   const worker = await serviceWorker();
   const extension = `chrome-extension://${new URL(worker.url()).host}`;

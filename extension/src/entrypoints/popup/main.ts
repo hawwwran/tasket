@@ -66,7 +66,7 @@ function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
   show(
     app,
     title(),
-    site.project ? projectLine(site) : projectQuestion(url, site),
+    site.project ? projectLine(url, site) : projectQuestion(url, site),
     h("label", {}, h("h2", {}, "For"), target),
     pick,
     pinSwitch(url, site, fail),
@@ -101,17 +101,29 @@ function pinSwitch(url: string, site: Site, fail: (error: unknown) => void): HTM
   return h("label", { className: "check" }, box, "Show open tasks on this site");
 }
 
-function projectLine(site: Site): HTMLElement {
-  return h("p", { className: "muted" }, "Project: ", h("strong", {}, site.project!.name));
+/** The site's project; Change asks again, and the answer moves the site there. */
+function projectLine(url: string, site: Site): HTMLElement {
+  const change = h("button", { className: "link", textContent: "Change" });
+  const line = h(
+    "p",
+    { className: "muted" },
+    "Project: ",
+    h("strong", {}, site.project!.name),
+    " ",
+    change,
+  );
+  change.addEventListener("click", () => line.replaceWith(projectQuestion(url, site)));
+  return line;
 }
 
-/** Asked the first time a task is filed from a site the server maps to no project. */
+/** Asked the first time a task is filed from a site the server maps to no project, and on Change. */
 function projectQuestion(url: string, site: Site): HTMLElement {
   const NEW = "\u0000new";
   const select = h("select", { id: "project" });
   select.append(new Option("Choose...", ""));
   for (const project of site.projects) {
-    select.append(new Option(project.name, project.name));
+    const current = project.name === site.project?.name;
+    select.append(new Option(project.name, project.name, current, current));
   }
   select.append(new Option("New project...", NEW));
   const name = h("input", { placeholder: "Project name", hidden: true });
@@ -134,13 +146,19 @@ function projectQuestion(url: string, site: Site): HTMLElement {
       problem.textContent = errorText(error);
     }
   });
-  return h(
+  const question: HTMLElement = h(
     "div",
     {},
     h("h2", {}, `Which project is ${new URL(url).host}?`),
     h("div", { className: "row" }, select, name, save),
     problem,
   );
+  if (site.project) {
+    const cancel = h("button", { className: "link", textContent: "Cancel" });
+    cancel.addEventListener("click", () => question.replaceWith(projectLine(url, site)));
+    question.append(cancel);
+  }
+  return question;
 }
 
 function recent(tasks: Task[]): HTMLElement | null {

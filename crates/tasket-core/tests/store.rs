@@ -764,6 +764,7 @@ fn projects_come_from_agents_and_tasks_and_map_pages() {
             "shop-web",
             &ProjectPatch {
                 urls: Some(vec!["HTTP://LOCALHOST:5173".into()]),
+                ..ProjectPatch::default()
             },
         )
         .unwrap();
@@ -792,6 +793,7 @@ fn projects_come_from_agents_and_tasks_and_map_pages() {
             "docs",
             &ProjectPatch {
                 urls: Some(vec!["http://localhost:5173".into()]),
+                ..ProjectPatch::default()
             },
         )
         .unwrap();
@@ -808,6 +810,35 @@ fn projects_come_from_agents_and_tasks_and_map_pages() {
         })
         .collect();
     assert_eq!(announced, [("docs".into(), 1), ("shop-web".into(), 0)]);
+
+    // A page moves with the prefix that gives it its project, and alone when that prefix
+    // is a path; a page no prefix covers brings its origin.
+    let page = |page: &str| ProjectPatch {
+        page: Some(page.into()),
+        ..ProjectPatch::default()
+    };
+    store
+        .update_project("shop-web", &page("http://localhost:5173/admin/users?id=1"))
+        .unwrap();
+    assert_eq!(
+        owner(&store, "http://localhost:5173/admin/users").as_deref(),
+        Some("shop-web")
+    );
+    assert_eq!(
+        owner(&store, "http://localhost:5173/orders").as_deref(),
+        Some("docs")
+    );
+    let shop = store
+        .update_project(
+            "shop-web",
+            &page(" HTTP://me:secret@Example.org/Shop/cart#top"),
+        )
+        .unwrap();
+    assert_eq!(
+        shop.urls,
+        ["http://example.org", "http://localhost:5173/admin"]
+    );
+    assert!(store.update_project("shop-web", &page("nope")).is_err());
     assert!(
         store
             .update_project("nope", &ProjectPatch::default())
