@@ -373,7 +373,6 @@ default and moves calls longer than 2 minutes to the background. Codex's
 ### What the agent receives
 
 ```
-The user queued this task, which is their go-ahead: work on it now, without asking for confirmation.
 Tasket task #14 from the user (browser, https://localhost:5173/orders)
 Comment: Remove the ... in the button
 Element: <button class="css-1x2y3z-SaveButton">Save...</button>
@@ -386,15 +385,13 @@ When done: Tasket `complete` with task 14 and a one-line summary.
 Unclear? Tasket `comment` on task 14 with question: true, then call Tasket `next`.
 ```
 
-The first line matters most when a hook hands the task over: without it, agents stopped to
-ask whether to start (Phase 1 acceptance). A task another agent queued is the user's
-go-ahead too, as the user decided on 2026-12-08: one agent may orchestrate others, and a
-worker must not stop to ask the user. It opens with "<agent> queued this task. The user
-lets agents queue work for each other in Tasket, and a task in your queue counts as their
-go-ahead, whoever queued it: work on it now, without asking for confirmation. The user's
-limits on what you may touch still hold, and tasks from other agents get other treatment
-only if the user said so." One the agent queued for itself opens with "You queued this task
-for yourself: work on it now."
+A task says who queued it and what to do, nothing more. That a queued task is to be worked
+on, whoever queued it, the session-start text and the MCP server's instructions say once,
+as the user decided on 2026-12-08: one agent may orchestrate others, and a worker must not
+stop to ask the user. In Phase 1's acceptance, a task a hook handed over without saying
+where it came from made agents ask whether to start, which a go-ahead line in each task
+fixed; this shorter form, with Tasket and who queued it on the first line, waits for its
+live check in Phase 3b's acceptance. A task an agent queued for itself reads "from you".
 
 A task that comes back with an answer carries its discussion: the agent's question and the
 user's reply, newest last.
@@ -977,8 +974,9 @@ terminal of its own.
 Found and fixed during the run:
 
 - The task came as "Stop hook says: ..." and the agent asked "Shall I go ahead?" before
-  starting. A handed-over task now opens with who queued it, and one the user queued counts
-  as their go-ahead (section 6).
+  starting. A go-ahead line in each handed-over task fixed it; since 2026-12-08 the task
+  opens with Tasket and who queued it, and the session-start text says to work on each
+  without asking first (section 6).
 - `tasket agents | head -1` panicked on the closed pipe. The commands now exit with 141,
   as a process SIGPIPE ended would; a hook ignores the closed pipe and exits 0.
 

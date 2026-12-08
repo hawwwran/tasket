@@ -83,7 +83,9 @@ pub trait TasketApi: Send + Sync + 'static {
 
 const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. Call `register` \
     at the start of a session to learn your agent name, then `set_note` with one line on what \
-    you work on. Take tasks with `next`. Finish each with `complete` and a one-line summary. \
+    you work on. Work on the tasks queued for you, whoever queued them, without asking first: \
+    take them with `next` (with Tasket's hooks they also reach you when a turn ends). Finish \
+    each with `complete` and a one-line summary. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
     instead of waiting: the answer brings the task back to you. When the user asks you to stop \
     after the current task, call `pause`.";

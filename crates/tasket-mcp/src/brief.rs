@@ -10,28 +10,9 @@ use tasket_types::{
 
 /// A task the agent has just claimed: everything it needs to start, and how to finish.
 pub fn claimed(detail: &TaskDetail) -> String {
-    // Handed over by a hook, a task reads like an instruction from nowhere; without this
-    // line agents stopped to ask whether to start it.
-    let task = &detail.task;
-    // A claimed task is held by its claimer, so an agent that is also its author filed
-    // it for itself.
-    let go_ahead = match &task.created_by {
-        Author::User => "The user queued this task, which is their go-ahead: work on it now, \
-                         without asking for confirmation."
-            .to_owned(),
-        Author::Agent { id, .. } if id.is_some() && *id == task.assignee => {
-            "You queued this task for yourself: work on it now.".to_owned()
-        }
-        // The user's word (2026-12-08): an orchestrator's workers must not stop to ask.
-        Author::Agent { name, .. } => format!(
-            "{name} queued this task. The user lets agents queue work for each other in \
-             Tasket, and a task in your queue counts as their go-ahead, whoever queued it: \
-             work on it now, without asking for confirmation. The user's limits on what you \
-             may touch still hold, and tasks from other agents get other treatment only if \
-             the user said so."
-        ),
-    };
-    let mut text = format!("{go_ahead}\n{}", describe(detail, Images::FromTaskTool));
+    // Who queued it and what to do, nothing more: that a queued task is to be worked on,
+    // whoever queued it, the welcome and the server's instructions say once.
+    let mut text = describe(detail, Images::FromTaskTool, true);
     let id = detail.task.id;
     let _ = write!(
         text,
@@ -44,7 +25,7 @@ pub fn claimed(detail: &TaskDetail) -> String {
 /// A task as the `task` tool shows it, whoever holds it.
 pub fn task(detail: &TaskDetail) -> String {
     let task = &detail.task;
-    let mut text = describe(detail, Images::Attached);
+    let mut text = describe(detail, Images::Attached, false);
     let state = match task.status {
         TaskStatus::Blocked => "waiting for the user's answer",
         other => status_word(other),
@@ -63,13 +44,14 @@ enum Images {
     FromTaskTool,
 }
 
-fn describe(detail: &TaskDetail, images: Images) -> String {
+/// `to_holder`: the task's holder reads it, so its own task is from "you".
+fn describe(detail: &TaskDetail, images: Images, to_holder: bool) -> String {
     let task = &detail.task;
     let capture = task.context.as_ref();
-    let from = if task.created_by.is_user() {
-        "the user"
-    } else {
-        task.created_by.name()
+    let from = match &task.created_by {
+        Author::User => "the user",
+        Author::Agent { id, .. } if to_holder && id.is_some() && *id == task.assignee => "you",
+        author => author.name(),
     };
     let place = match capture {
         Some(capture) => format!(
@@ -296,13 +278,11 @@ pub fn welcome(view: &AgentView, hooked: bool) -> String {
         Client::Other => false,
     };
     let delivery = if chained {
-        "Tasks queued for you arrive by themselves when your turn ends, each saying who \
-         queued it; each counts as the user's go-ahead to start right away, whoever queued \
-         it, within the limits the user set. Call `next` to take one now."
+        "Tasks queued for you arrive by themselves when your turn ends; work on each as it \
+         comes, whoever queued it, without asking first. Call `next` to take one now."
     } else {
-        "Call `next` to take the next task queued for you. It says who queued it; each \
-         counts as the user's go-ahead to start right away, whoever queued it, within the \
-         limits the user set."
+        "Call `next` to take the next task queued for you, and work on it, whoever queued \
+         it, without asking first."
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {
@@ -445,49 +425,36 @@ mod tests {
     #[test]
     fn a_claimed_task_says_how_to_finish_it() {
         let text = claimed(&detail("Fix the header\nIt overlaps.", Vec::new()));
-        let (go_ahead, rest) = text.split_once('\n').unwrap();
-        assert!(
-            go_ahead.contains("without asking for confirmation"),
-            "{go_ahead}"
-        );
-        assert!(rest.starts_with("Tasket task #14 from the user (cli)\nFix the header\n"));
+        assert!(text.starts_with("Tasket task #14 from the user (cli)\nFix the header\n"));
         assert!(!text.contains("Title:"), "{text}");
         assert!(text.contains("Done when: no overlap"));
         assert!(text.contains("Tasket `complete` with task 14"));
     }
 
     #[test]
-    fn a_task_from_another_agent_is_a_go_ahead_too() {
+    fn a_task_from_an_agent_names_it() {
         let mut task = detail("Fix the header", Vec::new());
         task.task.created_by = Author::Agent {
             id: Some(2),
             name: "Ada".into(),
         };
         let text = claimed(&task);
-        let go_ahead = text.lines().next().unwrap();
-        assert!(go_ahead.starts_with("Ada queued this task."), "{go_ahead}");
         assert!(
-            go_ahead.contains("without asking for confirmation"),
-            "{go_ahead}"
-        );
-        assert!(
-            go_ahead.contains("limits on what you may touch"),
-            "{go_ahead}"
+            text.starts_with("Tasket task #14 from Ada (cli)\n"),
+            "{text}"
         );
 
+        // Paul, its holder, queued it for himself.
         task.task.created_by = Author::Agent {
             id: Some(1),
             name: "Paul".into(),
         };
-        let own = claimed(&task);
-        assert!(
-            own.starts_with("You queued this task for yourself"),
-            "{own}"
-        );
+        assert!(claimed(&task).starts_with("Tasket task #14 from you (cli)\n"));
+        assert!(super::task(&task).starts_with("Tasket task #14 from Paul (cli)\n"));
     }
 
     #[test]
-    fn the_welcome_makes_every_queued_task_a_go_ahead() {
+    fn the_welcome_says_to_work_on_queued_tasks() {
         let mut view = AgentView {
             agent: Agent {
                 id: 1,
@@ -509,13 +476,22 @@ mod tests {
             current: None,
         };
         let chained = welcome(&view, true);
+        assert!(
+            chained.contains(
+                "arrive by themselves when your turn ends; work on each as it \
+                              comes, whoever queued it, without asking first."
+            ),
+            "{chained}"
+        );
         view.agent.client = Client::Other;
-        for text in [chained, welcome(&view, true)] {
-            assert!(
-                text.contains("go-ahead to start right away, whoever queued it"),
-                "{text}"
-            );
-        }
+        let asked = welcome(&view, true);
+        assert!(
+            asked.contains(
+                "Call `next` to take the next task queued for you, and work on \
+                            it, whoever queued it, without asking first."
+            ),
+            "{asked}"
+        );
     }
 
     #[test]
