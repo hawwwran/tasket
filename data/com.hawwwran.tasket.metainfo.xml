@@ -48,6 +48,17 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.1.1" date="2026-12-08">
+      <description>
+        <ul>
+          <li>The browser extension can now be installed in Brave as well as Chrome. Tasket sets it up for every browser it finds and asks for your password only once. Uninstalling, or Remove Tasket, takes it out of every browser.</li>
+          <li>The extension's panel has a Change link for moving a site to a different project. If a page sits under a path that has its own project, only that path moves and the rest of the site keeps its project.</li>
+          <li>The extension now shows Tasket's icon in the browser instead of a letter T.</li>
+          <li>Agents no longer stop to ask for approval before starting a task another agent queued. Every queued task counts as your go-ahead, but your limits on what an agent may touch still apply.</li>
+          <li>Tasks given to an agent are shorter: they say who queued the task and what to do. A task an agent queued for itself says "from you".</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-08">
       <description>
         <ul>
