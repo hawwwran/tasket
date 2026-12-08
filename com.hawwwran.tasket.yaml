@@ -43,6 +43,7 @@ modules:
       - install -Dm644 -t /app/share/applications data/com.hawwwran.tasket.desktop
       - install -Dm644 -t /app/share/metainfo data/com.hawwwran.tasket.metainfo.xml
       - install -Dm644 -t /app/share/icons/hicolor/scalable/apps data/icons/com.hawwwran.tasket.svg
+      - install -Dm644 -t /app/share/licenses/com.hawwwran.tasket LICENSE
     sources:
       # The files git tracks, as they are in the working tree, with the vendored crates
       # named in .cargo/config.toml.

@@ -4,6 +4,7 @@ description = "The tasket command: the server, the user's commands and the agent
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

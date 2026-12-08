@@ -81,11 +81,12 @@ pinned "runtime/$SDK/$ARCH/$BRANCH" "$(field sdk-commit)"
 
 echo "== sources"
 # What git tracks or would track, as it is in the working tree, and only what the build
-# reads: the crates, the Claude Code plugin tasket-install embeds, the launcher files.
+# reads: the crates, the Claude Code plugin tasket-install embeds, the launcher files and
+# the license.
 rm -rf "$OUT/source"
 mkdir -p "$OUT/source"
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard -- \
-    Cargo.toml Cargo.lock crates integrations data) \
+    Cargo.toml Cargo.lock LICENSE crates integrations data) \
     | (cd "$ROOT" && while IFS= read -r -d '' file; do if [[ -e "$file" ]]; then printf '%s\0' "$file"; fi; done) \
     | (cd "$ROOT" && cpio --null --pass-through --make-directories --quiet "$OUT/source")
 # Every crate of the lock file, for all platforms: cargo cannot tell which ones a build

@@ -4,6 +4,7 @@ description = "Tasket's HTTP server: REST, the SSE event stream, auth and host c
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

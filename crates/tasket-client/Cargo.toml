@@ -4,6 +4,7 @@ description = "Typed HTTP client of the Tasket server, with discovery and start-
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
