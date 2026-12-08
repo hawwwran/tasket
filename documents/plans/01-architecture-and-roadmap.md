@@ -1,8 +1,9 @@
 # 01: Tasket architecture and roadmap
 
 Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable (results
-in section 12), Phases 3 and 3b built and waiting for their live tests, Phase 4 under way;
-Phases 5 and 6 are the proposal. Facts about Claude Code, Codex and the libraries were checked against
+in section 12), Phases 3 to 5 built and waiting for their live tests, except Codex's wake
+through `codex queue`, not built until a live test confirms it; Phase 6 waits for Phase 3b's
+acceptance. Facts about Claude Code, Codex and the libraries were checked against
 their docs and registries on this date; the sources are linked where a decision depends on
 them.
 
