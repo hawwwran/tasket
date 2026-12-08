@@ -47,20 +47,30 @@ pub(crate) async fn run(data: &DataDir) -> anyhow::Result<()> {
         },
         told: None,
     };
+    let mut failed = None;
     loop {
         if gone(claude.as_ref()) {
             return Ok(());
         }
-        match Client::connect(data).await {
+        let error = match Client::connect(data).await {
             Ok(client) => match watcher.follow(&client, claude.as_ref()).await {
                 Ok(Ended::Claude) => return Ok(()),
-                Ok(Ended::Server) => {}
-                Err(err) => eprintln!("tasket watch: {err:#}"),
+                Ok(Ended::Server) => None,
+                Err(err) => Some(format!("{err:#}")),
             },
             // The session-start hook starts it; a watch only waits for one.
-            Err(ClientError::NotRunning(_)) => {}
-            Err(err) => eprintln!("tasket watch: {err:#}"),
+            Err(ClientError::NotRunning(_)) => None,
+            Err(err) => Some(format!("{err:#}")),
+        };
+        // A server of another version may fail the same way on every try: an error is not
+        // repeated while the tries keep failing with it.
+        if let Some(error) = error
+            .as_ref()
+            .filter(|&error| failed.as_ref() != Some(error))
+        {
+            eprintln!("tasket watch: {error}");
         }
+        failed = error;
         tokio::time::sleep(PAUSE).await;
     }
 }
