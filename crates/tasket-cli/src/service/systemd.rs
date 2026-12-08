@@ -41,6 +41,8 @@ struct Current {
     active: bool,
     /// The pid of the server the service runs.
     main_pid: Option<u32>,
+    /// The file systemd loaded the unit from, when it knows the unit.
+    fragment: Option<PathBuf>,
 }
 
 pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
@@ -152,22 +154,34 @@ pub(super) struct Removal {
     link: PathBuf,
     linked: bool,
     current: Current,
-    /// The data dir of a server a client started, which goes too.
+    /// For `everything`: the file systemd loads a unit of Tasket's name from, when that is
+    /// not the one `install` writes. What it runs is not known, and it is not Tasket's to
+    /// remove.
+    foreign: Option<PathBuf>,
+    /// For `everything`: the data dir of a server a client started, which goes too.
     every_server: Option<DataDir>,
     /// That server's pid when the removal was worked out, to show.
     client_server: Option<u32>,
 }
 
-/// `every_server` also stops a server a client started, rather than leaving it to run.
-pub(super) fn removal(every_server: bool) -> anyhow::Result<Removal> {
+/// `everything`, for `tasket uninstall everything`, which removes the host's tasket and
+/// the data dir next: also stops a server a client started, rather than leaving it to
+/// run, and leaves alone a unit of Tasket's name loaded from another file, which may run
+/// them.
+pub(super) fn removal(everything: bool) -> anyhow::Result<Removal> {
     let path = unit_path()?;
     let current = Current::read(&path)?;
     let link = path
         .with_file_name("default.target.wants")
         .join(unit_name());
     let linked = fs::symlink_metadata(&link).is_ok();
-    let every_server = every_server.then(data_dir).transpose()?;
-    let client_server = match &every_server {
+    let foreign = everything
+        .then(|| foreign(current.fragment.as_deref(), &path))
+        .flatten();
+    let every_server = everything.then(data_dir).transpose()?;
+    // A unit left alone may run its server through a wrapper, under another pid than its
+    // own: every server stays with it.
+    let client_server = match every_server.as_ref().filter(|_| foreign.is_none()) {
         Some(data) => crate::runtime()?
             .block_on(server_pid(data))
             .filter(|&pid| Some(pid) != current.main_pid),
@@ -178,6 +192,7 @@ pub(super) fn removal(every_server: bool) -> anyhow::Result<Removal> {
         link,
         linked,
         current,
+        foreign,
         every_server,
         client_server,
     })
@@ -186,28 +201,46 @@ pub(super) fn removal(every_server: bool) -> anyhow::Result<Removal> {
 impl Removal {
     fn installed(&self) -> bool {
         let current = &self.current;
-        current.unit.is_some() || current.enabled || current.active || self.linked
+        self.foreign.is_none()
+            && (current.unit.is_some() || current.enabled || current.active || self.linked)
+    }
+
+    /// Why the service stays, when it does.
+    pub(super) fn left_alone(&self, home: &Path) -> Option<String> {
+        let file = self.foreign.as_ref()?;
+        let ours = match (&self.current.unit, self.linked) {
+            (Some(_), _) => format!("; so does Tasket's own, {}", tilde(&self.path, home)),
+            (None, true) => format!("; so does Tasket's link, {}", tilde(&self.link, home)),
+            (None, false) => String::new(),
+        };
+        Some(format!(
+            "the server at login stays, and any server running: systemd loads it from {}, \
+             which Tasket did not write{ours}",
+            tilde(file, home)
+        ))
     }
 
     pub(super) fn changes(&self, home: &Path) -> Vec<String> {
         let name = unit_name();
         let current = &self.current;
         let mut changes = Vec::new();
-        if current.active {
-            changes.push(format!(
-                "stop the service and the server it runs: `systemctl --user stop {name}`"
-            ));
-        }
-        if current.unit.is_some() && current.enabled {
-            changes.push(format!(
-                "stop starting the server at login: `systemctl --user disable {name}`"
-            ));
-        }
-        if current.unit.is_some() {
-            changes.push(format!("remove the unit {}", tilde(&self.path, home)));
-        }
-        if self.linked && !(current.unit.is_some() && current.enabled) {
-            changes.push(format!("remove the link {}", tilde(&self.link, home)));
+        if self.installed() {
+            if current.active {
+                changes.push(format!(
+                    "stop the service and the server it runs: `systemctl --user stop {name}`"
+                ));
+            }
+            if current.unit.is_some() && current.enabled {
+                changes.push(format!(
+                    "stop starting the server at login: `systemctl --user disable {name}`"
+                ));
+            }
+            if current.unit.is_some() {
+                changes.push(format!("remove the unit {}", tilde(&self.path, home)));
+            }
+            if self.linked && !(current.unit.is_some() && current.enabled) {
+                changes.push(format!("remove the link {}", tilde(&self.link, home)));
+            }
         }
         if let Some(pid) = self.client_server {
             changes.push(format!("stop the server a client started, pid {pid}"));
@@ -234,7 +267,11 @@ impl Removal {
             }
             systemctl(&["daemon-reload"])?;
         }
-        if let Some(data) = &self.every_server {
+        if let Some(data) = self
+            .every_server
+            .as_ref()
+            .filter(|_| self.foreign.is_none())
+        {
             // Read again: the one shown may have ended while the user read the changes,
             // and its pid gone to another process. The service's own has stopped above.
             let runtime = crate::runtime()?;
@@ -477,7 +514,8 @@ impl Current {
             Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         };
         let name = unit_name();
-        let shown = systemctl_output(&["show", "--property=ActiveState,MainPID", &name])?;
+        let shown =
+            systemctl_output(&["show", "--property=ActiveState,MainPID,FragmentPath", &name])?;
         let property = |key: &str| {
             shown
                 .lines()
@@ -494,7 +532,41 @@ impl Current {
                 "active" | "activating" | "reloading" | "deactivating"
             ),
             main_pid: property("MainPID").parse().ok().filter(|&pid| pid != 0),
+            fragment: Some(property("FragmentPath"))
+                .filter(|file| !file.is_empty())
+                .map(PathBuf::from),
         })
+    }
+}
+
+/// The file systemd loads a unit of Tasket's name from, when that is not `path`. A masked
+/// unit, loaded from /dev/null, starts nothing.
+fn foreign(fragment: Option<&Path>, path: &Path) -> Option<PathBuf> {
+    let file = fragment.filter(|file| *file != Path::new("/dev/null"))?;
+    let ours = file == path
+        || match fs::metadata(file) {
+            Ok(_) => same_file(file, path),
+            // Loaded before the file was removed: Tasket's when it was at Tasket's path.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                file.file_name() == path.file_name()
+                    && match (file.parent(), path.parent()) {
+                        (Some(one), Some(other)) => same_file(one, other),
+                        _ => false,
+                    }
+            }
+            // Not known, so not taken for Tasket's.
+            Err(_) => false,
+        };
+    (!ours).then(|| file.to_owned())
+}
+
+/// The same file, however each path spells it: systemd's environment may name the home
+/// or the config dir differently from this process's.
+fn same_file(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(one), fs::metadata(other)) {
+        (Ok(one), Ok(other)) => one.dev() == other.dev() && one.ino() == other.ino(),
+        _ => false,
     }
 }
 
@@ -601,7 +673,72 @@ mod tests {
             enabled,
             active,
             main_pid: active.then_some(7),
+            fragment: None,
         }
+    }
+
+    fn removal(path: &Path, current: Current, linked: bool) -> Removal {
+        Removal {
+            foreign: foreign(current.fragment.as_deref(), path),
+            link: path.with_file_name("default.target.wants/com.hawwwran.tasket.service"),
+            path: path.to_owned(),
+            linked,
+            current,
+            every_server: None,
+            client_server: None,
+        }
+    }
+
+    #[test]
+    fn a_unit_loaded_from_elsewhere_is_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        fs::create_dir(&config).unwrap();
+        let ours = config.join("com.hawwwran.tasket.service");
+        fs::write(&ours, "the unit").unwrap();
+        // The same file, spelled as another environment may spell it.
+        std::os::unix::fs::symlink(&config, home.path().join("cfg")).unwrap();
+        let theirs = home.path().join("com.hawwwran.tasket.service");
+        fs::write(&theirs, "another unit").unwrap();
+
+        let loaded = |fragment: &Path| Current {
+            fragment: Some(fragment.to_owned()),
+            ..current(Some("the unit"), true, true)
+        };
+        let spelled = home.path().join("cfg/com.hawwwran.tasket.service");
+        let same = removal(&ours, loaded(&spelled), true);
+        assert_eq!(
+            same.changes(home.path()).len(),
+            3,
+            "{:?}",
+            same.changes(home.path())
+        );
+        assert_eq!(same.left_alone(home.path()), None);
+        let gone = home.path().join("gone.service");
+        assert_eq!(
+            removal(&gone, loaded(&gone), true).left_alone(home.path()),
+            None
+        );
+        // Tasket's, removed, and spelled as another environment may spell it.
+        let gone_spelled = home.path().join("cfg/gone.service");
+        let ours_gone = removal(&config.join("gone.service"), loaded(&gone_spelled), true);
+        assert_eq!(ours_gone.left_alone(home.path()), None);
+        let theirs_gone = removal(&ours, loaded(&gone), true);
+        assert!(theirs_gone.left_alone(home.path()).is_some());
+        let masked = removal(&ours, loaded(Path::new("/dev/null")), true);
+        assert_eq!(masked.left_alone(home.path()), None);
+
+        let elsewhere = removal(
+            &ours,
+            Current {
+                unit: None,
+                ..loaded(&theirs)
+            },
+            true,
+        );
+        assert!(!elsewhere.installed());
+        assert_eq!(elsewhere.changes(home.path()), Vec::<String>::new());
+        assert!(elsewhere.left_alone(home.path()).is_some());
     }
 
     #[test]

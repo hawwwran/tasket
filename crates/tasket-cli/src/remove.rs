@@ -86,15 +86,21 @@ impl Removal {
         };
 
         // A plugin left in Claude Code calls the host's tasket, and its files are in the
-        // data dir; a service that could not be checked may run that tasket on the data
-        // dir. Both stay with either.
+        // data dir; a service that could not be checked, or that Tasket did not write, may
+        // run that tasket on the data dir. Both stay with any of them.
+        let service_stays = service
+            .as_ref()
+            .and_then(|service| service.left_alone(&home));
         let stays_for = if claude_code.shortfall().is_some() {
             Some("the Claude Code plugin left alone may use it")
         } else if service.is_none() {
             Some("the server at login, not checked, may use it")
+        } else if service_stays.is_some() {
+            Some("the server at login left alone may use it")
         } else {
             None
         };
+        kept.extend(service_stays.map(blocking));
         let host = data.host_tasket();
         let host_tasket = match stays_for {
             _ if !host.exists() => None,

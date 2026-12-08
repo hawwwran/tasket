@@ -62,6 +62,11 @@ impl Removal {
         self.0.changes(home)
     }
 
+    /// Why the service stays, when it does; what it runs may need the host's tasket.
+    pub(crate) fn left_alone(&self, home: &Path) -> Option<String> {
+        self.0.left_alone(home)
+    }
+
     pub(crate) fn apply(self) -> anyhow::Result<()> {
         self.0.apply()
     }
@@ -95,12 +100,16 @@ mod platform {
 
     pub(super) enum Removal {}
 
-    pub(super) fn removal(_every_server: bool) -> anyhow::Result<Removal> {
+    pub(super) fn removal(_everything: bool) -> anyhow::Result<Removal> {
         anyhow::bail!(LATER)
     }
 
     impl Removal {
         pub(super) fn changes(&self, _home: &std::path::Path) -> Vec<String> {
+            match *self {}
+        }
+
+        pub(super) fn left_alone(&self, _home: &std::path::Path) -> Option<String> {
             match *self {}
         }
 
