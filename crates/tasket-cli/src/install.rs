@@ -1,6 +1,6 @@
 //! `tasket install` and `tasket uninstall`: set up the Claude Code plugin and status line
 //! (plan section 10), or take them out again, showing every change first and making them
-//! only once the user agrees.
+//! only once the user agrees. `tasket uninstall everything` is the remove module's.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Args, ValueEnum};
 use tasket_install::{
-    Change, ClaudeCli, ConfigDir, InstallOptions, Plan, Setup, Skip, SystemClaude, TasketBinary,
-    check, detect_config_dirs, plan, removal,
+    Change, ClaudeCli, ConfigDir, InstallOptions, Plan, PlanSummary, Report, Setup, Skip,
+    SystemClaude, TasketBinary, check, detect_config_dirs, plan, removal,
 };
 use tasket_types::paths::DataDir;
 
@@ -46,13 +46,16 @@ pub(crate) struct Install {
 
 #[derive(Args)]
 pub(crate) struct Uninstall {
-    target: Target,
+    target: UninstallTarget,
     /// Show what Uninstall would change, and change nothing.
     #[arg(long, conflicts_with = "yes")]
     dry_run: bool,
     /// Print the dry run as JSON, for the desktop app.
     #[arg(long, requires = "dry_run")]
     json: bool,
+    /// With everything: delete the data dir too, with every task, comment and attachment.
+    #[arg(long)]
+    delete_data: bool,
     /// Apply the changes without asking.
     #[arg(long)]
     yes: bool,
@@ -63,6 +66,16 @@ enum Target {
     /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
     /// config dir.
     ClaudeCode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum UninstallTarget {
+    /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
+    /// config dir.
+    ClaudeCode,
+    /// All Tasket set up on this computer: Claude Code, the service, a running server and
+    /// the `tasket` the app put on the host. The data dir stays without --delete-data.
+    Everything,
 }
 
 /// What install and uninstall look at.
@@ -243,18 +256,24 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
 }
 
 pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
-    let Target::ClaudeCode = args.target;
-    // Every config dir: they share the plugin's files and may share a settings.json.
-    let machine = Machine::find(None)?;
-    let setup = machine.setup();
-    let report = check(&setup);
-    let removing = removal(&report);
-    let shortfall = removing.shortfall(&report);
+    if args.target == UninstallTarget::Everything {
+        return crate::remove::run(crate::remove::Options {
+            dry_run: args.dry_run,
+            json: args.json,
+            yes: args.yes,
+            delete_data: args.delete_data,
+        });
+    }
+    if args.delete_data {
+        bail!("--delete-data goes with everything");
+    }
+    let removing = ClaudeCodeRemoval::find()?;
+    let shortfall = removing.shortfall();
     if args.dry_run {
         if args.json {
-            say!("{}", serde_json::to_string(&removing.summary(&report))?);
+            say!("{}", serde_json::to_string(&removing.summary())?);
         } else {
-            show(&removing, &machine.home);
+            removing.show();
             match shortfall {
                 Some(why) => say!("{why}."),
                 None if removing.is_empty() => say!("Nothing to remove."),
@@ -263,7 +282,7 @@ pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
         }
         return Ok(dry_run_status(shortfall.is_some()));
     }
-    show(&removing, &machine.home);
+    removing.show();
     if removing.is_empty() {
         if let Some(why) = shortfall {
             bail!("nothing changed: {why}");
@@ -275,20 +294,78 @@ pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
         say!("Nothing changed.");
         return Ok(ExitCode::FAILURE);
     }
-    machine.apply(&removing)?;
-    let made = removing.changes.len();
-    if let Some(why) = shortfall {
-        bail!("made the {made} changes, but {why}");
-    }
-    let after = check(&setup);
-    let again = removal(&after);
-    if !again.is_empty() || again.shortfall(&after).is_some() {
-        bail!(
-            "made the {made} changes, but Tasket is still in Claude Code; see tasket install --check"
-        );
-    }
+    removing.apply()?;
+    removing.confirm()?;
     say!("Done. Restart the Claude Code sessions that are open, or run /reload-plugins in them.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Taking Tasket out of Claude Code, as worked out for this machine.
+pub(crate) struct ClaudeCodeRemoval {
+    machine: Machine,
+    report: Report,
+    plan: Plan,
+}
+
+impl ClaudeCodeRemoval {
+    pub(crate) fn find() -> anyhow::Result<Self> {
+        // Every config dir: they share the plugin's files and may share a settings.json.
+        let machine = Machine::find(None)?;
+        let report = check(&machine.setup());
+        let plan = removal(&report);
+        Ok(Self {
+            machine,
+            report,
+            plan,
+        })
+    }
+
+    pub(crate) fn home(&self) -> &Path {
+        &self.machine.home
+    }
+
+    /// The data dir, as an absolute path.
+    pub(crate) fn data(&self) -> &DataDir {
+        &self.machine.data
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.plan.is_empty()
+    }
+
+    /// Why part of Tasket stays in Claude Code after the changes, when it does.
+    pub(crate) fn shortfall(&self) -> Option<&str> {
+        self.plan.shortfall(&self.report)
+    }
+
+    pub(crate) fn summary(&self) -> PlanSummary {
+        self.plan.summary(&self.report)
+    }
+
+    pub(crate) fn show(&self) {
+        show(&self.plan, self.home());
+    }
+
+    pub(crate) fn apply(&self) -> anyhow::Result<()> {
+        self.machine.apply(&self.plan)
+    }
+
+    /// After [`Self::apply`]: fails unless no part of Tasket is left in Claude Code.
+    pub(crate) fn confirm(&self) -> anyhow::Result<()> {
+        let made = self.plan.changes.len();
+        if let Some(why) = self.shortfall() {
+            bail!("made the {made} changes, but {why}");
+        }
+        let after = check(&self.machine.setup());
+        let again = removal(&after);
+        if !again.is_empty() || again.shortfall(&after).is_some() {
+            bail!(
+                "made the {made} changes, but Tasket is still in Claude Code; see tasket install \
+                 --check"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A dry run exits as the real run would: with 1 when Tasket would stay not set up, or for
@@ -368,5 +445,12 @@ mod tests {
         assert!(!parses(&["--dry-run"]));
         assert!(!parses(&["claude-code", "--json"]));
         assert!(!parses(&["claude-code", "--dry-run", "--yes"]));
+        assert!(parses(&[
+            "everything",
+            "--dry-run",
+            "--json",
+            "--delete-data"
+        ]));
+        assert!(parses(&["everything", "--yes"]));
     }
 }

@@ -488,7 +488,8 @@ needs field X" for the agent in the backend repo.
   `tasket uninstall claude-code|codex`, which takes out what install put in, from every
   config dir at once (they share the plugin's files, and may share a `settings.json`
   through a symlink), and leaves another tool's status line and a marketplace from
-  elsewhere alone.
+  elsewhere alone. `tasket uninstall everything [--delete-data]` takes Tasket off the
+  computer, for the app's *Remove Tasket from this computer*.
 
 ## 9. Browser extension
 
@@ -1074,7 +1075,10 @@ process namespace hides, and every status line refresh would start a sandbox.
 - *Remove Tasket from this computer* in the app stops and removes the service, the host
   binary, the Claude Code plugin and status line, and the extension's file, since removing
   a Flatpak runs no clean-up of its own. It offers to delete the data dir as well. It runs
-  `tasket service uninstall` and `tasket uninstall claude-code` on the host.
+  `tasket uninstall everything` on the host: Claude Code first, so no hook or bridge
+  starts the server again, then the service and a server a client started, the host's
+  `tasket`, and the data dir last. While part of the plugin stays, the host's `tasket`
+  and the data dir, which it calls and lives in, stay too.
 
 **The browser extension.** Without enterprise policy, Linux is the only platform where
 Chrome installs an extension hosted outside the Chrome Web Store: a file `/usr/share/google-chrome/extensions/<id>.json`

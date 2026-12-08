@@ -7,6 +7,7 @@ mod systemd;
 #[cfg(target_os = "linux")]
 use systemd as platform;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
@@ -47,6 +48,25 @@ enum Action {
     },
 }
 
+/// What takes the service away, for `tasket uninstall everything`: it stops, no longer
+/// starts at login and is removed, and a server a client started stops too.
+pub(crate) struct Removal(platform::Removal);
+
+impl Removal {
+    pub(crate) fn find() -> anyhow::Result<Self> {
+        platform::removal(true).map(Self)
+    }
+
+    /// Paths under `home` show with `~`.
+    pub(crate) fn changes(&self, home: &Path) -> Vec<String> {
+        self.0.changes(home)
+    }
+
+    pub(crate) fn apply(self) -> anyhow::Result<()> {
+        self.0.apply()
+    }
+}
+
 pub(crate) fn run(service: Service) -> anyhow::Result<ExitCode> {
     match service.action {
         Action::Install { yes, dry_run, json } => platform::install(yes, dry_run, json),
@@ -71,6 +91,22 @@ mod platform {
 
     pub(super) fn status(_json: bool) -> anyhow::Result<ExitCode> {
         anyhow::bail!(LATER)
+    }
+
+    pub(super) enum Removal {}
+
+    pub(super) fn removal(_every_server: bool) -> anyhow::Result<Removal> {
+        anyhow::bail!(LATER)
+    }
+
+    impl Removal {
+        pub(super) fn changes(&self, _home: &std::path::Path) -> Vec<String> {
+            match *self {}
+        }
+
+        pub(super) fn apply(self) -> anyhow::Result<()> {
+            match self {}
+        }
     }
 }
 

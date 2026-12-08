@@ -7,6 +7,7 @@ mod open;
 mod output;
 mod process;
 mod project;
+mod remove;
 mod service;
 mod statusline;
 mod user;
@@ -83,7 +84,8 @@ enum Command {
     /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
     /// set up where.
     Install(install::Install),
-    /// Take Tasket out of Claude Code: the plugin and the status line.
+    /// Take Tasket out of Claude Code (the plugin and the status line), or with
+    /// `everything` off this computer.
     Uninstall(install::Uninstall),
     /// Start the server at login, with a systemd user unit.
     Service(service::Service),

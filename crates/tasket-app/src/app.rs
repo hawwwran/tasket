@@ -80,6 +80,8 @@ pub(crate) enum Message {
     Task(task::Message),
     Agents(agents::Message),
     Integrations(integrations::Message),
+    /// Ends the app, once Tasket is removed from the computer.
+    Quit,
 }
 
 /// What the views ask of the server.
@@ -164,13 +166,17 @@ impl App {
     }
 
     pub(crate) fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            link::events(&self.data).map(Message::Stream),
+        let mut subscriptions = vec![
             window::close_events().map(|_| Message::WindowClosed),
             system::theme_changes().map(Message::Mode),
             keyboard::listen().filter_map(shortcut),
             iced::time::every(TICK).map(|_| Message::Tick),
-        ])
+        ];
+        // Once Tasket is removed there is no server to wait for.
+        if !self.integrations.is_removed() {
+            subscriptions.push(link::events(&self.data).map(Message::Stream));
+        }
+        Subscription::batch(subscriptions)
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
@@ -272,6 +278,7 @@ impl App {
                 Some(task) => task.update(message, &self.data),
                 None => Task::none(),
             },
+            Message::Quit => iced::exit(),
         }
     }
 
@@ -385,6 +392,9 @@ impl App {
     }
 
     pub(crate) fn view(&self, _window: window::Id) -> Element<'_, Message> {
+        if let Some(removed) = self.integrations.removed_view() {
+            return removed;
+        }
         // The integrations need no server.
         let content: Element<'_, Message> = if self.screen == Screen::Integrations {
             self.integrations.view()

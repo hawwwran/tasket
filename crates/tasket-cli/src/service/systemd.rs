@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use tasket_client::Client;
-use tasket_install::{PlanSummary, ServiceSummary, TasketBinary};
+use tasket_install::{PlanSummary, ServiceSummary, TasketBinary, tilde};
 use tasket_types::APP_ID;
 use tasket_types::paths::{DATA_DIR_ENV, DataDir};
 
@@ -130,37 +130,120 @@ pub(super) fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<Ex
 }
 
 pub(super) fn uninstall() -> anyhow::Result<ExitCode> {
-    let path = unit_path()?;
-    let current = Current::read(&path)?;
-    // `enable` links the unit here; with the unit's file gone, systemctl no longer knows
-    // the link and leaves it.
-    let link = path
-        .with_file_name("default.target.wants")
-        .join(unit_name());
-    let linked = fs::symlink_metadata(&link).is_ok();
-    if current.unit.is_none() && !current.enabled && !current.active && !linked {
+    let removal = removal(false)?;
+    if !removal.installed() {
         say!("Nothing to do: the service is not installed.");
         return Ok(ExitCode::SUCCESS);
     }
-    let name = unit_name();
-    if current.active {
-        systemctl(&["stop", &name])?;
-    }
-    if current.unit.is_some() {
-        if current.enabled {
-            systemctl(&["disable", &name])?;
-        }
-        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
-    }
-    if fs::symlink_metadata(&link).is_ok() {
-        fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
-    }
-    systemctl(&["daemon-reload"])?;
-    if current.active {
+    let active = removal.current.active;
+    removal.apply()?;
+    if active {
         say!("The server stopped; the next client to need it starts one.");
     }
     say!("Done. The server no longer starts at login.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// What takes the service away: the unit stopped, disabled and removed.
+pub(super) struct Removal {
+    path: PathBuf,
+    /// Where `enable` links the unit. With the unit's file gone, systemctl no longer knows
+    /// the link and leaves it.
+    link: PathBuf,
+    linked: bool,
+    current: Current,
+    /// The data dir of a server a client started, which goes too.
+    every_server: Option<DataDir>,
+    /// That server's pid when the removal was worked out, to show.
+    client_server: Option<u32>,
+}
+
+/// `every_server` also stops a server a client started, rather than leaving it to run.
+pub(super) fn removal(every_server: bool) -> anyhow::Result<Removal> {
+    let path = unit_path()?;
+    let current = Current::read(&path)?;
+    let link = path
+        .with_file_name("default.target.wants")
+        .join(unit_name());
+    let linked = fs::symlink_metadata(&link).is_ok();
+    let every_server = every_server.then(data_dir).transpose()?;
+    let client_server = match &every_server {
+        Some(data) => crate::runtime()?
+            .block_on(server_pid(data))
+            .filter(|&pid| Some(pid) != current.main_pid),
+        None => None,
+    };
+    Ok(Removal {
+        path,
+        link,
+        linked,
+        current,
+        every_server,
+        client_server,
+    })
+}
+
+impl Removal {
+    fn installed(&self) -> bool {
+        let current = &self.current;
+        current.unit.is_some() || current.enabled || current.active || self.linked
+    }
+
+    pub(super) fn changes(&self, home: &Path) -> Vec<String> {
+        let name = unit_name();
+        let current = &self.current;
+        let mut changes = Vec::new();
+        if current.active {
+            changes.push(format!(
+                "stop the service and the server it runs: `systemctl --user stop {name}`"
+            ));
+        }
+        if current.unit.is_some() && current.enabled {
+            changes.push(format!(
+                "stop starting the server at login: `systemctl --user disable {name}`"
+            ));
+        }
+        if current.unit.is_some() {
+            changes.push(format!("remove the unit {}", tilde(&self.path, home)));
+        }
+        if self.linked && !(current.unit.is_some() && current.enabled) {
+            changes.push(format!("remove the link {}", tilde(&self.link, home)));
+        }
+        if let Some(pid) = self.client_server {
+            changes.push(format!("stop the server a client started, pid {pid}"));
+        }
+        changes
+    }
+
+    pub(super) fn apply(self) -> anyhow::Result<()> {
+        if self.installed() {
+            let name = unit_name();
+            if self.current.active {
+                systemctl(&["stop", &name])?;
+            }
+            if self.current.unit.is_some() {
+                if self.current.enabled {
+                    systemctl(&["disable", &name])?;
+                }
+                fs::remove_file(&self.path)
+                    .with_context(|| format!("removing {}", self.path.display()))?;
+            }
+            if fs::symlink_metadata(&self.link).is_ok() {
+                fs::remove_file(&self.link)
+                    .with_context(|| format!("removing {}", self.link.display()))?;
+            }
+            systemctl(&["daemon-reload"])?;
+        }
+        if let Some(data) = &self.every_server {
+            // Read again: the one shown may have ended while the user read the changes,
+            // and its pid gone to another process. The service's own has stopped above.
+            let runtime = crate::runtime()?;
+            if let Some(pid) = runtime.block_on(server_pid(data)) {
+                runtime.block_on(stop(pid))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {

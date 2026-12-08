@@ -1,7 +1,8 @@
 //! The integrations view (plan section 10, Integrations): whether the server starts at
 //! login and whether Tasket is set up for Claude Code, and setting either up. The host's
 //! `tasket` checks and installs, so the app does exactly what `tasket service install` and
-//! `tasket install` do in a terminal; the app shows the JSON they print.
+//! `tasket install` do in a terminal; the app shows the JSON they print. Below them,
+//! *Remove Tasket from this computer* runs `tasket uninstall everything` the same way.
 
 use std::process::Output;
 use std::time::Duration;
@@ -9,6 +10,8 @@ use std::time::Duration;
 use iced::widget::{Column, button, checkbox, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Font, Length, Task};
 use tasket_install::{CheckSummary, PlanSummary, ServiceSummary};
+use tasket_types::APP_ID;
+use tasket_types::paths::in_flatpak;
 
 use crate::app::{Message as AppMessage, Screen};
 use crate::host::{self, Host};
@@ -21,6 +24,10 @@ pub(crate) struct State {
     service: Section,
     claude_code: Section,
     replace_status_line: bool,
+    /// Removing Tasket from this computer; once done, the app has nothing left to show.
+    removal: Setup,
+    /// The removal deletes the data dir too.
+    delete_data: bool,
     runs: Run,
 }
 
@@ -76,12 +83,21 @@ pub(crate) enum Message {
     Apply(Part),
     Applied(Part, Result<String, String>),
     Close(Part),
+    /// Works out what removing Tasket from this computer changes, and shows it.
+    Remove,
+    RemovalPlanned(Run, Result<PlanSummary, String>),
+    DeleteData(bool),
+    ApplyRemoval,
+    Removed(Result<String, String>),
+    CloseRemoval,
 }
 
 /// For a check and a dry run, which read a few files and ask systemd or `claude`.
 const READ_LIMIT: Duration = Duration::from_secs(60);
 /// For an install, which may run `claude plugin install` in each config dir.
 const APPLY_LIMIT: Duration = Duration::from_secs(300);
+
+const REMOVAL: [&str; 2] = ["uninstall", "everything"];
 
 impl Part {
     fn title(self) -> &'static str {
@@ -172,6 +188,8 @@ impl State {
             service: Section::new(),
             claude_code: Section::new(),
             replace_status_line: false,
+            removal: Setup::Closed,
+            delete_data: false,
             runs: 0,
         }
     }
@@ -223,6 +241,12 @@ impl State {
     /// leave it half done.
     pub(crate) fn is_applying(&self) -> bool {
         PARTS.iter().any(|&part| self.section(part).is_applying())
+            || matches!(self.removal, Setup::Applying)
+    }
+
+    /// Tasket is removed from this computer: no server to follow, nothing to set up.
+    pub(crate) fn is_removed(&self) -> bool {
+        matches!(self.removal, Setup::Done(_))
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Task<AppMessage> {
@@ -273,8 +297,82 @@ impl State {
                     section.setup = Setup::Closed;
                 }
             }
+            Message::Remove => return self.plan_removal(),
+            Message::RemovalPlanned(run, planned) => {
+                if matches!(self.removal, Setup::Planning(planning) if planning == run) {
+                    self.removal = match planned {
+                        Ok(plan) => Setup::Planned(plan),
+                        Err(err) => Setup::Failed(err),
+                    };
+                }
+            }
+            // Kept as it is while something applies: the plan shown could not follow it.
+            Message::DeleteData(_) if self.is_applying() => {}
+            Message::DeleteData(delete) => {
+                self.delete_data = delete;
+                if matches!(self.removal, Setup::Planning(_) | Setup::Planned(_)) {
+                    return self.plan_removal();
+                }
+            }
+            Message::ApplyRemoval => return self.apply_removal(),
+            Message::Removed(Ok(said)) => self.removal = Setup::Done(said),
+            Message::Removed(Err(err)) => {
+                self.removal = Setup::Failed(err);
+                // Part of it may be gone: the sections show what is left.
+                return self.check();
+            }
+            Message::CloseRemoval => {
+                if !matches!(self.removal, Setup::Applying) {
+                    self.removal = Setup::Closed;
+                }
+            }
         }
         Task::none()
+    }
+
+    fn removal_args(&self, extra: &[&'static str]) -> Vec<&'static str> {
+        let mut args = REMOVAL.to_vec();
+        args.extend_from_slice(extra);
+        if self.delete_data {
+            args.push("--delete-data");
+        }
+        args
+    }
+
+    fn plan_removal(&mut self) -> Task<AppMessage> {
+        // Not beside an install, which would put back what the removal takes.
+        if self.is_applying() {
+            return Task::none();
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(err) => {
+                self.removal = Setup::Failed(err.clone());
+                return Task::none();
+            }
+        };
+        let run = self.next_run();
+        self.removal = Setup::Planning(run);
+        let args = self.removal_args(&["--dry-run", "--json"]);
+        Task::perform(host::run(host, args, READ_LIMIT), move |outcome| {
+            let planned = read(outcome, |json| serde_json::from_slice(json));
+            AppMessage::Integrations(Message::RemovalPlanned(run, planned))
+        })
+    }
+
+    /// Works the changes out again, as [`Self::apply`] does.
+    fn apply_removal(&mut self) -> Task<AppMessage> {
+        let (Setup::Planned(_), Ok(host)) = (&self.removal, self.host.clone()) else {
+            return Task::none();
+        };
+        if self.is_applying() {
+            return Task::none();
+        }
+        self.removal = Setup::Applying;
+        let args = self.removal_args(&["--yes"]);
+        Task::perform(host::run(host, args, APPLY_LIMIT), |outcome| {
+            AppMessage::Integrations(Message::Removed(last_word(outcome)))
+        })
     }
 
     fn next_run(&mut self) -> Run {
@@ -308,18 +406,13 @@ impl State {
         let (Setup::Planned(_), Ok(host)) = (&self.section(part).setup, self.host.clone()) else {
             return Task::none();
         };
+        if self.is_applying() {
+            return Task::none();
+        }
         self.section_mut(part).setup = Setup::Applying;
         let args = part.install_args(&["--yes"], self.replace_status_line);
         Task::perform(host::run(host, args, APPLY_LIMIT), move |outcome| {
-            let applied = outcome.and_then(|output| {
-                if output.status.success() {
-                    let said = String::from_utf8_lossy(&output.stdout);
-                    Ok(said.lines().last().unwrap_or("Done.").to_owned())
-                } else {
-                    Err(host::complaint(&output))
-                }
-            });
-            AppMessage::Integrations(Message::Applied(part, applied))
+            AppMessage::Integrations(Message::Applied(part, last_word(outcome)))
         })
     }
 
@@ -361,9 +454,102 @@ impl State {
         for part in PARTS {
             page = page.push(self.section_view(part));
         }
+        page = page.push(self.removal_view());
         scrollable(container(page).padding(PADDING).width(Length::Fill))
             .height(Length::Fill)
             .into()
+    }
+
+    fn removal_view(&self) -> Element<'_, AppMessage> {
+        let send = AppMessage::Integrations;
+        // Nothing starts beside an install or the removal itself.
+        let idle = !self.is_applying();
+        let close = |label| {
+            button(text(label).size(14))
+                .style(button::secondary)
+                .on_press(send(Message::CloseRemoval))
+        };
+        let mut column = Column::new()
+            .spacing(SPACING)
+            .push(heading("Remove Tasket from this computer"))
+            .push(
+                text(if in_flatpak() {
+                    "Takes Tasket out of Claude Code, stops the server and its start at login, \
+                     and removes the tasket this app put on the computer. The app itself goes \
+                     after that."
+                } else {
+                    "Takes Tasket out of Claude Code, and stops the server and its start at \
+                     login."
+                })
+                .size(14),
+            );
+        match &self.removal {
+            // Once done, removed_view takes the window's place.
+            Setup::Done(_) => {}
+            Setup::Closed => {
+                column = column.push(
+                    button(text("Remove...").size(14))
+                        .style(button::danger)
+                        .on_press_maybe(idle.then_some(send(Message::Remove))),
+                );
+            }
+            Setup::Planning(_) => column = column.push(muted("Working out the changes...")),
+            Setup::Planned(plan) => {
+                let remove = button(text("Remove").size(14))
+                    .style(button::danger)
+                    .on_press_maybe(
+                        (idle && !plan.changes.is_empty()).then_some(send(Message::ApplyRemoval)),
+                    );
+                column =
+                    column
+                        .push(plan_view(plan))
+                        .push(
+                            checkbox(self.delete_data)
+                                .label("Also delete every task, comment and attachment")
+                                .text_size(14)
+                                .on_toggle_maybe(idle.then_some(|on| {
+                                    AppMessage::Integrations(Message::DeleteData(on))
+                                })),
+                        )
+                        .push(row![remove, close("Cancel")].spacing(SPACING));
+            }
+            Setup::Applying => column = column.push(muted("Removing...")),
+            Setup::Failed(err) => {
+                let again = button(text("Try again").size(14))
+                    .style(button::secondary)
+                    .on_press_maybe(idle.then_some(send(Message::Remove)));
+                column = column
+                    .push(text(sentence(err)).size(14).style(text::danger))
+                    .push(row![again, close("Close")].spacing(SPACING));
+            }
+        }
+        column.into()
+    }
+
+    /// What the app shows once Tasket is removed, in place of everything else.
+    pub(crate) fn removed_view(&self) -> Option<Element<'_, AppMessage>> {
+        let Setup::Done(said) = &self.removal else {
+            return None;
+        };
+        let mut page = Column::new()
+            .spacing(SPACING)
+            .push(heading("Tasket is removed from this computer"))
+            .push(text(said).size(14));
+        if in_flatpak() {
+            page = page
+                .push(text("Remove the app itself in the Software app, or with:").size(14))
+                .push(
+                    text(format!("flatpak uninstall {APP_ID}"))
+                        .size(13)
+                        .font(Font::MONOSPACE),
+                );
+        }
+        page = page.push(
+            button(text("Quit").size(14))
+                .style(button::primary)
+                .on_press(AppMessage::Quit),
+        );
+        Some(container(page).padding(PADDING).into())
     }
 
     fn section_view(&self, part: Part) -> Element<'_, AppMessage> {
@@ -414,28 +600,7 @@ impl State {
             Setup::Closed => {}
             Setup::Planning(_) => panel = panel.push(muted("Working out the changes...")),
             Setup::Planned(plan) => {
-                if plan.changes.is_empty() {
-                    panel = panel.push(text("Nothing to change.").size(14));
-                } else {
-                    panel = panel.push(text("Changes:").size(14));
-                    for (at, change) in plan.changes.iter().enumerate() {
-                        panel = panel.push(text(format!("{}. {change}", at + 1)).size(13));
-                    }
-                }
-                if !plan.skipped.is_empty() {
-                    panel = panel.push(text("Left alone:").size(14));
-                    for skip in &plan.skipped {
-                        let line = text(format!("- {}", skip.text)).size(13);
-                        panel = panel.push(if skip.blocking {
-                            line.style(text::warning)
-                        } else {
-                            line
-                        });
-                    }
-                }
-                if let Some(why) = &plan.shortfall {
-                    panel = panel.push(text(sentence(why)).size(14).style(text::warning));
-                }
+                panel = panel.push(plan_view(plan));
                 // Also once ticked, when the plan lists the status line as a change.
                 if part == Part::ClaudeCode
                     && (self.replace_status_line
@@ -450,10 +615,12 @@ impl State {
                             }),
                     );
                 }
+                // One change at a time, the removal included.
                 let apply = button(text("Apply").size(14))
                     .style(button::primary)
                     .on_press_maybe(
-                        (!plan.changes.is_empty()).then_some(send(Message::Apply(part))),
+                        (!self.is_applying() && !plan.changes.is_empty())
+                            .then_some(send(Message::Apply(part))),
                     );
                 panel = panel.push(row![apply, close("Cancel")].spacing(SPACING));
             }
@@ -474,6 +641,46 @@ impl State {
         }
         panel.into()
     }
+}
+
+/// The changes of a dry run, what it leaves alone, and why that falls short.
+fn plan_view(plan: &PlanSummary) -> Column<'_, AppMessage> {
+    let mut panel = Column::new().spacing(SPACING);
+    if plan.changes.is_empty() {
+        panel = panel.push(text("Nothing to change.").size(14));
+    } else {
+        panel = panel.push(text("Changes:").size(14));
+        for (at, change) in plan.changes.iter().enumerate() {
+            panel = panel.push(text(format!("{}. {change}", at + 1)).size(13));
+        }
+    }
+    if !plan.skipped.is_empty() {
+        panel = panel.push(text("Left alone:").size(14));
+        for skip in &plan.skipped {
+            let line = text(format!("- {}", skip.text)).size(13);
+            panel = panel.push(if skip.blocking {
+                line.style(text::warning)
+            } else {
+                line
+            });
+        }
+    }
+    if let Some(why) = &plan.shortfall {
+        panel = panel.push(text(sentence(why)).size(14).style(text::warning));
+    }
+    panel
+}
+
+/// The last line an install or removal printed, or why it failed.
+fn last_word(outcome: Result<Output, String>) -> Result<String, String> {
+    outcome.and_then(|output| {
+        if output.status.success() {
+            let said = String::from_utf8_lossy(&output.stdout);
+            Ok(said.lines().last().unwrap_or("Done.").to_owned())
+        } else {
+            Err(host::complaint(&output))
+        }
+    })
 }
 
 /// A clause of the CLI's, which starts in lower case after its `tasket: `, as a sentence.

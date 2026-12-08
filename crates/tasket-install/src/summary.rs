@@ -1,6 +1,7 @@
 //! The JSON the CLI prints for the desktop app: `tasket install --check --json`,
-//! `tasket install <client> --dry-run --json`, `tasket uninstall <client> --dry-run
-//! --json`, `tasket service status --json` and `tasket service install --dry-run --json`.
+//! `tasket install <client> --dry-run --json`, `tasket uninstall <client>|everything
+//! --dry-run --json`, `tasket service status --json` and `tasket service install --dry-run
+//! --json`.
 //! The app reads it from the host's `tasket` rather than running the checks itself, as
 //! inside the Flatpak it sees neither `~/.claude*`, `claude` nor the host's systemd (plan,
 //! Phase 3b).

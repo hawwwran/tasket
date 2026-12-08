@@ -442,6 +442,65 @@ fn setting_up_shows_the_changes_before_making_them() {
 }
 
 #[test]
+fn removing_tasket_shows_the_changes_then_only_a_way_out() {
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    // The dry run is the third run, before the screen's own checks.
+    let _ = app.update(integrations(integrations::Message::Remove));
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let plan = PlanSummary {
+        changes: vec![
+            "~/.claude: uninstall the plugin".into(),
+            "stop the server a client started, pid 4242".into(),
+        ],
+        skipped: vec![SkippedSummary {
+            text: "~/.local/share/tasket stays, with every task, comment and attachment".into(),
+            blocking: false,
+            status_line_taken: false,
+        }],
+        shortfall: None,
+    };
+    let _ = app.update(integrations(integrations::Message::RemovalPlanned(
+        3,
+        Ok(plan),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    for text in [
+        "Remove Tasket from this computer",
+        "2. stop the server a client started, pid 4242",
+        "- ~/.local/share/tasket stays, with every task, comment and attachment",
+        "Also delete every task, comment and attachment",
+    ] {
+        assert!(
+            ui.find(text).is_ok(),
+            "{text} is not on the integrations view"
+        );
+    }
+    keep(&mut ui, "removal");
+    ui.click("Remove").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::ApplyRemoval)]
+        ),
+        "{messages:?}"
+    );
+
+    let _ = app.update(integrations(integrations::Message::ApplyRemoval));
+    let _ = app.update(integrations(integrations::Message::Removed(Ok(
+        "Done. Restart the Claude Code sessions that are open.".into(),
+    ))));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Tasket is removed from this computer").is_ok());
+    assert!(ui.find("Queue").is_err(), "nothing else is left to show");
+    keep(&mut ui, "removed");
+    ui.click("Quit").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(matches!(messages[..], [Message::Quit]), "{messages:?}");
+}
+
+#[test]
 fn a_late_detail_of_another_task_is_dropped() {
     let mut app = loaded();
     let _ = app.update(Message::Open(14));

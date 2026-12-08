@@ -77,7 +77,7 @@ pub(crate) fn io_error(path: &std::path::Path) -> impl FnOnce(std::io::Error) ->
 }
 
 /// `path` with the home dir shown as `~`, for descriptions.
-pub(crate) fn tilde(path: &std::path::Path, home: &std::path::Path) -> String {
+pub fn tilde(path: &std::path::Path, home: &std::path::Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),
