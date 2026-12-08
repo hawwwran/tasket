@@ -1124,6 +1124,11 @@ then checks that URL for updates every few hours
   file.
 - The file reaches every profile of the browser, a custom `--user-data-dir` included. Each
   profile pairs on its own, with a code of its own.
+- The Integrations view lists the extensions the server holds as paired, and reads them
+  again each second while a code is shown, so the code goes once it is used. `tasket
+  extension status` looks for the extension in the browser's default user data dir alone,
+  and says so: with Chrome run on a `--user-data-dir` of its own, the list of pairings is
+  what shows that the extension is there.
 - Chrome and Brave only, for now. Where the file cannot be written (no admin password,
   another browser), the app walks the user through *Load unpacked* from a copy it keeps in
   the data dir.

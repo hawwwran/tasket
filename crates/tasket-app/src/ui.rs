@@ -59,12 +59,16 @@ pub(crate) fn status_text<'a>(status: TaskStatus) -> Text<'a> {
     }
 }
 
+/// The clock's time, as the server stamps what it stores.
+pub(crate) fn now() -> Millis {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as Millis)
+}
+
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
 pub(crate) fn ago(at: Millis) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as Millis);
-    let minutes = (now - at).max(0) / 60_000;
+    let minutes = (now() - at).max(0) / 60_000;
     match minutes {
         0 => "just now".into(),
         1..60 => format!("{minutes} min ago"),

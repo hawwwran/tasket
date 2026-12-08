@@ -12,8 +12,8 @@ use tasket_install::{
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, Element, Event, ImageType, Page, PairCode, Picked, Project, Source, Task,
-    TaskDetail, TaskStatus, Turn,
+    CommentKind, EXTENSION_ID, Element, Event, ImageType, Page, PairCode, Pairing, Picked, Project,
+    Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen};
@@ -588,6 +588,79 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
         .is_ok()
     );
     keep(&mut ui, "pairing");
+}
+
+#[test]
+fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let paired = |paired| integrations(integrations::Message::Pairings(paired));
+    let _ = app.update(paired(Ok(Vec::new())));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("No extension is paired yet.").is_ok());
+    assert!(
+        ui.find("Pair the extension with this computer's Tasket:")
+            .is_ok()
+    );
+    drop(ui);
+
+    let unpacked = Pairing {
+        id: 1,
+        origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop".into(),
+        paired_at: now() - 3 * 3_600_000,
+    };
+    // The seventh run, after boot's three checks and the screen's three.
+    let _ = app.update(integrations(integrations::Message::Pair));
+    let _ = app.update(integrations(integrations::Message::Paired(
+        7,
+        Ok(PairCode {
+            code: "1234-5678".into(),
+            port: 7787,
+            expires_in: 120,
+        }),
+    )));
+    let _ = app.update(paired(Ok(vec![unpacked.clone()])));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
+            .is_ok(),
+        "a pairing from before the code leaves it up"
+    );
+    assert!(
+        ui.find(
+            "Paired 3 h ago: another build, chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+        )
+        .is_ok()
+    );
+    assert!(ui.find("Pair another profile or browser:").is_ok());
+    drop(ui);
+
+    let released = Pairing {
+        id: 2,
+        origin: format!("chrome-extension://{EXTENSION_ID}"),
+        paired_at: now(),
+    };
+    let _ = app.update(paired(Ok(vec![unpacked, released])));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("Paired just now: the extension the browsers install")
+            .is_ok()
+    );
+    assert!(
+        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
+            .is_err(),
+        "the code works once"
+    );
+    keep(&mut ui, "paired");
+    drop(ui);
+
+    let _ = app.update(paired(Err("no Tasket server answers".into())));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("Which extensions are paired is not known: No Tasket server answers.")
+            .is_ok()
+    );
 }
 
 #[test]

@@ -3,8 +3,11 @@
 //! Brave install the extension, and setting each up. The host's `tasket` checks and installs,
 //! so the app does exactly what `tasket service install`, `tasket install` and `tasket
 //! extension install` do in a terminal; the app shows the JSON they print. The extension
-//! is then paired with a code from the server, as `tasket pair` shows it. Below them,
-//! *Remove Tasket from this computer* runs `tasket uninstall everything` the same way.
+//! is then paired with a code from the server, as `tasket pair` shows it, and the view
+//! lists the extensions the server holds as paired: the check reads files, and a browser
+//! run with a user data dir of its own keeps the extension where no check looks. Below
+//! them, *Remove Tasket from this computer* runs `tasket uninstall everything` the same
+//! way.
 //!
 //! After an update of the app the host's `tasket` is the new one while the service's
 //! server still runs the old: the app restarts it once by itself (plan, Phase 3b,
@@ -18,12 +21,12 @@ use iced::widget::{Column, button, checkbox, container, row, scrollable, space, 
 use iced::{Alignment, Element, Font, Length, Task};
 use tasket_install::{CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary};
 use tasket_types::paths::{DataDir, in_flatpak};
-use tasket_types::{APP_ID, PairCode};
+use tasket_types::{APP_ID, EXTENSION_ID, Millis, PairCode, Pairing as PairedExtension};
 
 use crate::app::{Message as AppMessage, Screen};
 use crate::host::{self, Host};
 use crate::link;
-use crate::ui::{PADDING, SPACING, heading, muted};
+use crate::ui::{PADDING, SPACING, ago, heading, muted, now};
 
 #[derive(Debug)]
 pub(crate) struct State {
@@ -36,6 +39,10 @@ pub(crate) struct State {
     codex: Section,
     extension: Section,
     pairing: Pairing,
+    /// The extensions the server holds as paired, once it said.
+    paired: Option<Result<Vec<PairedExtension>, String>>,
+    /// One read of them at a time, so that an older answer never replaces a newer one.
+    reading_paired: bool,
     replace_status_line: bool,
     /// The service's server of another version was restarted by the app, which it does
     /// once, so a restart that fails is not tried again and again.
@@ -55,7 +62,9 @@ pub(crate) type Run = u64;
 enum Pairing {
     None,
     Asking(Run),
-    Code(PairCode, Instant),
+    /// With when it came, which its expiry counts from, and the clock's time then, which
+    /// pairings made since are told by.
+    Code(PairCode, Instant, Millis),
     Failed(String),
 }
 
@@ -130,6 +139,8 @@ pub(crate) enum Message {
     /// Asks the server for a code that pairs the extension.
     Pair,
     Paired(Run, Result<PairCode, String>),
+    /// The extensions the server holds as paired.
+    Pairings(Result<Vec<PairedExtension>, String>),
 }
 
 /// For a check and a dry run, which read a few files and ask systemd or `claude`.
@@ -276,6 +287,8 @@ impl State {
             codex: Section::new(),
             extension: Section::new(),
             pairing: Pairing::None,
+            paired: None,
+            reading_paired: false,
             replace_status_line: false,
             restarted_outdated: false,
             removal: Setup::Closed,
@@ -302,10 +315,32 @@ impl State {
         }
     }
 
-    /// Checks every part, the clients in one run.
+    /// Checks every part, the clients in one run, and asks which extensions are paired.
     pub(crate) fn check(&mut self) -> Task<AppMessage> {
         let parts = PARTS.into_iter().filter(|part| *part != Part::Codex);
-        Task::batch(parts.map(|part| self.check_part(part)).collect::<Vec<_>>())
+        let mut checks: Vec<_> = parts.map(|part| self.check_part(part)).collect();
+        checks.push(self.read_paired());
+        Task::batch(checks)
+    }
+
+    fn read_paired(&mut self) -> Task<AppMessage> {
+        if self.reading_paired {
+            return Task::none();
+        }
+        self.reading_paired = true;
+        Task::perform(link::pairings(self.data.clone()), |paired| {
+            AppMessage::Integrations(Message::Pairings(paired))
+        })
+    }
+
+    /// While a code is shown, asks the server again: pairing raises no event, and the
+    /// extension pairs in the browser, where the app does not see it happen.
+    pub(crate) fn tick(&mut self) -> Task<AppMessage> {
+        if self.code_live() {
+            self.read_paired()
+        } else {
+            Task::none()
+        }
     }
 
     /// Starts a check: of a client, of both, which one run of `tasket install --check`
@@ -404,8 +439,13 @@ impl State {
                     Ok(said) => Setup::Done(said),
                     Err(err) => Setup::Failed(err),
                 };
-                // A restart this install held back goes now.
-                return Task::batch([self.check_part(part), self.restart_outdated()]);
+                // A restart this install held back goes now. The server may answer only
+                // since this install: who is paired is asked again.
+                return Task::batch([
+                    self.check_part(part),
+                    self.restart_outdated(),
+                    self.read_paired(),
+                ]);
             }
             Message::Close(part) => {
                 let section = self.section_mut(part);
@@ -454,10 +494,21 @@ impl State {
             Message::Paired(run, code) => {
                 if matches!(self.pairing, Pairing::Asking(asking) if asking == run) {
                     self.pairing = match code {
-                        Ok(code) => Pairing::Code(code, Instant::now()),
+                        Ok(code) => Pairing::Code(code, Instant::now(), now()),
                         Err(err) => Pairing::Failed(err),
                     };
                 }
+            }
+            Message::Pairings(paired) => {
+                self.reading_paired = false;
+                // A pairing made since the code came used it up: the server keeps one
+                // code, which works once, and stamps a pairing with this machine's clock.
+                if let (Pairing::Code(_, _, since), Ok(paired)) = (&self.pairing, &paired)
+                    && paired.iter().any(|extension| extension.paired_at >= *since)
+                {
+                    self.pairing = Pairing::None;
+                }
+                self.paired = Some(paired);
             }
         }
         Task::none()
@@ -575,7 +626,7 @@ impl State {
 
     /// A pairing code is shown that has not expired yet.
     pub(crate) fn code_live(&self) -> bool {
-        matches!(&self.pairing, Pairing::Code(code, issued)
+        matches!(&self.pairing, Pairing::Code(code, issued, _)
             if issued.elapsed() < Duration::from_secs(code.expires_in))
     }
 
@@ -836,23 +887,42 @@ impl State {
         let pair = button(text("Pair").size(14))
             .style(button::secondary)
             .on_press_maybe((!asking).then_some(AppMessage::Integrations(Message::Pair)));
-        let mut column = Column::new().spacing(SPACING).push(
-            row![
-                text("Pair the extension with this computer's Tasket:").size(14),
-                pair
-            ]
-            .spacing(SPACING)
-            .align_y(Alignment::Center),
+        let mut column = Column::new().spacing(SPACING);
+        let mut offer = "Pair the extension with this computer's Tasket:";
+        match &self.paired {
+            None => {}
+            Some(Err(err)) => {
+                column = column.push(muted(format!(
+                    "Which extensions are paired is not known: {}",
+                    sentence(err)
+                )));
+            }
+            Some(Ok(paired)) if paired.is_empty() => {
+                column = column.push(muted("No extension is paired yet."));
+            }
+            Some(Ok(paired)) => {
+                offer = "Pair another profile or browser:";
+                let mut lines = Column::new().spacing(2);
+                for extension in paired {
+                    lines = lines.push(text(paired_line(extension)).size(13).font(Font::MONOSPACE));
+                }
+                column = column.push(lines);
+            }
+        }
+        column = column.push(
+            row![text(offer).size(14), pair]
+                .spacing(SPACING)
+                .align_y(Alignment::Center),
         );
         match &self.pairing {
             Pairing::None | Pairing::Asking(_) => {}
             // Drawn again each second while the code is live: see `code_live`.
-            Pairing::Code(code, issued)
+            Pairing::Code(code, issued, _)
                 if issued.elapsed() >= Duration::from_secs(code.expires_in) =>
             {
                 column = column.push(muted("The code has expired: Pair gives a new one."));
             }
-            Pairing::Code(code, _) => {
+            Pairing::Code(code, ..) => {
                 column = column
                     .push(
                         text(format!(
@@ -877,6 +947,17 @@ impl State {
             }
         }
         column.into()
+    }
+}
+
+/// One paired extension. Every profile of every browser that installs the released
+/// extension pairs under the same origin; a build loaded unpacked has an id of its own.
+fn paired_line(extension: &PairedExtension) -> String {
+    let when = ago(extension.paired_at);
+    if extension.origin.strip_prefix("chrome-extension://") == Some(EXTENSION_ID) {
+        format!("Paired {when}: the extension the browsers install")
+    } else {
+        format!("Paired {when}: another build, {}", extension.origin)
     }
 }
 

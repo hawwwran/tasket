@@ -194,7 +194,7 @@ impl App {
                 iced::time::every(update::EVERY).map(|_| Message::Update(update::Message::Check)),
             );
         }
-        // So that a pairing code is taken down as it expires.
+        // So that a pairing code is taken down as it expires, or once it is used.
         if self.integrations.code_live() {
             subscriptions.push(iced::time::every(CODE_TICK).map(|_| Message::Tick));
         }
@@ -203,7 +203,8 @@ impl App {
 
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::WindowOpened | Message::Tick => Task::none(),
+            Message::WindowOpened => Task::none(),
+            Message::Tick => self.integrations.tick(),
             Message::WindowClosed if self.reopening => {
                 self.reopening = false;
                 let (id, opened) = open_window();

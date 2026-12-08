@@ -413,7 +413,11 @@ fn status(json: bool) -> anyhow::Result<ExitCode> {
                 .as_deref()
                 .map_or_else(Vec::new, |config| browser.profiles_with_extension(config));
             lines.push(match profiles.len() {
-                0 => format!("In {name}: not yet; {name} installs it at its next start"),
+                // A browser run with --user-data-dir keeps the extension there.
+                0 => format!(
+                    "In {name}: not in its default user data dir yet, the only one checked; \
+                     {name} installs it at its next start"
+                ),
                 1 => format!("In {name}: in the profile {}", profiles[0]),
                 _ => format!("In {name}: in the profiles {}", profiles.join(", ")),
             });
