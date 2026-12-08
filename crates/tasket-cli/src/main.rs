@@ -12,6 +12,7 @@ mod remove;
 mod service;
 mod statusline;
 mod user;
+mod watch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -82,6 +83,9 @@ enum Command {
     Hook { event: hooks::Event },
     /// Claude Code's status line, with its JSON on standard input.
     Statusline,
+    /// Claude Code's plugin monitor: prints a line when the session's agent sits idle
+    /// with a task to take.
+    Watch,
     /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
     /// set up where.
     Install(install::Install),
@@ -136,6 +140,10 @@ fn run(command: Command) -> anyhow::Result<()> {
             say!("{line}");
             Ok(())
         }
+        Command::Watch => {
+            let data = data_dir()?;
+            runtime()?.block_on(watch::run(&data))
+        }
         command => runtime()?.block_on(connected(command, data_dir()?, current_exe()?)),
     }
 }
@@ -178,6 +186,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Serve { .. }
         | Command::Hook { .. }
         | Command::Statusline
+        | Command::Watch
         | Command::Install(_)
         | Command::Uninstall(_)
         | Command::Service(_)

@@ -130,6 +130,14 @@ async fn an_agent_claims_and_completes_a_task() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(task["title"], "Fix the header");
     let task_id = task["id"].as_i64().unwrap();
+    // Idle since its session started: its monitor wakes it for the task.
+    let wake = format!("/agents/{id}/wake");
+    let (status, woken) = call(&app, request(Method::GET, &wake, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        woken,
+        json!({"task": {"id": task_id, "title": "Fix the header"}})
+    );
 
     let (_, claim) = call(
         &app,
@@ -138,6 +146,8 @@ async fn an_agent_claims_and_completes_a_task() {
     .await;
     assert_eq!(claim["outcome"], "claimed");
     assert_eq!(claim["task"]["task"]["id"], task_id);
+    let (_, woken) = call(&app, request(Method::GET, &wake, None)).await;
+    assert_eq!(woken, json!({"task": null}));
 
     let (status, done) = call(
         &app,

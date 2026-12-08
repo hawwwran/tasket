@@ -18,6 +18,11 @@ pub(crate) fn claude_code() -> Option<ProcessRef> {
     stat(pid).map(|(_, start)| ProcessRef { pid, start })
 }
 
+/// Whether the process still runs: its pid, started at the same time.
+pub(crate) fn is_running(process: &ProcessRef) -> bool {
+    stat(process.pid).is_some_and(|(_, start)| start == process.start)
+}
+
 /// This process's ancestors, parent first, up to init.
 pub(crate) fn ancestors() -> Vec<ProcessRef> {
     let mut chain = Vec::new();

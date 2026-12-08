@@ -20,6 +20,9 @@ pub const MARKETPLACE_NAME: &str = "tasket";
 pub const PLUGIN_ID: &str = "tasket@tasket";
 
 const TASKET: &str = "{{TASKET}}";
+/// The same path as a word of a POSIX shell command: Claude Code runs a monitor's command
+/// through a shell.
+const TASKET_SH: &str = "{{TASKET_SH}}";
 const VERSION: &str = "{{VERSION}}";
 
 macro_rules! templates {
@@ -34,6 +37,7 @@ const TEMPLATES: &[(&str, &str)] = templates![
     "plugins/tasket/.claude-plugin/plugin.json",
     "plugins/tasket/.mcp.json",
     "plugins/tasket/hooks/hooks.json",
+    "plugins/tasket/monitors/monitors.json",
     "plugins/tasket/skills/workflow/SKILL.md",
 ];
 
@@ -53,15 +57,25 @@ pub(crate) struct File {
 
 /// The files as they are written for this `tasket` and version.
 pub(crate) fn render(tasket: &Path, version: &str) -> Vec<File> {
-    let tasket = json_text(&tasket.to_string_lossy());
+    let tasket = tasket.to_string_lossy();
+    let tasket_sh = json_text(&shell_word(&tasket));
+    let tasket = json_text(&tasket);
     let version = json_text(version);
     TEMPLATES
         .iter()
         .map(|(path, template)| File {
             path,
-            contents: template.replace(TASKET, &tasket).replace(VERSION, &version),
+            contents: template
+                .replace(TASKET_SH, &tasket_sh)
+                .replace(TASKET, &tasket)
+                .replace(VERSION, &version),
         })
         .collect()
+}
+
+/// `text` in single quotes, each of its own closed, escaped and reopened.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `text` escaped to sit between the quotes of a JSON string: every placeholder is in
@@ -216,19 +230,39 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_runs_tasket_through_the_shell_quoted() {
+        let files = render(Path::new("/home/o'brien/my tools/tasket"), "0.1.0");
+        let monitors = files
+            .iter()
+            .find(|file| file.path == "plugins/tasket/monitors/monitors.json")
+            .unwrap();
+        let monitors: Value = serde_json::from_str(&monitors.contents).unwrap();
+        let command = monitors[0]["command"].as_str().unwrap();
+        assert_eq!(command, r"exec '/home/o'\''brien/my tools/tasket' watch");
+        let words = std::process::Command::new("sh")
+            .args(["-c", &command.replacen("exec", "printf '%s\\n'", 1)])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(words.stdout).unwrap(),
+            "/home/o'brien/my tools/tasket\nwatch\n"
+        );
+    }
+
+    #[test]
     fn writes_reads_back_and_cleans_up() {
         let temp = tempfile::tempdir().unwrap();
         let dir = plugin_dir(temp.path());
         let files = render(Path::new("/usr/bin/tasket"), "0.1.0");
         assert_eq!(state(&dir, &files).unwrap(), FilesState::Missing);
 
-        fs::create_dir_all(dir.join("plugins/tasket/monitors")).unwrap();
-        fs::write(dir.join("plugins/tasket/monitors/monitors.json"), "[]").unwrap();
+        fs::create_dir_all(dir.join("plugins/tasket/commands")).unwrap();
+        fs::write(dir.join("plugins/tasket/commands/old.md"), "old").unwrap();
         assert_eq!(state(&dir, &files).unwrap(), FilesState::Differ);
 
         write(&dir, &files).unwrap();
         assert_eq!(state(&dir, &files).unwrap(), FilesState::Current);
-        assert!(!dir.join("plugins/tasket/monitors/monitors.json").exists());
+        assert!(!dir.join("plugins/tasket/commands/old.md").exists());
         assert_eq!(
             called_tasket(&dir.join("plugins/tasket")),
             Some(PathBuf::from("/usr/bin/tasket"))

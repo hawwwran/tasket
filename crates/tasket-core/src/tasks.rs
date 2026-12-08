@@ -1,7 +1,7 @@
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
     Agent, AgentId, AutoTake, Change, Claim, CommentKind, Complete, NewComment, NewTask, Place,
-    Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus, Turn,
+    Task, TaskBrief, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus, Turn,
 };
 
 use crate::rows::{self, TASK_SELECT};
@@ -340,6 +340,28 @@ impl Store {
         })
     }
 
+    /// The task an idle agent's monitor wakes it for (plan section 6, Delivery 3): the one
+    /// `next` would hand it now. None unless it sits idle, its session runs, it holds no
+    /// task and its queue is not paused. Claims nothing.
+    pub fn wake(&self, agent: AgentId) -> Result<Option<TaskBrief>> {
+        let agent = rows::get_agent(&self.conn, agent)?;
+        if agent.turn != Turn::Idle
+            || agent.paused
+            || agent.ended_at.is_some()
+            || rows::held_task(&self.conn, agent.id)?.is_some()
+        {
+            return Ok(None);
+        }
+        let Some(id) = next_for(&self.conn, &agent)? else {
+            return Ok(None);
+        };
+        let task = rows::get_task(&self.conn, id)?;
+        Ok(Some(TaskBrief {
+            id,
+            title: task.title,
+        }))
+    }
+
     /// The agent's turn ended (Stop hook). Hands over its next task unless the turn
     /// ended with a question to the user, its queue is paused, or it still holds a task.
     pub fn agent_stop(&mut self, agent: AgentId, question: bool) -> Result<Option<TaskDetail>> {
@@ -401,37 +423,61 @@ pub(crate) fn set_turn(
     record(tx, Change::Agent { agent }, out)
 }
 
+/// The first task of an agent's own queue; `?1` is the agent.
+const OWN_NEXT: &str = "SELECT id FROM tasks WHERE status = 'queued' AND assignee = ?1 \
+                        ORDER BY position, id LIMIT 1";
+/// The first unassigned task of a project's pool; `?1` is the project.
+const POOL_NEXT: &str = "SELECT id FROM tasks WHERE status = 'queued' AND assignee IS NULL \
+                         AND project = ?1 ORDER BY position, id LIMIT 1";
+
 /// The first queued task of the agent's own queue, then of its project's pool when its
 /// scope allows. One statement each, so two agents can never take the same task.
 fn claim_next(tx: &Transaction, agent: &Agent) -> Result<Option<TaskId>> {
     let at = now();
     let own = tx
         .query_row(
-            "UPDATE tasks SET status = 'in_progress', claimed_at = ?2, updated_at = ?2 \
-             WHERE id = (SELECT id FROM tasks WHERE status = 'queued' AND assignee = ?1 \
-                         ORDER BY position, id LIMIT 1) \
-               AND status = 'queued' RETURNING id",
+            &format!(
+                "UPDATE tasks SET status = 'in_progress', claimed_at = ?2, updated_at = ?2 \
+                 WHERE id = ({OWN_NEXT}) AND status = 'queued' RETURNING id"
+            ),
             params![agent.id, at],
             |row| row.get(0),
         )
         .optional()?;
-    if own.is_some() || agent.auto_take != AutoTake::NamedAndProject {
+    let Some(project) = pool(agent).filter(|_| own.is_none()) else {
         return Ok(own);
-    }
-    let Some(project) = &agent.project else {
-        return Ok(None);
     };
     Ok(tx
         .query_row(
-            "UPDATE tasks SET status = 'in_progress', assignee = ?1, claimed_at = ?2, \
-                              updated_at = ?2 \
-             WHERE id = (SELECT id FROM tasks WHERE status = 'queued' AND assignee IS NULL \
-                           AND project = ?3 ORDER BY position, id LIMIT 1) \
-               AND status = 'queued' RETURNING id",
-            params![agent.id, at, project],
+            &format!(
+                "UPDATE tasks SET status = 'in_progress', assignee = ?2, claimed_at = ?3, \
+                                  updated_at = ?3 \
+                 WHERE id = ({POOL_NEXT}) AND status = 'queued' RETURNING id"
+            ),
+            params![project, agent.id, at],
             |row| row.get(0),
         )
         .optional()?)
+}
+
+/// The task [`claim_next`] would take, left queued.
+fn next_for(conn: &Connection, agent: &Agent) -> Result<Option<TaskId>> {
+    let own = conn
+        .query_row(OWN_NEXT, params![agent.id], |row| row.get(0))
+        .optional()?;
+    let Some(project) = pool(agent).filter(|_| own.is_none()) else {
+        return Ok(own);
+    };
+    Ok(conn
+        .query_row(POOL_NEXT, params![project], |row| row.get(0))
+        .optional()?)
+}
+
+/// The project whose pool the agent takes from by itself, when its scope allows.
+fn pool(agent: &Agent) -> Option<&str> {
+    (agent.auto_take == AutoTake::NamedAndProject)
+        .then_some(agent.project.as_deref())
+        .flatten()
 }
 
 fn claim_task(tx: &Transaction, agent: &Agent, id: TaskId) -> Result<Option<TaskId>> {

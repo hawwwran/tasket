@@ -1,0 +1,7 @@
+[
+  {
+    "name": "tasket",
+    "command": "exec {{TASKET_SH}} watch",
+    "description": "Tasket tasks queued for this session while it waits"
+  }
+]

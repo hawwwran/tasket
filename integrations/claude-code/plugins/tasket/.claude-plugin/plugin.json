@@ -1,7 +1,7 @@
 {
   "name": "tasket",
   "version": "{{VERSION}}",
-  "description": "Take tasks from the local Tasket queue: MCP tools, session hooks and a workflow skill",
+  "description": "Take tasks from the local Tasket queue: MCP tools, session hooks, a monitor that wakes an idle session, and a workflow skill",
   "author": {
     "name": "hawwwran"
   }

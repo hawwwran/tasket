@@ -16,7 +16,7 @@ use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
     Claim, Client as AgentClient, Complete, Health, NewComment, NewProject, NewTask, NextRequest,
     PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch, ProjectQuery, RegisterAgent,
-    ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
+    ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -261,6 +261,10 @@ impl Client {
                 .json(req),
         )
         .await
+    }
+
+    pub async fn agent_wake(&self, id: AgentId) -> Result<Wake> {
+        reply(self.request(Method::GET, &["agents", &id.to_string(), "wake"])).await
     }
 
     pub async fn agent_prompt(&self, id: AgentId) -> Result<AgentView> {

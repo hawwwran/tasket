@@ -1,7 +1,8 @@
 # 01: Tasket architecture and roadmap
 
 Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable (results
-in section 12), Phase 3 under way; Phases 3b to 6 are the proposal. Facts about Claude Code, Codex and the libraries were checked against
+in section 12), Phases 3 and 3b built and waiting for their live tests, Phase 4 under way;
+Phases 5 and 6 are the proposal. Facts about Claude Code, Codex and the libraries were checked against
 their docs and registries on this date; the sources are linked where a decision depends on
 them.
 
@@ -1164,7 +1165,25 @@ Done when, on this Zorin machine with the development install removed:
 ### Phase 4: idle wake and Codex
 
 - **Claude Code:** the plugin monitor Phase 0 picked (`tasket watch`), shipped in the
-  plugin, with `/loop` documented as the fallback.
+  plugin, with `/loop` documented as the fallback. Built on 2026-12-08:
+  - `monitors/monitors.json` runs `exec '<tasket>' watch`; the path is quoted for the
+    shell Claude Code runs a monitor's command through.
+  - The watch follows the event stream. After each burst of changes it asks the server
+    (`GET /agents/{id}/wake`) for the task `next` would hand the agent. The server names
+    one only while the agent is idle, not paused, not waiting for the user, holding no
+    task and with its session running. The watch claims nothing: the line tells the agent
+    to call `next`.
+  - One line per idle spell: once a line has gone out, the next comes only after the
+    agent was seen busy, waiting or paused, when another task comes first in line, or
+    after a `/clear`, whose conversation never saw the line.
+  - It reads one event at a time across its liveness checks, so the stream's 45 s
+    silence limit holds and a server that hangs is left for a new connection.
+  - It finds its agent through `CLAUDE_PID` as the bridge does, so it follows `/clear`.
+    It waits for a server that does not run, reconnects after one restarts, and ends with
+    its Claude Code process.
+  - Monitors do not run with `claude -p` or in a session without the plugin. There the
+    user starts `/loop check Tasket for my tasks`, which calls `next` every 1 to 60
+    minutes.
 - **Codex:**
   - the MCP entry in `config.toml`;
   - the hooks for session start, user prompt submit and stop, in the same file;

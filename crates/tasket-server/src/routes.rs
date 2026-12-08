@@ -14,7 +14,7 @@ use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health,
     MAX_ATTACHMENT, NewComment, NewProject, NewTask, NextRequest, PairCode, PairReply, PairRequest,
     Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
-    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
+    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, Wake,
 };
 
 use crate::attachments;
@@ -46,6 +46,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
+        .route("/agents/{id}/wake", get(agent_wake))
         .route("/agents/{id}/end", post(agent_end))
         .route(
             "/attachments",
@@ -255,6 +256,11 @@ async fn agent_stop(
         .run(move |store| store.agent_stop(id, req.question))
         .await?;
     Ok(Json(StopOutcome { task }))
+}
+
+async fn agent_wake(State(state): State<AppState>, Segments(id): Segments<AgentId>) -> Reply<Wake> {
+    let task = state.run(move |store| store.wake(id)).await?;
+    Ok(Json(Wake { task }))
 }
 
 async fn agent_prompt(

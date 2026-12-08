@@ -17,6 +17,8 @@ and set it again when that changes.
 ## Take tasks
 
 - A task handed to you at the end of a turn is already claimed for you: work on it.
+- A Tasket notification while you wait says a task is queued for you: call `next`, which
+  claims it, and work on it.
 - Otherwise call `next` when you are free or the user asks you to look for work. `tasks`
   lists tasks (`whose`: "mine", "project", "all" or an agent's name); `task` shows one
   task with its comments and screenshot.

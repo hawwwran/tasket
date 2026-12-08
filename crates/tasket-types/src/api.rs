@@ -321,6 +321,13 @@ pub struct StopOutcome {
     pub task: Option<TaskDetail>,
 }
 
+/// What `GET /agents/{id}/wake` answers `tasket watch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wake {
+    /// The task to wake the idle agent for, left queued for its `next`.
+    pub task: Option<TaskBrief>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

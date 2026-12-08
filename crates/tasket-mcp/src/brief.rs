@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use tasket_types::{
-    AgentView, Author, Capture, Client, CommentKind, Element, Size, Task, TaskDetail, TaskStatus,
-    Turn,
+    AgentView, Author, Capture, Client, CommentKind, Element, Size, Task, TaskBrief, TaskDetail,
+    TaskStatus, Turn,
 };
 
 /// A task the agent has just claimed: everything it needs to start, and how to finish.
@@ -274,6 +274,21 @@ pub fn welcome(view: &AgentView) -> String {
          stop after the current task, call `pause`.",
     );
     text
+}
+
+/// What `tasket watch` prints to wake an idle Claude Code session, which reads it as a
+/// prompt (plan section 6, Delivery 3). One line: each line is a notification of its own.
+pub fn wake(task: &TaskBrief) -> String {
+    let title: String = task
+        .title
+        .split_whitespace()
+        .map(|word| format!(" {word}"))
+        .collect();
+    format!(
+        "Tasket: task #{}{title} is queued for you. Call Tasket's `next` to take it, then \
+         work on it.",
+        task.id
+    )
 }
 
 /// One line per agent for the `agents` tool.

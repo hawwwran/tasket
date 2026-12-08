@@ -240,6 +240,58 @@ fn the_project_pool_needs_the_wider_scope() {
 }
 
 #[test]
+fn an_idle_agent_is_woken_for_the_task_next_would_take() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", Some("/w/shop")).agent;
+    let patch = |store: &mut Store, patch: AgentPatch| store.update_agent(paul.id, &patch).unwrap();
+    let woken = |store: &Store| store.wake(paul.id).unwrap().map(|task| task.id);
+    assert_eq!(woken(&store), None);
+
+    let pooled = add(&mut store, "pool task", None, Some("/w/shop"));
+    // The pool is not its to take by itself in the default scope.
+    assert_eq!(woken(&store), None);
+    patch(
+        &mut store,
+        AgentPatch {
+            auto_take: Some(AutoTake::NamedAndProject),
+            ..AgentPatch::default()
+        },
+    );
+    assert_eq!(woken(&store), Some(pooled));
+    // Its own queue first, as with `next`; and nothing is claimed.
+    let own = add(&mut store, "fix the label", Some(&paul.name), None);
+    assert_eq!(woken(&store), Some(own));
+    assert_eq!(store.task(own).unwrap().task.status, TaskStatus::Queued);
+
+    patch(
+        &mut store,
+        AgentPatch {
+            paused: Some(true),
+            ..AgentPatch::default()
+        },
+    );
+    assert_eq!(woken(&store), None);
+    patch(
+        &mut store,
+        AgentPatch {
+            paused: Some(false),
+            ..AgentPatch::default()
+        },
+    );
+    // Busy, then waiting for the user's answer: left alone.
+    store.agent_prompt(paul.id).unwrap();
+    assert_eq!(woken(&store), None);
+    store.agent_stop(paul.id, true).unwrap();
+    assert_eq!(woken(&store), None);
+    // Idle again but holding a task, which it is not pushed away from.
+    assert_eq!(claimed_id(store.claim(paul.id, true, None).unwrap()), own);
+    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert_eq!(woken(&store), None);
+    store.agent_end(paul.id).unwrap();
+    assert_eq!(woken(&store), None);
+}
+
+#[test]
 fn naming_a_task_of_another_agent_is_refused() {
     let mut store = store();
     let paul = register(&mut store, "s1", None).agent;
