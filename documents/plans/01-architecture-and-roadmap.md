@@ -1,9 +1,13 @@
 # 01: Tasket architecture and roadmap
 
 Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable (results
-in section 12), Phases 3 to 5 built and waiting for their live tests, except Codex's wake
-through `codex queue`, not built until a live test confirms it; Phase 6 waits for Phase 3b's
-acceptance, and Phase 7, working from the browser, is planned. Facts about Claude Code,
+in section 12), Phases 3 to 5 built. Live on 2026-12-08, with Chrome and Claude Code: the
+install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the idle wake
+(Phase 4). Of Phase 3b only the removal test is left, which is the very last step. Phase 7,
+working from the browser, is planned. Phase 6, extended support, comes after it: the
+other platforms and browsers, Brave's live test included, Codex's live test and its wake
+through `codex queue`, which is not built yet, and the source locations' live test
+(Phase 5). Facts about Claude Code,
 Codex and the libraries were checked against their docs and registries on 2026-12-07 and
 2026-12-08; the sources are linked where a decision depends on them.
 
@@ -704,6 +708,11 @@ tasket/
 
 Each phase ends with something usable. Its "done when" is the acceptance test.
 
+The phases run in the order written here, which since 2026-12-08 is not the order of their
+numbers: Phase 6, extended support, comes after Phase 7. The live test of
+*Remove Tasket from this computer* (Phase 3b) is the very last step, once everything else
+works.
+
 ### Phase 0: spikes
 
 Short experiments. Each answer picks a branch of the design above.
@@ -871,7 +880,7 @@ Branch:
 - The bridge is the status-line provider. It answers for the agent of the snapshot's
   `thread.id`, through the root session when that thread is a subagent's (tool calls carry
   both ids). A subagent thread that has not called Tasket yet shows nothing.
-- Phase 4 tries `codex queue` on a TUI thread before relying on it. Without it, an idle
+- Phase 6 tries `codex queue` on a TUI thread before relying on it. Without it, an idle
   Codex agent gets new tasks when asked, or at its next Stop.
 
 #### 5. Iced 0.14.0
@@ -1232,7 +1241,8 @@ Done when, on this Zorin machine with the development install removed:
     thread maps to its root through the tool calls, which carry both ids. The user turns
     on "Custom status line" in `/experimental`, restarts Codex and picks Tasket in
     `/statusline`. Tried over stdio as Codex sends the read; not yet in a live Codex;
-  - waking through `codex queue`, once a live test confirms what its source says.
+  - waking through `codex queue`, once a live test confirms what its source says: moved
+    to Phase 6 on 2026-12-08, not built.
 - `tasket install codex`, which the app offers as well, in a Codex section of the
   integrations view and in the banner. Built on 2026-12-08, with
   `toml_edit`, so the user's comments and layout stay:
@@ -1258,8 +1268,8 @@ Done when, on this Zorin machine with the development install removed:
   - Verified against Codex 0.174 with a throwaway `CODEX_HOME`: `codex mcp list` lists the
     server and `codex doctor` loads the config. Not yet tried in a live Codex session.
 
-Done when: a task assigned to an idle Claude session starts with nobody typing. A Codex
-session registers, shows its name in its status line and chains tasks.
+Done when: a task assigned to an idle Claude session starts with nobody typing, which it
+did live on 2026-12-08. Codex's live test and its wake moved to Phase 6 that day.
 
 ### Phase 5: deeper web integration
 
@@ -1346,25 +1356,12 @@ session registers, shows its name in its status line and chains tasks.
   Chrome's.
 
 Done when: an element picked on a dev build carries file and line for both the host element
-and its call site, and the agent's first edit lands in the right file.
-
-### Phase 6: macOS and Windows
-
-Starts once Ubuntu and Zorin work completely (Phase 3b). Linux ships as the Flatpak.
-
-- CI builds for macOS and Windows with cargo-packager (dmg, NSIS or MSI).
-- The extension through the Chrome Web Store, unlisted: without enterprise policy,
-  neither OS installs one hosted anywhere else.
-- `tasket service install` for macOS (a LaunchAgent) and Windows (a logon task, which must
-  not open a console window). Paths, hook commands and the status line tested there
-  (PowerShell, no bash).
-- `tasket install` on all three.
-- Decide whether the macOS build is signed and notarised. Unsigned apps need a manual
-  override on first start.
+and its call site, and the agent's first edit lands in the right file. The e2e test covers
+the first half; the live test on the motivating app moved to Phase 6 on 2026-12-08.
 
 ### Phase 7: working from the browser
 
-Planned on 2026-12-08; it does not wait for Phase 6. The user works on the web app in Chrome
+Planned on 2026-12-08; it comes before Phase 6. The user works on the web app in Chrome
 and never needs the terminal: the tasks, their state and their discussion are there, and so
 are the questions agents ask, on the elements they are about. Every client can comment, and
 a comment can answer another by its id.
@@ -1529,7 +1526,7 @@ a comment can answer another by its id.
 4. The extension on the page: notes, the modifier click into the side panel, the
    show-and-hide switch and its shortcut.
 5. Claude's chat questions, then the choice dialog and the terminal's waits, as the spikes
-   decide; Codex's chat questions.
+   decide. Codex's chat questions come with the rest of Codex, in Phase 6.
 
 Each step comes with its unit and e2e tests, as in Phases 2 to 5.
 
@@ -1538,6 +1535,37 @@ element, follows its state, finds the agent's question as a note on the element 
 it in the side panel; the agent carries on, comments and finishes; the user reads and
 answers its comments there. A question Claude asks at the end of a turn shows in Chrome, and
 the answer given there carries the session on.
+
+### Phase 6: extended support
+
+The other platforms and browsers, then what is left of Codex and of the source locations.
+
+Last, as decided on 2026-12-08: it starts once every other phase works on Linux with
+Chrome and Claude Code, apart from Phase 3b's removal test, which follows this phase.
+Linux ships as the Flatpak.
+
+- Brave. Built in Phase 3b; the live test on this machine is still to do: *Set up* in the
+  app writes `/usr/share/chromium/extensions/<id>.json` after one password prompt, and
+  Brave installs the extension at its next start.
+- Firefox. Built in Phase 5 and not tried in a Firefox; a release Firefox needs the
+  extension signed by Mozilla.
+- CI builds for macOS and Windows with cargo-packager (dmg, NSIS or MSI).
+- The extension through the Chrome Web Store, unlisted: without enterprise policy,
+  neither OS installs one hosted anywhere else.
+- `tasket service install` for macOS (a LaunchAgent) and Windows (a logon task, which must
+  not open a console window). Paths, hook commands and the status line tested there
+  (PowerShell, no bash).
+- `tasket install` on Linux, macOS and Windows.
+- Decide whether the macOS build is signed and notarised. Unsigned apps need a manual
+  override on first start.
+- Codex. Built in Phase 4 and not tried in a live session: a session registers, shows its
+  name in its status line and chains tasks. Then waking an idle session through `codex
+  queue`, once a live test of `codex queue` on a thread the TUI holds confirms what its
+  source says, and Codex's chat questions (Phase 7).
+- Source locations, as the last point. The Vite plugin, with its e2e test, and the
+  runtime reader are built in Phase 5. Neither is tried on the motivating app, which for
+  the plugin needs open decision 1, nor is it known whether the agent's first edit lands
+  in the right file.
 
 ### Later
 
@@ -1557,7 +1585,7 @@ Ideas, not planned yet:
 
 1. **Source attributes in the motivating web app.** Whether to add the Tasket Vite plugin
    (section 9) to its dev config: a dev dependency and one line in `vite.config.ts`, in that
-   app's repository. Without it, agents find the element by its text. Decided in Phase 5.
+   app's repository. Without it, agents find the element by its text. Decided in Phase 6.
 2. **Answering permission prompts from the browser.** Claude Code has a PermissionRequest
    hook, and channels can relay permission prompts; either would let the browser allow or
    deny an agent's tool call. Anything holding a Tasket token could then approve shell
