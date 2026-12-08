@@ -1091,17 +1091,22 @@ then checks that URL for updates every few hours
   origin survives updates. The development build has no `key` and keeps an id of its own,
   so it can sit beside the installed one and is paired separately. The private key lives outside the repository, as hwnhub's keys do, and is backed up:
   losing it means a new id, and every install has to be removed and paired again.
-- Each release packs the extension as a CRX and writes its update manifest; hwnhub's
-  `gh-pages` serves both. hwnhub's scripts publish Flatpaks and APKs only, so this needs an
-  addition there, agreed with the user when it is written.
+- Each release packs the extension as a CRX with hwnhub's `lib/crx.py`, and hwnhub's
+  `publish-crx.sh` puts it and its update manifest on `gh-pages`.
 - The app writes the file after one password prompt (`pkexec`), asks the user to restart
   Chrome, then pairs: it shows the code and opens the extension's options page.
 - Chrome only, for now. Where the file cannot be written (no admin password, another
   browser), the app walks the user through *Load unpacked* from a copy it keeps in the data
   dir.
-- Spike first: current Chrome on this machine takes the self-signed extension from the
-  file, without a prompt, and updates it from the update URL. The file goes in place by a
-  script the user runs.
+- Removing Tasket deletes the file; Chrome then uninstalls the extension at its next start.
+- The spike, done on 2026-12-08 with Chrome 158 on this machine, confirmed it:
+  - Chrome installed the self-signed extension from the file at its next start, enabled
+    and without a prompt, both by update URL and from a local CRX.
+  - It checked the update URL at start and installed a higher version without asking.
+  - It ignored a wrong `hash_sha256` in the update manifest: what guards an update is the
+    signature with the extension's key.
+  - With the file gone, it uninstalled the extension at its next start and noted no
+    uninstall by the user, so the file put back installs it again.
 
 **Updates.**
 
@@ -1120,8 +1125,8 @@ then checks that URL for updates every few hours
 
 - `release`: runs the tests, bumps the version in the workspace and the extension, tags
   `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, and makes
-  the GitHub release. Packing and signing the CRX, and publishing it with its update
-  manifest, join once hwnhub serves them.
+  the GitHub release. Packing the CRX with hwnhub's `lib/crx.py` and publishing it with
+  `publish-crx.sh` join once the extension's key is made and has its place.
 - `hwnhub`: publishes an existing tag to the channel again.
 - `check`: the hwnhub GPG key is in place (later the extension's key too), `gh` is logged
   in, and the build's tools are installed.
