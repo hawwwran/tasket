@@ -48,5 +48,29 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.1.0" date="2026-12-08">
+      <description>
+        <ul>
+          <li>An idle Claude Code session is now prompted when a task is queued for its agent. Before, it picked up tasks only when a turn ended.</li>
+          <li>Codex support: <code>tasket install codex</code> adds Tasket's MCP server, its tools and its hooks to Codex's <code>config.toml</code> and keeps your comments and layout. <code>tasket uninstall codex</code> removes them. Codex asks you to trust the hooks, and its daemon needs a restart to load them.</li>
+          <li>Codex sessions get their next queued task when a turn ends.</li>
+          <li>The Integrations view and the setup banner include Codex alongside Claude Code.</li>
+          <li>Codex's experimental custom status line (Codex 0.174) can show the same Tasket line as Claude Code.</li>
+          <li><code>tasket extension install</code>, or the Chrome extension section of the Integrations view, has Chrome install the Tasket extension at its next start and keep it updated. It asks for your password, and <code>tasket uninstall everything</code> removes it.</li>
+          <li>The Integrations view shows a pairing code for the extension. The extension opens its options page when it is installed, so you can enter the code right away.</li>
+          <li>The extension can show a page's open tasks as pins on their elements: grey while queued, amber in progress, red with a question. A pin goes away when its task is done. You switch pins on per site, and they need Chrome's permission for that site. Refusing or revoking it in Chrome turns the site off.</li>
+          <li>The element picker can pick several elements for one task with Shift+click (up to ten), or a region by dragging. The screenshot frames them all, and the app and <code>tasket task</code> list them.</li>
+          <li>In React development builds, a task names the components around the picked element, for example <code>&lt;SaveButton&gt; in &lt;OrderForm&gt;</code>.</li>
+          <li>A Vite 8 dev-server plugin (<code>integrations/vite-plugin</code>) tags JSX with its source. A picked element then names both the file that writes it and the file that uses it.</li>
+          <li>The extension can be built for Firefox 140 or later with <code>pnpm build:firefox</code>. It is untested in Firefox and must be signed through addons.mozilla.org to install in a release Firefox.</li>
+          <li>The Flatpak app checks for a newer build at start and once a day, then offers Update and Restart in a banner. This also works for user installs under a custom <code>XDG_DATA_HOME</code>.</li>
+          <li>After an app update, the app restarts the login service so it runs the new version. <code>tasket service status</code> reports when the server is another version, and the banner says when the Claude Code plugin needs updating.</li>
+          <li>Tasks filed in quick succession from the extension each get their screenshot.</li>
+          <li>A Tasket service masked with <code>systemctl --user mask</code> is left alone. Install refuses and says why, the app and <code>tasket service status</code> show the mask, and uninstall keeps it.</li>
+          <li><code>tasket uninstall everything</code> completes on machines without systemd, such as WSL. If Tasket's service unit is still present, it keeps the unit, the host's <code>tasket</code> and the data, and names the file to delete.</li>
+          <li><code>tasket uninstall everything --delete-data</code> keeps the data folder when it holds files Tasket did not write, such as a <code>tasket.db.bak</code> backup.</li>
+        </ul>
+      </description>
+    </release>
   </releases>
 </component>
