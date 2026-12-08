@@ -514,7 +514,9 @@ fn extension(set_up: bool) -> ExtensionSummary {
 #[test]
 fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     let mut app = loaded();
-    checked(&mut app, service_set_up(), not_set_up());
+    let mut clients = not_set_up();
+    clients.claude_code.set_up = true;
+    checked(&mut app, service_set_up(), clients);
     let _ = app.update(integrations(integrations::Message::Checked(
         Part::Extension,
         3,
@@ -522,9 +524,8 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     )));
     let mut ui = simulator(app.view(window::Id::unique()));
     assert!(
-        ui.find("Chrome is not set up to install Tasket's extension yet.")
-            .is_err(),
-        "the extension is offered on the Integrations view only"
+        ui.find("Set up").is_err(),
+        "the extension is offered on the Integrations view only, not in the banner"
     );
     drop(ui);
 

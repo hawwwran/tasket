@@ -149,14 +149,11 @@ impl Part {
         }
     }
 
-    /// The banner asks for what Tasket needs. The extension is for those who file tasks
-    /// from a page, so the Integrations view offers it and the banner does not.
-    fn in_banner(self) -> bool {
-        self != Self::Extension
-    }
-
-    fn not_set_up(self, outdated: bool) -> &'static str {
-        match (self, outdated) {
+    /// What the banner says while the part is not set up. The banner asks for what Tasket
+    /// needs. The extension is for those who file tasks from a page, so the Integrations
+    /// view offers it and the banner does not.
+    fn banner_text(self, outdated: bool) -> Option<&'static str> {
+        Some(match (self, outdated) {
             (Self::Service, false) => "The server at login is not set up yet.",
             (Self::Service, true) => "The server runs another version of Tasket than this app.",
             (Self::ClaudeCode, false) => "Tasket is not set up for Claude Code yet.",
@@ -165,8 +162,8 @@ impl Part {
             }
             (Self::Codex, false) => "Tasket is not set up for Codex yet.",
             (Self::Codex, true) => "Codex has Tasket's entries, but not as this app writes them.",
-            (Self::Extension, _) => "Chrome is not set up to install Tasket's extension yet.",
-        }
+            (Self::Extension, _) => return None,
+        })
     }
 
     fn check_args(self) -> Vec<&'static str> {
@@ -582,15 +579,16 @@ impl State {
         let mut any = false;
         for part in PARTS {
             let section = self.section(part);
-            if !part.in_banner() || !section.wants_setup() || section.is_applying() {
+            if !section.wants_setup() || section.is_applying() {
                 continue;
             }
+            let Some(says) = part.banner_text(section.is_outdated()) else {
+                continue;
+            };
             any = true;
             banner = banner.push(
                 row![
-                    text(part.not_set_up(section.is_outdated()))
-                        .size(14)
-                        .style(text::warning),
+                    text(says).size(14).style(text::warning),
                     space::horizontal(),
                     button(text(section.set_up_label()).size(14))
                         .style(button::secondary)
