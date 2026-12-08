@@ -11,13 +11,24 @@ import type { ProjectPatch } from "@/api/ProjectPatch";
 import type { Task } from "@/api/Task";
 import { installComponentReader, READER_ARGS } from "@/lib/components";
 import { errorText, type Filed, type Replies, type Request, type Site } from "@/lib/messages";
+import { pinsOf, sitePattern, type Pin } from "@/lib/pins";
 import { crop } from "@/lib/screenshot";
 import { call, pair, type Connection } from "@/lib/server";
-import { connection, lastTarget, setConnection, setLastTarget } from "@/lib/settings";
+import {
+  connection,
+  lastTarget,
+  pinnedSites,
+  setConnection,
+  setLastTarget,
+  setPinnedSites,
+} from "@/lib/settings";
 import { addressing, choices, preferred } from "@/lib/targets";
 
-/** All a page's picker may ask: the rest is for the extension's own pages. */
-const FROM_PAGES: Request["type"][] = ["site", "file"];
+/** All a page's picker and pins may ask: the rest is for the extension's own pages. */
+const FROM_PAGES: Request["type"][] = ["site", "file", "pins"];
+/** The id the pins script is registered under. */
+const PINS = "tasket-pins";
+let pinning = Promise.resolve();
 
 export default defineBackground(() => {
   // Chrome installs the released extension at a start without asking, so the options
@@ -26,7 +37,17 @@ export default defineBackground(() => {
     if (reason === "install" && !(await connection())) {
       await browser.runtime.openOptionsPage();
     }
+    // An update takes the pins out of the open tabs, and maybe the registration with them.
+    await registerPins().catch(() => undefined);
+    await showPins(await pinnedSites());
   });
+  // The user grants a site from the panel's switch, or takes it back in Chrome's settings.
+  // A grant may be broader than a site, `<all_urls>` from Chrome's site access menu.
+  browser.permissions.onAdded.addListener(async () => {
+    await registerPins().catch(() => undefined);
+    await showPins(await pinnedSites());
+  });
+  browser.permissions.onRemoved.addListener(() => void registerPins());
   browser.runtime.onMessage.addListener((request: Request, sender, sendResponse) => {
     answer(request, sender).then(
       (value) => sendResponse({ ok: true, value }),
@@ -84,6 +105,16 @@ async function answer(
       }
       return file(await paired(), sender.tab, request);
     }
+    case "pins":
+      if (!sender.url) {
+        throw new Error("only a page has pins");
+      }
+      return pins(sender.url);
+    case "pin-site":
+      // In the order the panel asks: its "off" after a refusal comes after its "on".
+      pinning = pinning.catch(() => undefined).then(() => pinSite(request.url, request.on));
+      await pinning;
+      return null;
   }
 }
 
@@ -108,13 +139,98 @@ async function site(server: Connection, url: string): Promise<Site> {
   ]);
   const project = found[0] ?? null;
   const target = preferred(choices(agents, project), await lastTarget(url));
-  return { project, projects, agents, target };
+  const pins = (await grantedSites()).includes(sitePattern(url));
+  return { project, projects, agents, target, pins };
 }
 
 /** The tasks filed from this page, newest first. */
 async function pageTasks(server: Connection, url: string): Promise<Task[]> {
   const tasks = await call<Task[]>(server, "GET", `/tasks?page=${encodeURIComponent(url)}`);
   return tasks.sort((a, b) => b.created_at - a.created_at).slice(0, 5);
+}
+
+/** None, which stops the page's pins, when the site is off or nothing is paired. */
+async function pins(url: string): Promise<Pin[] | null> {
+  const server = await connection();
+  if (!server || !(await grantedSites()).includes(sitePattern(url))) {
+    return null;
+  }
+  const query = `page=${encodeURIComponent(url)}&open=true`;
+  return pinsOf(await call<Task[]>(server, "GET", `/tasks?${query}`));
+}
+
+/**
+ * Pins for the page's site, on or off. On takes effect once the user grants the site,
+ * which the panel asks for: here, or later through `permissions.onAdded`.
+ */
+async function pinSite(url: string, on: boolean): Promise<void> {
+  if (!/^https?:/.test(url)) {
+    throw new Error("pins are for web pages");
+  }
+  const pattern = sitePattern(url);
+  const sites = new Set(await pinnedSites());
+  if (on) {
+    sites.add(pattern);
+  } else {
+    sites.delete(pattern);
+  }
+  await setPinnedSites([...sites]);
+  if (on) {
+    await registerPins();
+    await showPins([pattern]);
+    return;
+  }
+  for (const tab of await browser.tabs.query({ url: pattern })) {
+    if (tab.id !== undefined) {
+      await browser.tabs.sendMessage(tab.id, { type: "pins-off" }).catch(() => undefined);
+    }
+  }
+  await registerPins();
+  // Chrome refuses to take back a host the manifest requires, as the e2e build does.
+  await browser.permissions.remove({ origins: [pattern] }).catch(() => undefined);
+}
+
+/** The sites switched on that the user has granted. */
+async function grantedSites(): Promise<string[]> {
+  const sites = await pinnedSites();
+  const granted = await Promise.all(
+    sites.map((site) => browser.permissions.contains({ origins: [site] })),
+  );
+  return sites.filter((_, index) => granted[index]);
+}
+
+let registering = Promise.resolve();
+
+/**
+ * The pins script, for the pages of those sites that load from now on. One at a time: two
+ * at once would both register the script's id, and the second fail.
+ */
+function registerPins(): Promise<void> {
+  registering = registering.catch(() => undefined).then(register);
+  return registering;
+}
+
+async function register(): Promise<void> {
+  const sites = await grantedSites();
+  await browser.scripting.unregisterContentScripts({ ids: [PINS] }).catch(() => undefined);
+  if (sites.length > 0) {
+    await browser.scripting.registerContentScripts([
+      { id: PINS, matches: sites, js: ["/pins.js"], runAt: "document_idle" },
+    ]);
+  }
+}
+
+/** The pins script in the tabs open on these sites, which it is granted, now. */
+async function showPins(sites: string[]): Promise<void> {
+  const granted = new Set(await grantedSites());
+  for (const site of sites.filter((site) => granted.has(site))) {
+    for (const tab of await browser.tabs.query({ url: site })) {
+      if (tab.id === undefined) continue;
+      await browser.scripting
+        .executeScript({ target: { tabId: tab.id }, files: ["/pins.js"] })
+        .catch(() => undefined);
+    }
+  }
 }
 
 async function map(server: Connection, url: string, name: string): Promise<Project> {

@@ -3,7 +3,14 @@
 // throwaway Tasket server and the extension's e2e build (`pnpm e2e`); the tasket binary
 // comes from `cargo build`, or TASKET_BIN.
 
-import { chromium, expect, test, type BrowserContext, type Worker } from "@playwright/test";
+import {
+  chromium,
+  expect,
+  test,
+  type BrowserContext,
+  type Page,
+  type Worker,
+} from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -381,4 +388,170 @@ test("Shift+click picks several elements, and a drag picks a region", async ({},
   // The page saw none of it: the form was not submitted, no text was selected.
   expect(await page.evaluate(() => (window as any).saved)).toBe(0);
   expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+});
+
+interface Badge {
+  text: string;
+  status: string;
+  x: number;
+  y: number;
+  width: number;
+}
+
+/** The pins' badges, read through their closed shadow root as DevTools reads it. */
+async function badges(page: Page): Promise<Badge[]> {
+  type Node = {
+    nodeId: number;
+    localName?: string;
+    nodeValue?: string;
+    attributes?: string[];
+    children?: Node[];
+    shadowRoots?: Node[];
+  };
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as {
+      root: Node;
+    };
+    const found: Badge[] = [];
+    const walk = async (node: Node, inPins: boolean): Promise<void> => {
+      const attributes = new Map<string, string>();
+      for (let i = 0; i + 1 < (node.attributes ?? []).length; i += 2) {
+        attributes.set(node.attributes![i]!, node.attributes![i + 1]!);
+      }
+      const [kind, status] = (attributes.get("class") ?? "").split(" ");
+      if (inPins && kind === "pin") {
+        // A badge that is not drawn has no box.
+        const box = (await cdp
+          .send("DOM.getBoxModel", { nodeId: node.nodeId })
+          .catch(() => null)) as { model: { border: number[] } } | null;
+        if (!box) return;
+        const [left, top, right] = box.model.border as [number, number, number];
+        const text = node.children?.[0]?.nodeValue ?? "";
+        found.push({ text, status: status ?? "", x: left, y: top, width: right - left });
+      }
+      const inside = inPins || node.localName === "tasket-pins";
+      for (const child of [...(node.shadowRoots ?? []), ...(node.children ?? [])]) {
+        await walk(child, inside);
+      }
+    };
+    await walk(root, false);
+    return found;
+  } finally {
+    await cdp.detach();
+  }
+}
+
+test("pins show a page's open tasks on it and follow them", async () => {
+  const worker = await serviceWorker();
+  const extension = `chrome-extension://${new URL(worker.url()).host}`;
+  await pair(extension);
+  const agent = await api("POST", "/agents/register", {
+    client: "claude-code",
+    session_key: "e2e-pins",
+    cwd: "/work/shop-web",
+    project: "shop-web",
+  });
+  const url = `${shopUrl}/pins`;
+  const filed = await api("POST", "/tasks", {
+    body: "Round the corners",
+    source: "browser",
+    assignee: agent.name,
+    context: {
+      page: { url },
+      element: { selector: "button.css-1x2y3z-SaveButton", tag: "button" },
+    },
+  });
+  const page = await context.newPage();
+  await page.goto(url);
+  const tabId = await tabOf(worker, url);
+  const save = (await page.getByRole("button", { name: "Save..." }).boundingBox())!;
+  const pinned = async (status: string) => {
+    await expect
+      .poll(async () => (await badges(page)).map(({ text, status }) => `${text} ${status}`), {
+        timeout: 10_000,
+      })
+      .toEqual([`#${filed.id} ${status}`]);
+  };
+
+  // Switched on in the panel: Chrome would ask the user for the site; the e2e build has it.
+  const popup = await context.newPage();
+  await popup.goto(`${extension}/popup.html?tab=${tabId}`);
+  await popup.locator("#pins").check();
+  await page.bringToFront();
+  await pinned("queued");
+  // Over the button's top right corner.
+  const [badge] = await badges(page);
+  expect(Math.abs(badge!.x + badge!.width - (save.x + save.width + 12))).toBeLessThan(2);
+  expect(Math.abs(badge!.y - (save.y - 9))).toBeLessThan(2);
+
+  // The badge follows the task, and comes back with the page.
+  await api("POST", "/tasks/next", { agent: agent.id, task: filed.id });
+  await pinned("in_progress");
+  await page.reload();
+  await pinned("in_progress");
+
+  // A screenshot the picker takes is of the page alone.
+  await popup.reload();
+  await expect(popup.locator("#pins")).toBeChecked();
+  const mine = popup.locator("#target option", { hasText: agent.name });
+  await popup.selectOption("#target", (await mine.getAttribute("value"))!);
+  await popup.getByRole("button", { name: "Pick element" }).click();
+  await page.bringToFront();
+  await expect.poll(() => page.evaluate(() => !!document.querySelector("tasket-picker"))).toBe(
+    true,
+  );
+  // Under the badge, on the button's corner: the badge takes no click, the button is picked.
+  await page.mouse.move(save.x + save.width - 3, save.y + 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.type("Make it green");
+  await page.keyboard.press("Control+Enter");
+  const shot = async () =>
+    (await api<{ id: number; title: string }[]>("GET", "/tasks")).find(
+      (task) => task.title === "Make it green",
+    );
+  await expect.poll(shot, { timeout: 15_000 }).toBeTruthy();
+  const { task, attachments } = await api("GET", `/tasks/${(await shot())!.id}`);
+  expect(task.context.element.text).toBe("Save...");
+  const png = Buffer.from(await api<ArrayBuffer>("GET", `/attachments/${attachments[0].id}`));
+  // Where the badge sits, 32 px into the crop: the page's white, not the badge's grey.
+  const pixel = await page.evaluate(
+    async ([data, x, y]) => {
+      const image = await createImageBitmap(await (await fetch(data)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(x, y, 1, 1).data];
+    },
+    [`data:image/png;base64,${png.toString("base64")}`, Math.round(save.width + 32), 28] as const,
+  );
+  expect(pixel).toEqual([255, 255, 255, 255]);
+  // The task just filed has a pin of its own, beside the other on the same button.
+  await expect.poll(async () => (await badges(page)).length, { timeout: 10_000 }).toBe(2);
+  const [first, second] = (await badges(page)).sort((a, b) => a.x - b.x);
+  expect(first!.x + first!.width).toBeLessThanOrEqual(second!.x);
+  expect(second!.y).toBe(first!.y);
+
+  // Done tasks have none; switched off, the page has no pins.
+  await api("POST", `/tasks/${filed.id}/complete`, { summary: "Rounded", by: agent.id });
+  await expect.poll(async () => (await badges(page)).length, { timeout: 10_000 }).toBe(1);
+  // An element the page hides takes its badges with it, and brings them back.
+  const display = (value: string) =>
+    page.evaluate((value) => {
+      document.querySelector<HTMLElement>("button.css-1x2y3z-SaveButton")!.style.display = value;
+    }, value);
+  await display("none");
+  await expect.poll(async () => (await badges(page)).length).toBe(0);
+  await display("");
+  await expect.poll(async () => (await badges(page)).length).toBe(1);
+  const again = await context.newPage();
+  await again.goto(`${extension}/popup.html?tab=${tabId}`);
+  await again.locator("#pins").uncheck();
+  await expect
+    .poll(() => page.evaluate(() => !!document.querySelector("tasket-pins")))
+    .toBe(false);
+  await page.reload();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => !!document.querySelector("tasket-pins"))).toBe(false);
 });

@@ -513,6 +513,8 @@ needs field X" for the agent in the backend repo.
    picks a region of the page for the screenshot (Phase 5).
 3. **File.** A comment box opens next to the element with the agent preselected. Ctrl+Enter
    files the task.
+4. **Pins.** Switched on per site in the panel, the open tasks filed from a page show on it
+   as badges by their elements, and follow the tasks' status (Phase 5).
 
 ### Captured context
 
@@ -1288,7 +1290,28 @@ session registers, shows its name in its status line and chains tasks.
     then `Region:`. The app's task view lists them.
   - An e2e test Shift+clicks Cancel, clicks Save and checks both and the crop around
     them, then drags a region and checks it and a crop of its size.
-- Pins: open tasks shown as badges on the page, updated live.
+- Pins: open tasks shown as badges on the page, updated live. Built on 2026-12-08:
+  - The panel's "Show open tasks on this site" asks Chrome for the site's host, every
+    port of it, through `optional_host_permissions`: the extension holds no host but the
+    server's until the user switches pins on. The background keeps the sites switched on,
+    registers the pins script for those granted with `scripting.registerContentScripts`,
+    and puts it into their open tabs. It does so again when Chrome grants a site, as the
+    panel may close while Chrome asks, and after an update of the extension.
+  - The script asks the background for the page's pins every three seconds while the page
+    is in view; the background asks the server for the open tasks of the page that asks,
+    by its URL as Chrome reports it, so a page learns only of its own tasks. A pin is the
+    task's number, status, agent, title and selectors: no comment, no capture.
+  - A badge sits on the top right corner of each element a task is about, grey while
+    queued, amber in progress, red with a question; several on one element sit side by
+    side. Badges take no pointer events, so the page's clicks and the picker's reach the
+    element under them. A task about a region alone has none.
+  - The background answers a page of a site that is not switched on, or no longer
+    granted, with no pins, and its script stops.
+  - The badges step aside while the picker takes its screenshot.
+  - An e2e test files a task about the Save button, switches pins on in the panel and
+    finds the badge on the button's corner, amber once the agent claims the task, again
+    after a reload, gone from the picker's screenshot, and gone when the task is done or
+    the pins are switched off. It reads the closed shadow root over CDP.
 - A Firefox build.
 
 Done when: an element picked on a dev build carries file and line for both the host element

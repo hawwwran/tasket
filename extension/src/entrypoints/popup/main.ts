@@ -3,18 +3,11 @@
 
 import { browser } from "#imports";
 import type { Task } from "@/api/Task";
-import type { TaskStatus } from "@/api/TaskStatus";
 import { h, show } from "@/lib/dom";
 import { ask, errorText, type Site } from "@/lib/messages";
+import { sitePattern } from "@/lib/pins";
+import { STATUS } from "@/lib/status";
 import { choices, sameTarget } from "@/lib/targets";
-
-const STATUS: Record<TaskStatus, string> = {
-  queued: "queued",
-  in_progress: "in progress",
-  blocked: "question for you",
-  done: "done",
-  cancelled: "cancelled",
-};
 
 const app = document.getElementById("app")!;
 
@@ -76,9 +69,31 @@ function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
     site.project ? projectLine(site) : projectQuestion(url, site),
     h("label", {}, h("h2", {}, "For"), target),
     pick,
+    pinSwitch(url, site, fail),
     problem,
     recent(tasks),
   );
+}
+
+/** Pins on this site: the open tasks filed from a page, as badges on it. */
+function pinSwitch(url: string, site: Site, fail: (error: unknown) => void): HTMLElement {
+  const box = h("input", { type: "checkbox", id: "pins", checked: site.pins });
+  box.addEventListener("change", () => {
+    const on = box.checked;
+    // Asked in the click, the only place Chrome asks the user for a site. The panel may
+    // close while Chrome asks; the background sets the pins up once the site is granted.
+    const granted = on
+      ? browser.permissions.request({ origins: [sitePattern(url)] })
+      : Promise.resolve(true);
+    ask({ type: "pin-site", url, on }).catch(fail);
+    const refused = (error?: unknown) => {
+      box.checked = false;
+      ask({ type: "pin-site", url, on: false }).catch(fail);
+      if (error !== undefined) fail(error);
+    };
+    granted.then((yes) => yes || refused(), refused);
+  });
+  return h("label", { className: "check" }, box, "Show open tasks on this site");
 }
 
 function projectLine(site: Site): HTMLElement {

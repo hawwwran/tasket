@@ -1,5 +1,5 @@
-// What the extension keeps: the connection to the server, and per site the target the
-// user last filed for.
+// What the extension keeps: the connection to the server, per site the target the user
+// last filed for, and the sites the user switched pins on for.
 
 import { browser } from "#imports";
 import type { Target } from "./messages";
@@ -26,6 +26,16 @@ export async function lastTarget(url: string): Promise<Target | null> {
 
 export async function setLastTarget(url: string, target: Target): Promise<void> {
   await browser.storage.local.set({ [siteKey(url)]: target });
+}
+
+/** Match patterns, as `sitePattern` makes them. */
+export async function pinnedSites(): Promise<string[]> {
+  const stored = await browser.storage.local.get("pinnedSites");
+  return (stored.pinnedSites as string[] | undefined) ?? [];
+}
+
+export async function setPinnedSites(sites: string[]): Promise<void> {
+  await browser.storage.local.set({ pinnedSites: sites });
 }
 
 function siteKey(url: string): string {

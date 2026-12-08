@@ -7,6 +7,7 @@ import { defineUnlistedScript } from "#imports";
 import type { Rect } from "@/api/Rect";
 import { capture, shortName } from "@/lib/capture";
 import { ask, errorText, type Site, type Target } from "@/lib/messages";
+import { screenshotting } from "@/lib/pins";
 import { choices, sameTarget } from "@/lib/targets";
 
 /** Set while a picker runs in this page, so a second click does not start another. */
@@ -157,8 +158,9 @@ class Picker {
   private readonly onMove = (event: MouseEvent): void => {
     if (this.state !== "picking") return;
     const target = document.elementFromPoint(event.clientX, event.clientY);
-    // Not this picker, nor the toast an earlier one leaves for a few seconds.
-    if (target && target.localName !== "tasket-picker" && target !== this.current) {
+    // Not this picker, nor the toast an earlier one leaves for a few seconds, nor the pins.
+    const ours = ["tasket-picker", "tasket-pins"];
+    if (target && !ours.includes(target.localName) && target !== this.current) {
       this.current = target;
       this.redraw();
     }
@@ -410,10 +412,12 @@ class Picker {
     const captured = capture(elements, this.region && inViewport(inView(this.region)));
     // The screenshot is of the page alone.
     this.host.style.display = "none";
+    screenshotting(true);
     await frames(2);
     try {
       const filed = await ask({ type: "file", comment, target, capture: captured });
       this.host.style.display = "";
+      screenshotting(false);
       const whom = target.kind === "agent" ? ` for ${target.name}` : "";
       const gone = this.picked.length - elements.length;
       const notes = [
@@ -424,6 +428,7 @@ class Picker {
       this.stop(`Filed #${filed.task.id}${whom}${note}`);
     } catch (error) {
       this.host.style.display = "";
+      screenshotting(false);
       this.state = "composing";
       form.querySelector("button")!.disabled = false;
       this.problem(errorText(error));

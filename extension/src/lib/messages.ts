@@ -1,11 +1,12 @@
-// What the popup, the options page and the picker ask the service worker, which alone
-// holds the token and talks to the Tasket server.
+// What the popup, the options page, the picker and the pins ask the service worker, which
+// alone holds the token and talks to the Tasket server.
 
 import { browser } from "#imports";
 import type { AgentView } from "@/api/AgentView";
 import type { Capture } from "@/api/Capture";
 import type { Project } from "@/api/Project";
 import type { Task } from "@/api/Task";
+import type { Pin } from "./pins";
 
 /** Who a task is for. */
 export type Target =
@@ -29,6 +30,8 @@ export interface Site {
   agents: AgentView[];
   /** The one last used for this site, else the first that fits. */
   target: Target;
+  /** Whether the site shows pins: switched on, and granted. */
+  pins: boolean;
 }
 
 export interface Filed {
@@ -47,7 +50,11 @@ export type Request =
   | { type: "map"; url: string; project: string }
   | { type: "choose"; url: string; target: Target }
   | { type: "pick"; tabId: number }
-  | { type: "file"; comment: string; target: Target; capture: Capture };
+  | { type: "file"; comment: string; target: Target; capture: Capture }
+  /** The pins of the page that asks; it names no page, so it learns only of its own. */
+  | { type: "pins" }
+  /** Pins on or off for the page's site; on once the user grants the extension the site. */
+  | { type: "pin-site"; url: string; on: boolean };
 
 export interface Replies {
   status: Status;
@@ -59,6 +66,9 @@ export interface Replies {
   choose: null;
   pick: null;
   file: Filed;
+  /** None when pins are off for the page's site. */
+  pins: Pin[] | null;
+  "pin-site": null;
 }
 
 export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };

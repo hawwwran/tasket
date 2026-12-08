@@ -19,6 +19,8 @@ export default defineConfig({
     ...(mode === "release" ? release() : {}),
     description: "File a task for a coding agent from an element on a page.",
     permissions: ["activeTab", "scripting", "storage"],
+    // Pins, for the sites the user switches them on for, one at a time.
+    optional_host_permissions: ["http://*/*", "https://*/*"],
     host_permissions: [
       // The Tasket server; Chrome's match patterns cover every port.
       "http://127.0.0.1/*",
