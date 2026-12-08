@@ -1,4 +1,5 @@
-//! Sets one top-level member of a JSON object, leaving the rest of the text as it is.
+//! Sets or removes one top-level member of a JSON object, leaving the rest of the text as
+//! it is.
 //!
 //! The user edits `settings.json` by hand and Claude Code keeps its key order.
 //! serde_json without its `preserve_order` feature sorts keys on output, and that
@@ -10,15 +11,7 @@ use serde_json::{Map, Value};
 /// `text` (a JSON object, or empty) with member `key` set to `value`. An existing
 /// member keeps its place; a new one goes last.
 pub(crate) fn set_member(text: &str, key: &str, value: &Value) -> Result<String, String> {
-    let mut expected = if text.trim().is_empty() {
-        Map::new()
-    } else {
-        match serde_json::from_str(text) {
-            Ok(Value::Object(map)) => map,
-            Ok(_) => return Err("not a JSON object".into()),
-            Err(err) => return Err(format!("not valid JSON: {err}")),
-        }
-    };
+    let mut expected = object(text)?.unwrap_or_default();
     expected.insert(key.to_owned(), value.clone());
 
     let edited = if text.trim().is_empty() {
@@ -37,16 +30,61 @@ pub(crate) fn set_member(text: &str, key: &str, value: &Value) -> Result<String,
     }
 }
 
-/// The value of top-level member `key`, if the object has one.
-pub(crate) fn member(text: &str, key: &str) -> Result<Option<Value>, String> {
+/// `text` (a JSON object, or empty) without member `key`, every copy of it: serde_json
+/// reads the last of duplicates, so an earlier one would take its place.
+pub(crate) fn remove_member(text: &str, key: &str) -> Result<String, String> {
+    let Some(mut expected) = object(text)? else {
+        return Ok(text.to_owned());
+    };
+    expected.remove(key);
+    let mut edited = text.to_owned();
+    while let Some(layout) = scan(&edited, key).filter(|layout| layout.found.is_some()) {
+        edited = without(&edited, &layout, key);
+    }
+    match serde_json::from_str(&edited) {
+        Ok(Value::Object(map)) if map == expected => Ok(edited),
+        _ => Err("could not edit the file without changing other members".into()),
+    }
+}
+
+/// The object in `text`; `None` for empty text.
+fn object(text: &str) -> Result<Option<Map<String, Value>>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
     match serde_json::from_str(text) {
-        Ok(Value::Object(mut map)) => Ok(map.remove(key)),
+        Ok(Value::Object(map)) => Ok(Some(map)),
         Ok(_) => Err("not a JSON object".into()),
         Err(err) => Err(format!("not valid JSON: {err}")),
     }
+}
+
+/// `text` without the last copy of member `key`, which `layout` found. The member goes
+/// with the comma after it, so the next one takes over its line; the last member goes
+/// with the comma before it.
+fn without(text: &str, layout: &Layout, key: &str) -> String {
+    let at = layout
+        .members
+        .iter()
+        .rposition(|member| member.name == key)
+        .expect("scan found the member");
+    let (start, end) = match (layout.members.get(at + 1), at.checked_sub(1)) {
+        (Some(next), _) => (layout.members[at].key_start, next.key_start),
+        (None, Some(before)) => (
+            layout.members[before].value_end,
+            layout.members[at].value_end,
+        ),
+        // The only member: what is left is an empty object.
+        (None, None) => {
+            return format!("{}{{}}{}", &text[..layout.open], &text[layout.close + 1..]);
+        }
+    };
+    format!("{}{}", &text[..start], &text[end..])
+}
+
+/// The value of top-level member `key`, if the object has one.
+pub(crate) fn member(text: &str, key: &str) -> Result<Option<Value>, String> {
+    Ok(object(text)?.and_then(|mut map| map.remove(key)))
 }
 
 fn edit(text: &str, key: &str, value: &Value) -> Result<String, String> {
@@ -102,6 +140,13 @@ struct Layout {
     /// The whitespace before the first key, when that key starts its own line; `None`
     /// for an object written on one line.
     indent: Option<String>,
+    members: Vec<Member>,
+}
+
+struct Member {
+    name: String,
+    key_start: usize,
+    value_end: usize,
 }
 
 /// Finds the members of the top-level object. `text` is valid JSON, checked before.
@@ -119,6 +164,7 @@ fn scan(text: &str, key: &str) -> Option<Layout> {
         found: None,
         last_end: None,
         indent: None,
+        members: Vec::new(),
     };
     loop {
         at = skip_ws(bytes, at);
@@ -143,6 +189,11 @@ fn scan(text: &str, key: &str) -> Option<Layout> {
             layout.found = Some((value_start, at));
         }
         layout.last_end = Some(at);
+        layout.members.push(Member {
+            name,
+            key_start,
+            value_end: at,
+        });
         at = skip_ws(bytes, at);
         match bytes.get(at) {
             Some(b',') => at += 1,
@@ -332,5 +383,42 @@ mod tests {
             member("{\"statusLine\": 2}", "statusLine"),
             Ok(Some(json!(2)))
         );
+        assert!(remove_member("[1]", "statusLine").is_err());
+    }
+
+    #[test]
+    fn removes_a_member_and_keeps_everything_else() {
+        let first = "{\n  \"statusLine\": {\"command\": \"x\"},\n  \"model\": \"opus\"\n}\n";
+        assert_eq!(
+            remove_member(first, "statusLine").unwrap(),
+            "{\n  \"model\": \"opus\"\n}\n"
+        );
+        let middle =
+            "{\n  \"a\": 1,\n  \"statusLine\": {\n    \"command\": \"x\"\n  },\n  \"b\": 2\n}";
+        assert_eq!(
+            remove_member(middle, "statusLine").unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": 2\n}"
+        );
+        let last = "{\r\n  \"a\": 1,\r\n  \"statusLine\": 2\r\n}\r\n";
+        assert_eq!(
+            remove_member(last, "statusLine").unwrap(),
+            "{\r\n  \"a\": 1\r\n}\r\n"
+        );
+        let only = "{\n  \"statusLine\": 2\n}\n";
+        assert_eq!(remove_member(only, "statusLine").unwrap(), "{}\n");
+        assert_eq!(
+            remove_member("{\"a\": 1, \"statusLine\": 2}", "statusLine").unwrap(),
+            "{\"a\": 1}"
+        );
+    }
+
+    #[test]
+    fn removing_leaves_no_copy_and_nothing_to_remove_changes_nothing() {
+        let twice = "{\"statusLine\": 1, \"a\": 1, \"statusLine\": 2}";
+        assert_eq!(remove_member(twice, "statusLine").unwrap(), "{\"a\": 1}");
+        let none = "{\n  \"a\": 1\n}\n";
+        assert_eq!(remove_member(none, "statusLine").unwrap(), none);
+        assert_eq!(remove_member("", "statusLine").unwrap(), "");
+        assert_eq!(remove_member(" {} ", "statusLine").unwrap(), " {} ");
     }
 }

@@ -34,7 +34,7 @@ use std::path::PathBuf;
 pub use binaries::{TasketBinary, resolve_claude};
 pub use claude_cli::{ClaudeCli, SystemClaude};
 pub use config_dirs::{ConfigDir, detect_config_dirs};
-pub use plan::{ApplyError, Change, InstallOptions, Plan, Skip, plan};
+pub use plan::{ApplyError, Change, InstallOptions, Plan, Skip, plan, removal};
 pub use plugin::{FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
 pub use report::{
     ClaudeCodeReport, DirReport, InstalledPlugin, MarketplaceState, PluginState, Report, Setup,

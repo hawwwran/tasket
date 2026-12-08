@@ -83,6 +83,8 @@ enum Command {
     /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
     /// set up where.
     Install(install::Install),
+    /// Take Tasket out of Claude Code: the plugin and the status line.
+    Uninstall(install::Uninstall),
     /// Start the server at login, with a systemd user unit.
     Service(service::Service),
 }
@@ -92,6 +94,7 @@ fn main() -> ExitCode {
     let outcome = match cli.command {
         // These need no server and have exit codes of their own.
         Command::Install(install) => install::run(install),
+        Command::Uninstall(uninstall) => install::uninstall(uninstall),
         Command::Service(service) => service::run(service),
         Command::Serve {
             port,
@@ -170,6 +173,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         | Command::Hook { .. }
         | Command::Statusline
         | Command::Install(_)
+        | Command::Uninstall(_)
         | Command::Service(_) => unreachable!("main and run handle these"),
     }
 }

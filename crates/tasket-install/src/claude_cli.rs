@@ -61,6 +61,15 @@ impl ClaudeCli for SystemClaude {
             Some(path) => command.env(CONFIG_ENV, path),
             None => command.env_remove(CONFIG_ENV),
         };
+        // In the config dir, or the home it is in until claude creates it, no project's
+        // settings take part, wherever tasket runs: they would show in the lists, and a
+        // marketplace remove changes every scope.
+        let quiet = [Some(dir.path()), dir.path().parent()]
+            .into_iter()
+            .flatten();
+        if let Some(cwd) = quiet.into_iter().find(|path| path.is_dir()) {
+            command.current_dir(cwd);
+        }
         let shown = || shown(dir, args);
         let output = command
             .output()

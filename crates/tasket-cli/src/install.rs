@@ -1,6 +1,8 @@
-//! `tasket install`: sets up the Claude Code plugin and status line (plan section 10),
-//! showing every change first and making them only once the user agrees.
+//! `tasket install` and `tasket uninstall`: set up the Claude Code plugin and status line
+//! (plan section 10), or take them out again, showing every change first and making them
+//! only once the user agrees.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,7 +10,7 @@ use anyhow::{Context, bail};
 use clap::{ArgGroup, Args, ValueEnum};
 use tasket_install::{
     Change, ClaudeCli, ConfigDir, InstallOptions, Plan, Setup, Skip, SystemClaude, TasketBinary,
-    check, detect_config_dirs, plan,
+    check, detect_config_dirs, plan, removal,
 };
 use tasket_types::paths::DataDir;
 
@@ -42,6 +44,20 @@ pub(crate) struct Install {
     yes: bool,
 }
 
+#[derive(Args)]
+pub(crate) struct Uninstall {
+    target: Target,
+    /// Show what Uninstall would change, and change nothing.
+    #[arg(long, conflicts_with = "yes")]
+    dry_run: bool,
+    /// Print the dry run as JSON, for the desktop app.
+    #[arg(long, requires = "dry_run")]
+    json: bool,
+    /// Apply the changes without asking.
+    #[arg(long)]
+    yes: bool,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Target {
     /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
@@ -49,46 +65,92 @@ enum Target {
     ClaudeCode,
 }
 
-pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
-    // The same source as `DataDir`'s default, so `HOME` moves both unless
-    // `TASKET_DATA_DIR` is set.
-    let home = directories::BaseDirs::new()
-        .map(|dirs| dirs.home_dir().to_owned())
-        .context("no home directory to find Claude Code's config in")?;
-    let data = DataDir::locate().context("no home directory to keep Tasket's data in")?;
-    // Claude Code keeps the marketplace's path, which must not depend on where it runs.
-    let data = DataDir::at(std::path::absolute(data.path()).context("resolving the data dir")?);
-    let exe = std::env::current_exe().ok();
-    let tasket = TasketBinary::from_env(exe.as_deref());
-    let claude = SystemClaude::from_env(&home);
-    let claude = claude.as_ref().map(|claude| claude as &dyn ClaudeCli);
-    let dirs = match &args.config_dir {
-        Some(dir) => {
-            let dir = std::path::absolute(dir).context("resolving --config-dir")?;
-            let dir = ConfigDir::new(dir, &home);
-            // A mistyped dir would become a new, empty account. `~/.claude` is the
-            // default account's even before claude has created it.
-            if !dir.is_default() && !dir.path().is_dir() {
-                bail!("{} is not a directory", dir.path().display());
+/// What install and uninstall look at.
+struct Machine {
+    home: PathBuf,
+    data: DataDir,
+    exe: Option<PathBuf>,
+    tasket: TasketBinary,
+    claude: Option<SystemClaude>,
+    dirs: Vec<ConfigDir>,
+    path_var: Option<OsString>,
+}
+
+impl Machine {
+    /// `config_dir` limits it to that Claude Code config dir.
+    fn find(config_dir: Option<&Path>) -> anyhow::Result<Self> {
+        // The same source as `DataDir`'s default, so `HOME` moves both unless
+        // `TASKET_DATA_DIR` is set.
+        let home = directories::BaseDirs::new()
+            .map(|dirs| dirs.home_dir().to_owned())
+            .context("no home directory to find Claude Code's config in")?;
+        let data = DataDir::locate().context("no home directory to keep Tasket's data in")?;
+        // Claude Code keeps the marketplace's path, which must not depend on where it runs.
+        let data = DataDir::at(std::path::absolute(data.path()).context("resolving the data dir")?);
+        let exe = std::env::current_exe().ok();
+        let dirs = match config_dir {
+            Some(dir) => {
+                let dir = std::path::absolute(dir).context("resolving --config-dir")?;
+                let dir = ConfigDir::new(dir, &home);
+                // A mistyped dir would become a new, empty account. `~/.claude` is the
+                // default account's even before claude has created it.
+                if !dir.is_default() && !dir.path().is_dir() {
+                    bail!("{} is not a directory", dir.path().display());
+                }
+                vec![dir]
             }
-            vec![dir]
+            None => detect_config_dirs(&home).context("looking for Claude Code config dirs")?,
+        };
+        Ok(Self {
+            tasket: TasketBinary::from_env(exe.as_deref()),
+            claude: SystemClaude::from_env(&home),
+            path_var: std::env::var_os("PATH"),
+            home,
+            data,
+            exe,
+            dirs,
+        })
+    }
+
+    fn claude(&self) -> Option<&dyn ClaudeCli> {
+        self.claude.as_ref().map(|claude| claude as &dyn ClaudeCli)
+    }
+
+    fn setup(&self) -> Setup<'_> {
+        Setup {
+            home: &self.home,
+            data_dir: self.data.path(),
+            version: VERSION,
+            tasket: &self.tasket,
+            dirs: &self.dirs,
+            claude: self.claude(),
+            path_var: self.path_var.as_deref(),
         }
-        None => detect_config_dirs(&home).context("looking for Claude Code config dirs")?,
-    };
-    let path_var = std::env::var_os("PATH");
-    let setup = Setup {
-        home: &home,
-        data_dir: data.path(),
-        version: VERSION,
-        tasket: &tasket,
-        dirs: &dirs,
-        claude,
-        path_var: path_var.as_deref(),
-    };
+    }
+
+    /// Makes the changes, or says how far they got.
+    fn apply(&self, planned: &Plan) -> anyhow::Result<()> {
+        if let Err(failed) = planned.apply(self.claude()) {
+            bail!(
+                "made {} of {} changes; change {} failed: {}",
+                failed.done,
+                planned.changes.len(),
+                failed.done + 1,
+                failed.error
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
+    let machine = Machine::find(args.config_dir.as_deref())?;
+    let (home, tasket) = (&machine.home, &machine.tasket);
+    let setup = machine.setup();
     let report = check(&setup);
     let mismatch = tasket
         .path()
-        .zip(tasket.mismatched_version(exe.as_deref(), VERSION));
+        .zip(tasket.mismatched_version(machine.exe.as_deref(), VERSION));
 
     if args.check {
         let set_up = mismatch.is_none() && report.claude_code.is_set_up(VERSION);
@@ -133,7 +195,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         if args.json {
             say!("{}", serde_json::to_string(&planned.summary(&report))?);
         } else {
-            show(&planned, &home);
+            show(&planned, home);
             match shortfall {
                 Some(why) => say!("{why}."),
                 None if planned.is_empty() => say!("Nothing to do."),
@@ -142,7 +204,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         }
         return Ok(dry_run_status(shortfall.is_some()));
     }
-    show(&planned, &home);
+    show(&planned, home);
     if planned.is_empty() {
         if let Some(why) = shortfall {
             bail!("nothing changed: {why}");
@@ -161,18 +223,11 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
     if writes_plugin {
         // Created here, with the data dir's own permissions, before the plugin files
         // would create it as a plain parent dir.
+        let data = &machine.data;
         data.create()
             .with_context(|| format!("creating {}", data.path().display()))?;
     }
-    if let Err(failed) = planned.apply(claude) {
-        bail!(
-            "made {} of {} changes; change {} failed: {}",
-            failed.done,
-            planned.changes.len(),
-            failed.done + 1,
-            failed.error
-        );
-    }
+    machine.apply(&planned)?;
     if let Some(why) = shortfall {
         bail!("made the {} changes, but {why}", planned.changes.len());
     }
@@ -187,7 +242,57 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// A dry run exits as the install would: with 1 when Tasket would stay not set up.
+pub(crate) fn uninstall(args: Uninstall) -> anyhow::Result<ExitCode> {
+    let Target::ClaudeCode = args.target;
+    // Every config dir: they share the plugin's files and may share a settings.json.
+    let machine = Machine::find(None)?;
+    let setup = machine.setup();
+    let report = check(&setup);
+    let removing = removal(&report);
+    let shortfall = removing.shortfall(&report);
+    if args.dry_run {
+        if args.json {
+            say!("{}", serde_json::to_string(&removing.summary(&report))?);
+        } else {
+            show(&removing, &machine.home);
+            match shortfall {
+                Some(why) => say!("{why}."),
+                None if removing.is_empty() => say!("Nothing to remove."),
+                None => {}
+            }
+        }
+        return Ok(dry_run_status(shortfall.is_some()));
+    }
+    show(&removing, &machine.home);
+    if removing.is_empty() {
+        if let Some(why) = shortfall {
+            bail!("nothing changed: {why}");
+        }
+        say!("Nothing to remove.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !output::agreed("Apply these changes?", args.yes)? {
+        say!("Nothing changed.");
+        return Ok(ExitCode::FAILURE);
+    }
+    machine.apply(&removing)?;
+    let made = removing.changes.len();
+    if let Some(why) = shortfall {
+        bail!("made the {made} changes, but {why}");
+    }
+    let after = check(&setup);
+    let again = removal(&after);
+    if !again.is_empty() || again.shortfall(&after).is_some() {
+        bail!(
+            "made the {made} changes, but Tasket is still in Claude Code; see tasket install --check"
+        );
+    }
+    say!("Done. Restart the Claude Code sessions that are open, or run /reload-plugins in them.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A dry run exits as the real run would: with 1 when Tasket would stay not set up, or for
+/// Uninstall, when part of it would stay.
 pub(crate) fn dry_run_status(falls_short: bool) -> ExitCode {
     if falls_short {
         ExitCode::FAILURE
@@ -249,5 +354,19 @@ mod tests {
         assert!(!parses(&["--dry-run"]));
         assert!(!parses(&["claude-code", "--dry-run", "--yes"]));
         assert!(!parses(&["claude-code", "--json"]));
+    }
+
+    #[test]
+    fn uninstall_takes_a_target_and_json_only_for_a_dry_run() {
+        let parses =
+            |args: &[&str]| Cli::try_parse_from(["tasket", "uninstall"].iter().chain(args)).is_ok();
+        assert!(parses(&["claude-code"]));
+        assert!(parses(&["claude-code", "--yes"]));
+        assert!(!parses(&["claude-code", "--config-dir", "/tmp/x"]));
+        assert!(parses(&["claude-code", "--dry-run", "--json"]));
+        assert!(!parses(&[]));
+        assert!(!parses(&["--dry-run"]));
+        assert!(!parses(&["claude-code", "--json"]));
+        assert!(!parses(&["claude-code", "--dry-run", "--yes"]));
     }
 }

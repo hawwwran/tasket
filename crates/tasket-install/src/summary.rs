@@ -1,8 +1,9 @@
 //! The JSON the CLI prints for the desktop app: `tasket install --check --json`,
-//! `tasket install <client> --dry-run --json`, `tasket service status --json` and
-//! `tasket service install --dry-run --json`. The app reads it from the host's `tasket`
-//! rather than running the checks itself, as inside the Flatpak it sees neither
-//! `~/.claude*`, `claude` nor the host's systemd (plan, Phase 3b).
+//! `tasket install <client> --dry-run --json`, `tasket uninstall <client> --dry-run
+//! --json`, `tasket service status --json` and `tasket service install --dry-run --json`.
+//! The app reads it from the host's `tasket` rather than running the checks itself, as
+//! inside the Flatpak it sees neither `~/.claude*`, `claude` nor the host's systemd (plan,
+//! Phase 3b).
 
 use serde::{Deserialize, Serialize};
 
@@ -25,14 +26,15 @@ pub struct ClientSummary {
     pub lines: Vec<String>,
 }
 
-/// What Install, or the service's install, would do.
+/// What Install, Uninstall or the service's install would do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSummary {
-    /// What Install changes, in order.
+    /// What it changes, in order.
     pub changes: Vec<String>,
     /// What it leaves alone, and why.
     pub skipped: Vec<SkippedSummary>,
-    /// Why Tasket stays not set up after the changes, when it does.
+    /// Why Tasket stays not set up after the changes, when it does; for Uninstall, why
+    /// part of it stays.
     pub shortfall: Option<String>,
 }
 

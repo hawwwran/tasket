@@ -1,4 +1,5 @@
-//! Install: the changes a [`Report`] calls for, described before any is made.
+//! Install, and its reverse: the changes a [`Report`] calls for, described before any is
+//! made.
 
 use std::fs;
 use std::io;
@@ -26,8 +27,10 @@ pub struct InstallOptions {
 pub struct Plan {
     /// In the order they are applied.
     pub changes: Vec<Change>,
-    /// What Install leaves alone, and why.
+    /// What the plan leaves alone, and why.
     pub skipped: Vec<Skip>,
+    /// Takes Tasket out of Claude Code, from [`removal`].
+    pub removes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +67,22 @@ pub enum Change {
         old: Option<Value>,
         new: Value,
     },
+    UninstallPlugin {
+        config_dir: ConfigDir,
+    },
+    RemoveMarketplace {
+        config_dir: ConfigDir,
+    },
+    /// Removes Tasket's `statusLine` entry, the one the check saw.
+    RemoveStatusLine {
+        settings: PathBuf,
+        dirs: Vec<PathBuf>,
+        old: Value,
+    },
+    /// Removes the marketplace dir with the plugin's files.
+    RemovePluginFiles {
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +90,7 @@ pub enum Change {
 pub enum Skip {
     /// No lasting `tasket` for the files to call: nothing is installed.
     NoTasket(TasketBinary),
-    /// No `claude` to install the plugin with.
+    /// No `claude` to install or uninstall the plugin with.
     NoClaude,
     /// No Claude Code config dir: `claude` has not been run yet.
     NoConfigDir,
@@ -157,6 +176,80 @@ pub fn plan(report: &Report, options: InstallOptions) -> Plan {
     plan
 }
 
+/// What takes Tasket out of Claude Code: the plugin and its marketplace from each config
+/// dir, Tasket's status line, and the plugin's files. Another tool's status line and a
+/// marketplace named `tasket` from elsewhere are not Tasket's and stay.
+///
+/// The report covers every config dir: they share the plugin's files, and may share a
+/// `settings.json` through a symlink. The files stay while a dir is left alone.
+pub fn removal(report: &Report) -> Plan {
+    let mut plan = Plan {
+        removes: true,
+        ..Plan::default()
+    };
+    let cc = &report.claude_code;
+    if cc.claude.is_none() {
+        if !cc.dirs.is_empty() {
+            plan.skipped.push(Skip::NoClaude);
+        }
+    } else {
+        for dir in &cc.dirs {
+            let config_dir = &dir.dir;
+            let reason = match (&dir.marketplace, &dir.plugin) {
+                (MarketplaceState::Elsewhere { .. }, _) => continue,
+                (MarketplaceState::Unknown { reason }, _)
+                | (_, PluginState::Unknown { reason }) => reason,
+                (marketplace, plugin) => {
+                    if matches!(plugin, PluginState::Installed(_)) {
+                        plan.changes.push(Change::UninstallPlugin {
+                            config_dir: config_dir.clone(),
+                        });
+                    }
+                    if *marketplace == MarketplaceState::Added {
+                        plan.changes.push(Change::RemoveMarketplace {
+                            config_dir: config_dir.clone(),
+                        });
+                    }
+                    continue;
+                }
+            };
+            plan.skipped.push(Skip::Unknown {
+                config_dir: config_dir.clone(),
+                reason: reason.clone(),
+            });
+        }
+    }
+    for line in &cc.status_lines {
+        match (&line.state, &line.entry) {
+            (StatusLineState::SetUp { .. } | StatusLineState::Broken { .. }, Some(entry)) => {
+                plan.changes.push(Change::RemoveStatusLine {
+                    settings: line.settings.clone(),
+                    dirs: line.dirs.clone(),
+                    old: entry.clone(),
+                });
+            }
+            (StatusLineState::Unreadable { reason }, _) => {
+                plan.skipped.push(Skip::SettingsUnreadable {
+                    settings: line.settings.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    let dir_left = plan
+        .skipped
+        .iter()
+        .any(|skip| matches!(skip, Skip::NoClaude | Skip::Unknown { .. }));
+    // The check compares the files only against a lasting tasket, so the dir is looked at.
+    if !dir_left && cc.plugin_dir.exists() {
+        plan.changes.push(Change::RemovePluginFiles {
+            dir: cc.plugin_dir.clone(),
+        });
+    }
+    plan
+}
+
 fn plugin_changes(dir: &DirReport, report: &Report, tasket: &Path, plan: &mut Plan) {
     let config_dir = &dir.dir;
     let skip_unknown = |reason: &String| Skip::Unknown {
@@ -224,8 +317,13 @@ impl Plan {
 
     /// Why Tasket stays not set up once the plan is applied, as far as can be told before:
     /// a part it leaves alone, or nothing to change while `report` finds it not set up.
+    /// For a removal: why part of Tasket stays.
     pub fn shortfall(&self, report: &Report) -> Option<&'static str> {
-        if self.skipped.iter().any(Skip::is_blocking) {
+        let blocked = self.skipped.iter().any(Skip::is_blocking);
+        if self.removes {
+            return blocked.then_some("Tasket is not removed from what is left alone");
+        }
+        if blocked {
             Some("Tasket is not set up for what is left alone")
         } else if self.is_empty() && !report.claude_code.is_set_up(&report.version) {
             // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
@@ -326,6 +424,30 @@ impl Change {
                 }
                 line
             }
+            Self::UninstallPlugin { config_dir } => format!(
+                "{}: uninstall the plugin: {}",
+                tilde(config_dir.path(), home),
+                commands(config_dir)
+            ),
+            Self::RemoveMarketplace { config_dir } => format!(
+                "{}: remove the plugin's marketplace: {}",
+                tilde(config_dir.path(), home),
+                commands(config_dir)
+            ),
+            Self::RemoveStatusLine { settings, dirs, .. } => {
+                let dirs: Vec<String> = dirs.iter().map(|dir| tilde(dir, home)).collect();
+                format!(
+                    "{} ({}): remove Tasket's status line",
+                    tilde(settings, home),
+                    dirs.join(", ")
+                )
+            }
+            Self::RemovePluginFiles { dir } => {
+                format!(
+                    "remove the Claude Code plugin's files in {}",
+                    tilde(dir, home)
+                )
+            }
         }
     }
 
@@ -338,11 +460,20 @@ impl Change {
             } => plugin::write(dir, &plugin::render(tasket, version)),
             Self::SetStatusLine {
                 settings, old, new, ..
-            } => set_status_line(settings, old.as_ref(), new),
+            } => edit_status_line(settings, old.as_ref(), Some(new)),
+            Self::RemoveStatusLine { settings, old, .. } => {
+                edit_status_line(settings, Some(old), None)
+            }
+            Self::RemovePluginFiles { dir } => match fs::remove_dir_all(dir) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => Err(crate::io_error(dir)(err)),
+                _ => Ok(()),
+            },
             Self::AddMarketplace { config_dir, .. }
             | Self::InstallPlugin { config_dir }
             | Self::UpdatePlugin { config_dir, .. }
-            | Self::EnablePlugin { config_dir } => {
+            | Self::EnablePlugin { config_dir }
+            | Self::UninstallPlugin { config_dir }
+            | Self::RemoveMarketplace { config_dir } => {
                 let claude = claude.ok_or(InstallError::NoClaude)?;
                 for args in self.claude_args() {
                     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -374,7 +505,17 @@ impl Change {
             Self::EnablePlugin { .. } => {
                 vec![args(&["plugin", "enable", PLUGIN_ID, "--scope", "user"])]
             }
-            Self::WritePluginFiles { .. } | Self::SetStatusLine { .. } => Vec::new(),
+            Self::UninstallPlugin { .. } => {
+                vec![args(&["plugin", "uninstall", PLUGIN_ID, "--scope", "user"])]
+            }
+            // With --scope it only drops the declaration and the marketplace stays known.
+            Self::RemoveMarketplace { .. } => {
+                vec![args(&["plugin", "marketplace", "remove", MARKETPLACE_NAME])]
+            }
+            Self::WritePluginFiles { .. }
+            | Self::SetStatusLine { .. }
+            | Self::RemoveStatusLine { .. }
+            | Self::RemovePluginFiles { .. } => Vec::new(),
         }
     }
 }
@@ -418,7 +559,8 @@ impl Skip {
     }
 }
 
-fn set_status_line(settings: &Path, old: Option<&Value>, new: &Value) -> Result<()> {
+/// Sets the entry to `new`, or removes it, if it is still `old`.
+fn edit_status_line(settings: &Path, old: Option<&Value>, new: Option<&Value>) -> Result<()> {
     let text = match fs::read_to_string(settings) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
@@ -439,6 +581,10 @@ fn set_status_line(settings: &Path, old: Option<&Value>, new: &Value) -> Result<
             "the status line changed since the check; check again".into(),
         ));
     }
-    let edited = json_edit::set_member(&text, status_line::KEY, new).map_err(settings_error)?;
+    let edited = match new {
+        Some(new) => json_edit::set_member(&text, status_line::KEY, new),
+        None => json_edit::remove_member(&text, status_line::KEY),
+    }
+    .map_err(settings_error)?;
     write_atomic(settings, edited.as_bytes()).map_err(crate::io_error(settings))
 }

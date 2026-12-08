@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tasket_install::{
     Change, ClaudeCli, ConfigDir, FilesState, InstallError, InstallOptions, PLUGIN_ID, Plan,
     PluginState, Report, Setup, Skip, StatusLineState, TasketBinary, check, detect_config_dirs,
-    plan,
+    plan, removal,
 };
 
 const VERSION: &str = "0.1.0";
@@ -114,6 +114,14 @@ impl ClaudeCli for FakeClaude {
             }
             ["plugin", "enable", "tasket@tasket", "--scope", "user"] => {
                 state.plugin.as_mut().unwrap().1 = true;
+                String::new()
+            }
+            ["plugin", "uninstall", "tasket@tasket", "--scope", "user"] => {
+                state.plugin.take().expect("installed");
+                String::new()
+            }
+            ["plugin", "marketplace", "remove", "tasket"] => {
+                state.marketplace.take().expect("added");
                 String::new()
             }
             other => panic!("unexpected claude command {other:?}"),
@@ -506,5 +514,126 @@ fn a_moved_tasket_rewrites_the_files_and_refreshes_the_plugin() {
         run_check(&machine, &claude, VERSION)
             .claude_code
             .is_set_up(VERSION)
+    );
+}
+
+#[test]
+fn removal_takes_back_what_install_did() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    )
+    .apply(Some(&claude))
+    .unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+
+    let removing = removal(&report);
+
+    assert!(removing.skipped.is_empty(), "{:?}", removing.skipped);
+    assert_eq!(removing.shortfall(&report), None);
+    let home = machine.home.display();
+    let uninstall = |env: &str| {
+        format!("uninstall the plugin: `{env}claude plugin uninstall tasket@tasket --scope user`")
+    };
+    let remove = |env: &str| {
+        format!("remove the plugin's marketplace: `{env}claude plugin marketplace remove tasket`")
+    };
+    let personal_env = format!("CLAUDE_CONFIG_DIR={home}/.claude-personal ");
+    assert_eq!(
+        descriptions(&removing, &machine.home),
+        [
+            format!("~/.claude: {}", uninstall("")),
+            format!("~/.claude: {}", remove("")),
+            format!("~/.claude-personal: {}", uninstall(&personal_env)),
+            format!("~/.claude-personal: {}", remove(&personal_env)),
+            "~/.claude/settings.json (~/.claude, ~/.claude-personal): remove Tasket's status line"
+                .to_owned(),
+            "remove the Claude Code plugin's files in ~/.local/share/tasket/integrations/claude-code"
+                .to_owned(),
+        ]
+    );
+
+    removing.apply(Some(&claude)).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(machine.home.join(".claude/settings.json")).unwrap(),
+        SETTINGS,
+        "the settings are as before the install"
+    );
+    let link = machine.home.join(".claude-personal/settings.json");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!machine.data.join("integrations/claude-code").exists());
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(
+        after
+            .claude_code
+            .dirs
+            .iter()
+            .all(|dir| dir.plugin == PluginState::Missing)
+    );
+    assert!(removal(&after).is_empty());
+}
+
+#[test]
+fn removal_leaves_what_is_not_tasket_s_and_what_cannot_be_read() {
+    let other = "{\n  \"statusLine\": {\"type\": \"command\", \"command\": \"ccline\"}\n}\n";
+    let machine = machine(other);
+    let claude = FakeClaude {
+        fail_for: Some(machine.home.join(".claude-personal")),
+        ..FakeClaude::default()
+    };
+    // A checkout's marketplace, as while developing Tasket.
+    claude.dirs.borrow_mut().insert(
+        machine.home.join(".claude"),
+        DirState {
+            marketplace: Some(PathBuf::from("/src/tasket/integrations/claude-code")),
+            plugin: None,
+        },
+    );
+    let report = run_check(&machine, &claude, VERSION);
+
+    let removing = removal(&report);
+
+    assert!(removing.is_empty(), "{:?}", removing.changes);
+    assert!(matches!(
+        &removing.skipped[..],
+        [Skip::Unknown { config_dir, .. }] if config_dir.path().ends_with(".claude-personal")
+    ));
+    assert_eq!(
+        removing.shortfall(&report),
+        Some("Tasket is not removed from what is left alone")
+    );
+}
+
+#[test]
+fn the_plugin_files_stay_while_a_config_dir_is_left_alone() {
+    let machine = machine(SETTINGS);
+    let claude = FakeClaude::default();
+    plan(
+        &run_check(&machine, &claude, VERSION),
+        InstallOptions::default(),
+    )
+    .apply(Some(&claude))
+    .unwrap();
+    let is_file_removal = |change: &Change| matches!(change, Change::RemovePluginFiles { .. });
+
+    // A dir whose plugin state cannot be read.
+    let failing = FakeClaude {
+        dirs: RefCell::new(claude.dirs.borrow().clone()),
+        fail_for: Some(machine.home.join(".claude-personal")),
+        ..FakeClaude::default()
+    };
+    let left = removal(&run_check(&machine, &failing, VERSION));
+    assert!(
+        !left.changes.iter().any(is_file_removal),
+        "{:?}",
+        left.changes
     );
 }
