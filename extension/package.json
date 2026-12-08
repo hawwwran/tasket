@@ -14,7 +14,8 @@
     "zip:firefox": "wxt zip -b firefox --mv3",
     "check": "wxt prepare && tsc --noEmit && tsc --noEmit -p e2e",
     "postinstall": "wxt prepare",
-    "e2e": "wxt build --mode e2e && playwright test"
+    "e2e": "wxt build --mode e2e && playwright test",
+    "icons": "node scripts/icons.cjs"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
