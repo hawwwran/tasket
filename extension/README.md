@@ -9,8 +9,18 @@ built with WXT.
     pnpm build
 
 In `chrome://extensions`, turn on Developer mode, click *Load unpacked* and pick
-`.output/chrome-mv3`. Then run `tasket pair` and type the port and code it shows into the
-extension's options page. The toolbar icon or Alt+Shift+T opens the panel.
+`.output/chrome-mv3`. Then run `tasket pair`, or click Pair under Chrome extension in the
+app's Integrations, and type the port and code it shows into the extension's options
+page. The toolbar icon or Alt+Shift+T opens the panel.
+
+## Released build
+
+`pnpm exec wxt build --mode release` builds what Chrome installs from hwnhub
+(`.output/chrome-mv3-release`): its manifest carries the public half of the signing key
+and the update URL, both from `release.json`, so it has the id `tasket extension install`
+tells Chrome to install. The release packs it with hwnhub's `lib/crx.py` and the private
+key, which lives outside the repository. A development build has no key, so it gets an id
+of its own and can sit beside the released one; each is paired on its own.
 
 ## Develop
 

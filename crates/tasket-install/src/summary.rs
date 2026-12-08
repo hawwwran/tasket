@@ -1,6 +1,7 @@
 //! The JSON the CLI prints for the desktop app: `tasket install --check --json`,
 //! `tasket install <client> --dry-run --json`, `tasket uninstall <client>|everything
-//! --dry-run --json`, `tasket service status --json` and `tasket service install --dry-run
+//! --dry-run --json`, `tasket service status --json`, `tasket service install --dry-run
+//! --json`, `tasket extension status --json` and `tasket extension install --dry-run
 //! --json`.
 //! The app reads it from the host's `tasket` rather than running the checks itself, as
 //! inside the Flatpak it sees neither `~/.claude*`, `claude` nor the host's systemd (plan,
@@ -49,6 +50,18 @@ pub struct SkippedSummary {
     pub blocking: bool,
     /// Another tool's status line, which `--replace-status-line` replaces.
     pub status_line_taken: bool,
+}
+
+/// Whether Chrome is told to install the released extension: `tasket extension status
+/// --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSummary {
+    /// Chrome is on this machine.
+    pub present: bool,
+    /// The file that tells Chrome is in place.
+    pub set_up: bool,
+    /// What `tasket extension status` prints.
+    pub lines: Vec<String>,
 }
 
 /// Whether the server starts at login.

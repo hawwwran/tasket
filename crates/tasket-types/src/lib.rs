@@ -48,3 +48,25 @@ pub const DEFAULT_PORT: u16 = 7787;
 
 /// The desktop app's id: its Wayland app id, `.desktop` file and icon name.
 pub const APP_ID: &str = "com.hawwwran.tasket";
+
+/// The released browser extension's id, which the key it is signed with gives it, so a
+/// pairing outlives updates (plan, Phase 3b). `extension/release.json` holds the key's
+/// public half; the development build has no key and another id.
+pub const EXTENSION_ID: &str = "fkhengkdpbohahkncljcfggaegpphmbe";
+
+/// Where Chrome gets the released extension and its updates: hwnhub's channel. Like the
+/// id, it never changes once a version is out.
+pub const EXTENSION_UPDATE_URL: &str =
+    "https://hawwwran.github.io/hwnhub/chrome/com.hawwwran.tasket/updates.xml";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_extension_build_names_the_same_id_and_update_url() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension/release.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let release: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(release["id"], super::EXTENSION_ID);
+        assert_eq!(release["update_url"], super::EXTENSION_UPDATE_URL);
+    }
+}

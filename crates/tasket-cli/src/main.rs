@@ -1,6 +1,7 @@
 //! The `tasket` command (plan section 8, CLI).
 
 mod bridge;
+mod extension;
 mod hooks;
 mod install;
 mod open;
@@ -89,6 +90,8 @@ enum Command {
     Uninstall(install::Uninstall),
     /// Start the server at login, with a systemd user unit.
     Service(service::Service),
+    /// Have Chrome install the browser extension and keep it up to date.
+    Extension(extension::Extension),
 }
 
 fn main() -> ExitCode {
@@ -98,6 +101,7 @@ fn main() -> ExitCode {
         Command::Install(install) => install::run(install),
         Command::Uninstall(uninstall) => install::uninstall(uninstall),
         Command::Service(service) => service::run(service),
+        Command::Extension(extension) => extension::run(extension),
         Command::Serve {
             port,
             no_notifications,
@@ -176,7 +180,8 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         | Command::Statusline
         | Command::Install(_)
         | Command::Uninstall(_)
-        | Command::Service(_) => unreachable!("main and run handle these"),
+        | Command::Service(_)
+        | Command::Extension(_) => unreachable!("main and run handle these"),
     }
 }
 

@@ -1,5 +1,5 @@
-// Pairing: the user runs `tasket pair`, which shows the port and a code, and types both
-// here. The server answers with a token of this extension's own.
+// Pairing: the Tasket app (Integrations) or `tasket pair` shows the port and a code, and
+// the user types both here. The server answers with a token of this extension's own.
 
 import { h, show } from "@/lib/dom";
 import { ask, errorText, type Status } from "@/lib/messages";
@@ -81,7 +81,8 @@ function render(status: Status): void {
     h(
       "p",
       { className: "muted" },
-      "Run tasket pair in a terminal, then type the port and code it shows.",
+      "In the Tasket app, open Integrations and click Pair under Chrome extension, or run " +
+        "tasket pair in a terminal. Then type the port and code it shows.",
     ),
     form,
   );

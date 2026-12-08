@@ -118,7 +118,6 @@ impl App {
     pub(crate) fn boot(data: DataDir, host: Result<Host, String>) -> (Self, Task<Message>) {
         let (id, opened) = open_window();
         let mut app = Self {
-            data,
             window: Some(id),
             reopening: false,
             mode: theme::Mode::None,
@@ -127,7 +126,8 @@ impl App {
             list: Screen::Queue,
             queue: queue::State::default(),
             agents: agents::State::default(),
-            integrations: integrations::State::new(host),
+            integrations: integrations::State::new(host, data.clone()),
+            data,
             task: None,
             connection: Connection::Connecting,
             drafts: HashMap::new(),

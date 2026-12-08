@@ -1,8 +1,9 @@
 //! `tasket uninstall everything`: takes Tasket off this computer, for the app's *Remove
 //! Tasket from this computer* (plan, Phase 3b), since removing a Flatpak runs no clean-up
-//! of its own. Claude Code goes first, so no hook or bridge starts the server again, then
-//! the service and a server a client started, then the `tasket` the app put on the host,
-//! and with --delete-data the data dir last.
+//! of its own. The Chrome extension's file goes first: it needs the password, and when
+//! the user does not give it nothing else has changed. Claude Code comes next, so no hook
+//! or bridge starts the server again, then the service and a server a client started,
+//! then the `tasket` the app put on the host, and with --delete-data the data dir last.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use tasket_types::paths::DataDir;
 
 use crate::install::{ClaudeCodeRemoval, dry_run_status};
 use crate::output::{self, say};
-use crate::service;
+use crate::{extension, service};
 
 pub(crate) struct Options {
     pub(crate) dry_run: bool,
@@ -26,6 +27,8 @@ pub(crate) struct Options {
 const LEFT_ALONE: &str = "Tasket is not removed from what is left alone";
 
 struct Removal {
+    /// None when the file could not be checked; that is left alone.
+    extension: Option<extension::Removal>,
     claude_code: ClaudeCodeRemoval,
     /// None when systemd cannot be read; that is left alone.
     service: Option<service::Removal>,
@@ -53,6 +56,17 @@ impl Removal {
             text,
             blocking: true,
             status_line_taken: false,
+        };
+        // Chrome keeps an extension whose file could not be checked; it calls a server that
+        // is gone, and nothing else depends on it.
+        let extension = match extension::Removal::find() {
+            Ok(extension) => Some(extension),
+            Err(err) => {
+                kept.push(blocking(format!(
+                    "the Chrome extension: not checked, {err:#}"
+                )));
+                None
+            }
         };
         // A service that could not be checked may still start a server; the rest goes all
         // the same.
@@ -137,6 +151,7 @@ impl Removal {
         };
 
         Ok(Self {
+            extension,
             claude_code,
             service,
             data_dir: data,
@@ -149,7 +164,12 @@ impl Removal {
 
     fn changes(&self) -> Vec<String> {
         let home = self.claude_code.home();
-        let mut changes = self.claude_code.summary().changes;
+        let mut changes: Vec<String> = self
+            .extension
+            .iter()
+            .flat_map(extension::Removal::changes)
+            .collect();
+        changes.extend(self.claude_code.summary().changes);
         if let Some(service) = &self.service {
             changes.extend(service.changes(home));
         }
@@ -186,6 +206,11 @@ impl Removal {
     /// never deleted while a server may still hold it. Gives back Claude Code's removal,
     /// to confirm it.
     fn apply(self) -> anyhow::Result<ClaudeCodeRemoval> {
+        if let Some(extension) = &self.extension {
+            extension
+                .apply()
+                .context("taking the extension out of Chrome")?;
+        }
         self.claude_code
             .apply()
             .context("taking Tasket out of Claude Code")?;

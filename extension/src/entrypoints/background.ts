@@ -19,6 +19,13 @@ import { addressing, choices, preferred } from "@/lib/targets";
 const FROM_PAGES: Request["type"][] = ["site", "file"];
 
 export default defineBackground(() => {
+  // Chrome installs the released extension at a start without asking, so the options
+  // page shows itself, to pair with the code the app or `tasket pair` shows.
+  browser.runtime.onInstalled.addListener(async ({ reason }) => {
+    if (reason === "install" && !(await connection())) {
+      await browser.runtime.openOptionsPage();
+    }
+  });
   browser.runtime.onMessage.addListener((request: Request, sender, sendResponse) => {
     answer(request, sender).then(
       (value) => sendResponse({ ok: true, value }),

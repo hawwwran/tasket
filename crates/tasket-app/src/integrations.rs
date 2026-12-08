@@ -1,32 +1,39 @@
 //! The integrations view (plan section 10, Integrations): whether the server starts at
-//! login and whether Tasket is set up for Claude Code, and setting either up. The host's
-//! `tasket` checks and installs, so the app does exactly what `tasket service install` and
-//! `tasket install` do in a terminal; the app shows the JSON they print. Below them,
-//! *Remove Tasket from this computer* runs `tasket uninstall everything` the same way.
+//! login, whether Tasket is set up for Claude Code and whether Chrome installs the
+//! extension, and setting each up. The host's `tasket` checks and installs, so the app
+//! does exactly what `tasket service install`, `tasket install` and `tasket extension
+//! install` do in a terminal; the app shows the JSON they print. The extension is then
+//! paired with a code from the server, as `tasket pair` shows it. Below them, *Remove
+//! Tasket from this computer* runs `tasket uninstall everything` the same way.
 //!
 //! After an update of the app the host's `tasket` is the new one while the service's
 //! server still runs the old: the app restarts it once by itself (plan, Phase 3b,
 //! Updates). A Claude Code plugin of the old version waits for the user, in the banner.
 
 use std::process::Output;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, checkbox, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Font, Length, Task};
-use tasket_install::{CheckSummary, PlanSummary, ServiceSummary};
-use tasket_types::APP_ID;
-use tasket_types::paths::in_flatpak;
+use tasket_install::{CheckSummary, ExtensionSummary, PlanSummary, ServiceSummary};
+use tasket_types::paths::{DataDir, in_flatpak};
+use tasket_types::{APP_ID, PairCode};
 
 use crate::app::{Message as AppMessage, Screen};
 use crate::host::{self, Host};
+use crate::link;
 use crate::ui::{PADDING, SPACING, heading, muted};
 
 #[derive(Debug)]
 pub(crate) struct State {
     /// The host's `tasket`, or why there is none.
     host: Result<Host, String>,
+    /// Where the server that gives pairing codes is found.
+    data: DataDir,
     service: Section,
     claude_code: Section,
+    extension: Section,
+    pairing: Pairing,
     replace_status_line: bool,
     /// The service's server of another version was restarted by the app, which it does
     /// once, so a restart that fails is not tried again and again.
@@ -40,14 +47,25 @@ pub(crate) struct State {
 
 pub(crate) type Run = u64;
 
+/// The latest code asked for: the server keeps only the newest, so an answer to an earlier
+/// request is dropped.
+#[derive(Debug)]
+enum Pairing {
+    None,
+    Asking(Run),
+    Code(PairCode, Instant),
+    Failed(String),
+}
+
 /// What can be set up, in the order the view shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     Service,
     ClaudeCode,
+    Extension,
 }
 
-const PARTS: [Part; 2] = [Part::Service, Part::ClaudeCode];
+const PARTS: [Part; 3] = [Part::Service, Part::ClaudeCode, Part::Extension];
 
 #[derive(Debug)]
 struct Section {
@@ -99,6 +117,9 @@ pub(crate) enum Message {
     ApplyRemoval,
     Removed(Result<String, String>),
     CloseRemoval,
+    /// Asks the server for a code that pairs the extension.
+    Pair,
+    Paired(Run, Result<PairCode, String>),
 }
 
 /// For a check and a dry run, which read a few files and ask systemd or `claude`.
@@ -113,7 +134,14 @@ impl Part {
         match self {
             Self::Service => "Server at login",
             Self::ClaudeCode => "Claude Code",
+            Self::Extension => "Chrome extension",
         }
+    }
+
+    /// The banner asks for what Tasket needs. The extension is for those who file tasks
+    /// from a page, so the Integrations view offers it and the banner does not.
+    fn in_banner(self) -> bool {
+        self != Self::Extension
     }
 
     fn not_set_up(self, outdated: bool) -> &'static str {
@@ -124,6 +152,7 @@ impl Part {
             (Self::ClaudeCode, true) => {
                 "Claude Code has Tasket's plugin of another version than this app."
             }
+            (Self::Extension, _) => "Chrome is not set up to install Tasket's extension yet.",
         }
     }
 
@@ -131,6 +160,7 @@ impl Part {
         match self {
             Self::Service => vec!["service", "status", "--json"],
             Self::ClaudeCode => vec!["install", "--check", "--json"],
+            Self::Extension => vec!["extension", "status", "--json"],
         }
     }
 
@@ -138,6 +168,7 @@ impl Part {
         let mut args = match self {
             Self::Service => vec!["service", "install"],
             Self::ClaudeCode => vec!["install", "claude-code"],
+            Self::Extension => vec!["extension", "install"],
         };
         args.extend_from_slice(extra);
         if self == Self::ClaudeCode && replace_status_line {
@@ -151,6 +182,7 @@ impl Part {
         Ok(match self {
             Self::Service => serde_json::from_slice::<ServiceSummary>(json)?.into(),
             Self::ClaudeCode => serde_json::from_slice::<CheckSummary>(json)?.into(),
+            Self::Extension => serde_json::from_slice::<ExtensionSummary>(json)?.into(),
         })
     }
 }
@@ -162,6 +194,17 @@ impl From<ServiceSummary> for Status {
             set_up: service.set_up,
             outdated: service.outdated,
             lines: service.lines,
+        }
+    }
+}
+
+impl From<ExtensionSummary> for Status {
+    fn from(extension: ExtensionSummary) -> Self {
+        Self {
+            present: extension.present,
+            set_up: extension.set_up,
+            outdated: false,
+            lines: extension.lines,
         }
     }
 }
@@ -210,11 +253,14 @@ impl Section {
 }
 
 impl State {
-    pub(crate) fn new(host: Result<Host, String>) -> Self {
+    pub(crate) fn new(host: Result<Host, String>, data: DataDir) -> Self {
         Self {
             host,
+            data,
             service: Section::new(),
             claude_code: Section::new(),
+            extension: Section::new(),
+            pairing: Pairing::None,
             replace_status_line: false,
             restarted_outdated: false,
             removal: Setup::Closed,
@@ -227,6 +273,7 @@ impl State {
         match part {
             Part::Service => &self.service,
             Part::ClaudeCode => &self.claude_code,
+            Part::Extension => &self.extension,
         }
     }
 
@@ -234,6 +281,7 @@ impl State {
         match part {
             Part::Service => &mut self.service,
             Part::ClaudeCode => &mut self.claude_code,
+            Part::Extension => &mut self.extension,
         }
     }
 
@@ -361,6 +409,21 @@ impl State {
                 }
                 return self.restart_outdated();
             }
+            Message::Pair => {
+                let run = self.next_run();
+                self.pairing = Pairing::Asking(run);
+                return Task::perform(link::pair_code(self.data.clone()), move |code| {
+                    AppMessage::Integrations(Message::Paired(run, code))
+                });
+            }
+            Message::Paired(run, code) => {
+                if matches!(self.pairing, Pairing::Asking(asking) if asking == run) {
+                    self.pairing = match code {
+                        Ok(code) => Pairing::Code(code, Instant::now()),
+                        Err(err) => Pairing::Failed(err),
+                    };
+                }
+            }
         }
         Task::none()
     }
@@ -481,7 +544,7 @@ impl State {
         let mut any = false;
         for part in PARTS {
             let section = self.section(part);
-            if !section.wants_setup() || section.is_applying() {
+            if !part.in_banner() || !section.wants_setup() || section.is_applying() {
                 continue;
             }
             any = true;
@@ -536,12 +599,12 @@ impl State {
             .push(heading("Remove Tasket from this computer"))
             .push(
                 text(if in_flatpak() {
-                    "Takes Tasket out of Claude Code, stops the server and its start at login, \
-                     and removes the tasket this app put on the computer. The app itself goes \
-                     after that."
+                    "Takes Tasket out of Chrome and Claude Code, stops the server and its \
+                     start at login, and removes the tasket this app put on the computer. The \
+                     app itself goes after that."
                 } else {
-                    "Takes Tasket out of Claude Code, and stops the server and its start at \
-                     login."
+                    "Takes Tasket out of Chrome and Claude Code, and stops the server and its \
+                     start at login."
                 })
                 .size(14),
             );
@@ -649,6 +712,11 @@ impl State {
         if !matches!(section.setup, Setup::Closed) {
             column = column.push(self.setup_view(part));
         }
+        // Pairing needs only the server: also for a development build loaded unpacked, in
+        // any browser, and when the check failed.
+        if part == Part::Extension {
+            column = column.push(self.pairing_view());
+        }
         // Space between the sections.
         column.push(space().height(SPACING)).into()
     }
@@ -705,6 +773,58 @@ impl State {
             }
         }
         panel.into()
+    }
+}
+
+impl State {
+    /// A code for the extension's options page, which opens by itself when Chrome installs
+    /// the extension. Also for a development build loaded unpacked.
+    fn pairing_view(&self) -> Element<'_, AppMessage> {
+        let asking = matches!(self.pairing, Pairing::Asking(_));
+        let pair = button(text("Pair").size(14))
+            .style(button::secondary)
+            .on_press_maybe((!asking).then_some(AppMessage::Integrations(Message::Pair)));
+        let mut column = Column::new().spacing(SPACING).push(
+            row![
+                text("Pair the extension with this computer's Tasket:").size(14),
+                pair
+            ]
+            .spacing(SPACING)
+            .align_y(Alignment::Center),
+        );
+        match &self.pairing {
+            Pairing::None | Pairing::Asking(_) => {}
+            // The view is drawn again at least every half minute.
+            Pairing::Code(code, issued)
+                if issued.elapsed() >= Duration::from_secs(code.expires_in) =>
+            {
+                column = column.push(muted("The code has expired: Pair gives a new one."));
+            }
+            Pairing::Code(code, _) => {
+                column = column
+                    .push(
+                        text(format!(
+                            "In the Tasket extension's options, enter port {} and code {}.",
+                            code.port, code.code
+                        ))
+                        .size(14),
+                    )
+                    .push(muted(format!(
+                        "Chrome opens the options when it installs the extension; later, \
+                         right-click Tasket's icon and choose Options. The code works once, \
+                         within {} minutes.",
+                        code.expires_in.div_ceil(60)
+                    )));
+            }
+            Pairing::Failed(err) => {
+                column = column.push(
+                    text(format!("No code: {}", sentence(err)))
+                        .size(14)
+                        .style(text::danger),
+                );
+            }
+        }
+        column.into()
     }
 }
 

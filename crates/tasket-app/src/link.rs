@@ -8,7 +8,7 @@ use iced::Subscription;
 use iced::futures::SinkExt;
 use tasket_client::{Client, StreamItem};
 use tasket_types::paths::DataDir;
-use tasket_types::{AgentQuery, EventId, ProjectQuery, TaskQuery};
+use tasket_types::{AgentQuery, EventId, PairCode, ProjectQuery, TaskQuery};
 
 use crate::model::Snapshot;
 
@@ -86,6 +86,11 @@ pub(crate) async fn load(data: DataDir) -> Result<Snapshot, String> {
         agents,
         projects,
     })
+}
+
+/// A code that pairs the browser extension, as `tasket pair` shows it.
+pub(crate) async fn pair_code(data: DataDir) -> Result<PairCode, String> {
+    connect(&data).await?.pair_code().await.map_err(text)
 }
 
 pub(crate) fn text(err: impl std::fmt::Display) -> String {

@@ -6,12 +6,14 @@
 use iced::{Theme, window};
 use iced_test::simulator;
 use tasket_client::StreamItem;
-use tasket_install::{CheckSummary, ClientSummary, PlanSummary, ServiceSummary, SkippedSummary};
+use tasket_install::{
+    CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary, SkippedSummary,
+};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, Element, Event, ImageType, Page, Project, Source, Task, TaskDetail, TaskStatus,
-    Turn,
+    CommentKind, Element, Event, ImageType, Page, PairCode, Project, Source, Task, TaskDetail,
+    TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen};
@@ -342,7 +344,8 @@ fn service_set_up() -> ServiceSummary {
     }
 }
 
-/// Boot checked the service in the first run and Claude Code in the second.
+/// Boot checked the service in the first run and Claude Code in the second. The third, of
+/// the extension, is left out: its section then shows nothing to set up.
 fn checked(app: &mut App, service: ServiceSummary, claude_code: CheckSummary) {
     let _ = app.update(integrations(integrations::Message::Checked(
         Part::Service,
@@ -417,16 +420,18 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
         "{messages:?}"
     );
 
-    // The restart failed, and the check after it, the third run, finds the same: the
+    // The restart failed, and the check after it, the fourth run, finds the same: the
     // banner offers it now, and the app does not try again by itself.
     let _ = app.update(integrations(integrations::Message::Applied(
         Part::Service,
         Err("the service did not start the server".into()),
     )));
+    let mut still = outdated_service();
+    still.lines[2] = "Server: run by the service, pid 4343, of version 0.0.9".into();
     let _ = app.update(integrations(integrations::Message::Checked(
         Part::Service,
-        3,
-        Ok(outdated_service().into()),
+        4,
+        Ok(still.into()),
     )));
     let mut ui = simulator(app.view(window::Id::unique()));
     assert!(
@@ -438,6 +443,7 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
     let mut ui = simulator(app.view(window::Id::unique()));
     for text in [
         "Set up by another version",
+        "Server: run by the service, pid 4343, of version 0.0.9",
         "The service did not start the server.",
         "Try again",
     ] {
@@ -445,11 +451,90 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
     }
 }
 
+fn extension(set_up: bool) -> ExtensionSummary {
+    let file = "File: /usr/share/google-chrome/extensions/fkhengkdpbohahkncljcfggaegpphmbe.json";
+    ExtensionSummary {
+        present: true,
+        set_up,
+        lines: vec![
+            "Chrome: /opt/google/chrome/chrome".into(),
+            if set_up {
+                file.into()
+            } else {
+                format!("{file}, not written")
+            },
+        ],
+    }
+}
+
+#[test]
+fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    let _ = app.update(integrations(integrations::Message::Checked(
+        Part::Extension,
+        3,
+        Ok(extension(false).into()),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("Chrome is not set up to install Tasket's extension yet.")
+            .is_err(),
+        "the extension is offered on the Integrations view only"
+    );
+    drop(ui);
+
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    let _ = app.update(integrations(integrations::Message::Checked(
+        Part::Extension,
+        3,
+        Ok(extension(true).into()),
+    )));
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(ui.find("Chrome extension").is_ok());
+    ui.click("Pair").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::Pair)]
+        ),
+        "{messages:?}"
+    );
+    let code = |code: &str| {
+        Ok(PairCode {
+            code: code.into(),
+            port: 7787,
+            expires_in: 300,
+        })
+    };
+    // Pair, clicked twice: the server keeps only the second code, the eighth run's, after
+    // boot's three checks and the screen's three.
+    let _ = app.update(integrations(integrations::Message::Pair));
+    let _ = app.update(integrations(integrations::Message::Pair));
+    let _ = app.update(integrations(integrations::Message::Paired(
+        8,
+        code("1234-5678"),
+    )));
+    let _ = app.update(integrations(integrations::Message::Paired(
+        7,
+        code("1111-1111"),
+    )));
+    let mut ui = simulator(app.view(window::Id::unique()));
+    assert!(
+        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
+            .is_ok()
+    );
+    keep(&mut ui, "pairing");
+}
+
 #[test]
 fn setting_up_shows_the_changes_before_making_them() {
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
-    // The dry run is the third run; coming to the screen checks both parts again.
+    // The dry run is the fourth run; coming to the screen checks every part again.
     let _ = app.update(integrations(integrations::Message::SetUp(Part::ClaudeCode)));
     let _ = app.update(Message::Show(Screen::Integrations));
     let plan = PlanSummary {
@@ -466,7 +551,7 @@ fn setting_up_shows_the_changes_before_making_them() {
     };
     let _ = app.update(integrations(integrations::Message::Planned(
         Part::ClaudeCode,
-        3,
+        4,
         Ok(plan),
     )));
     let mut ui = simulator(app.view(window::Id::unique()));
@@ -508,7 +593,7 @@ fn setting_up_shows_the_changes_before_making_them() {
 fn removing_tasket_shows_the_changes_then_only_a_way_out() {
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
-    // The dry run is the third run, before the screen's own checks.
+    // The dry run is the fourth run, before the screen's own checks.
     let _ = app.update(integrations(integrations::Message::Remove));
     let _ = app.update(Message::Show(Screen::Integrations));
     let plan = PlanSummary {
@@ -524,7 +609,7 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
         shortfall: None,
     };
     let _ = app.update(integrations(integrations::Message::RemovalPlanned(
-        3,
+        4,
         Ok(plan),
     )));
     let mut ui = simulator(app.view(window::Id::unique()));
