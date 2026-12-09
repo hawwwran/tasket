@@ -379,7 +379,8 @@ impl Store {
         Ok(task)
     }
 
-    /// The `next` tool: claims a task for the agent (plan section 6).
+    /// The `next` tool: claims a task for the agent (plan section 6), also one that holds
+    /// others, as an agent that hands tasks to workers does.
     pub fn claim(
         &mut self,
         agent: AgentId,
@@ -390,9 +391,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let agent = rows::get_agent(&tx, agent)?;
         acted(&tx, agent.id)?;
-        let claimed = if let Some(held) = rows::held_task(&tx, agent.id)? {
-            Err(Claim::Holding { task: held })
-        } else if agent.paused && !user_asked {
+        let claimed = if agent.paused && !user_asked {
             Err(Claim::Paused)
         } else {
             match task {
@@ -446,7 +445,8 @@ impl Store {
     }
 
     /// The agent's turn ended (Stop hook). Hands over its news, then its next task unless
-    /// its queue is paused or it still holds a task. After a turn that ended with a
+    /// its queue is paused or it still holds a task: one that holds several takes more with
+    /// `next` when it has room for them. After a turn that ended with a
     /// question to the user it hands over nothing, which would bury the question.
     pub fn agent_stop(&mut self, agent: AgentId, question: bool) -> Result<StopOutcome> {
         let mut out = Vec::new();

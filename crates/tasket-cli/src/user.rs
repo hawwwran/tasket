@@ -353,7 +353,7 @@ pub(crate) async fn set_paused(client: &Client, name: &str, paused: bool) -> any
     let agent = client.update_agent(agent.agent.id, &patch).await?.agent;
     if paused {
         say!(
-            "{} is paused: it finishes its current task and takes nothing new.",
+            "{} is paused: it finishes the tasks it holds and takes nothing new.",
             agent.name
         );
     } else {

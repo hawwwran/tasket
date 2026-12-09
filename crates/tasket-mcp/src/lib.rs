@@ -90,7 +90,9 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     at the start of a session to learn your agent name, then `set_note` with one line on what \
     you work on. Work on the tasks queued for you, whoever queued them, without asking first: \
     take them with `next` (with Tasket's hooks they also reach you when a turn ends). Finish \
-    each with `complete` and a one-line summary. \
+    each with `complete` and a one-line summary. You may hold several tasks at once, for \
+    example to hand each to a worker: `next` takes another while you hold some, and a turn's \
+    end brings one only while you hold none. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
     instead of waiting: the answer brings the task back to you. A question that belongs to no \
     task goes through `create` with question: true. The user's comments on the task you work \
@@ -184,7 +186,7 @@ impl<A: TasketApi> TasketTools<A> {
             ..AgentPatch::default()
         };
         reply(self.patch_me(&meta, patch).await.map(|_| {
-            "Your queue is paused: finish your current task; nothing new comes until it is \
+            "Your queue is paused: finish the tasks you hold; nothing new comes until it is \
              resumed."
                 .to_owned()
         }))
@@ -205,7 +207,8 @@ impl<A: TasketApi> TasketTools<A> {
 
     #[tool(
         description = "Take your next task: answered questions first, then your queue in \
-                       order. News from the user comes first, with or without a task. Says \
+                       order. Works while you hold other tasks too, as when you hand each to \
+                       a worker. News from the user comes first, with or without a task. Says \
                        when there is none, or when your queue is paused."
     )]
     async fn next(

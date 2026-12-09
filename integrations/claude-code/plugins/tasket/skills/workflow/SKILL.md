@@ -42,9 +42,21 @@ If the user answers you in the conversation instead, clarify the task with `upda
 
 Call `complete` with the task and a one-line summary of what you did.
 
+## Several tasks at once
+
+You may hold several tasks at once, for example when you hand each to a subagent or
+another worker:
+
+- Call `next` for each task a worker can take; the others stay in progress meanwhile.
+- Keep track of which worker has which task. When a worker is done, `complete` its task
+  with its own summary and call `next` again for that worker.
+- A turn's end hands you a task only while you hold none, so with tasks in progress you
+  call `next` yourself.
+- A question on one task (`comment` with `question: true`) leaves the others in progress.
+
 ## Pause and resume
 
-- When the user says "stop after this task" or the like, call `pause`. Finish the task
-  you are on; you get no new ones until you call `resume`, when the user says to carry on.
+- When the user says "stop after this task" or the like, call `pause`. Finish the tasks
+  you hold; you get no new ones until you call `resume`, when the user says to carry on.
 - While paused, when the user asks for one task, call `next` with `user_asked: true`, and
   with `task` when they name one ("do #17"). The queue stays paused.

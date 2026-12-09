@@ -71,7 +71,7 @@ enum Command {
     },
     /// Bring the desktop app's window forward, or start the app.
     Open,
-    /// Pause an agent's queue: it finishes its current task and takes nothing new.
+    /// Pause an agent's queue: it finishes the tasks it holds and takes nothing new.
     Pause { name: String },
     /// Resume an agent's queue.
     Resume { name: String },

@@ -51,6 +51,7 @@ Made by the user on 2026-12-09:
 | Decision | Detail |
 |---|---|
 | `tasket-probe` is **MIT OR Apache-2.0** | The crate that Rust desktop apps build in to pick widgets (Phase 8) is licensed apart from the rest of Tasket, which stays AGPL-3.0-only, so that any app can take it. It is for dev builds only: a release build holds nothing of it. |
+| Agents may hold several tasks | An agent that hands tasks to workers takes one for each with `next` and completes each on its own. The end of a turn still hands a task only to an agent that holds none (section 6). |
 
 ## 3. Stack
 
@@ -320,7 +321,12 @@ built-in `thread-name` item, if Tasket can name the thread.
   An answered question moves its task to the front of the agent's queue (section 7).
 - `next` with `task` claims that one task, from the agent's own queue or its project's
   pool, whatever the scope. Another agent's task has to be reassigned first.
-- **Pause.** Each agent's queue can be paused. A paused agent finishes its current task;
+- **Several at once.** An agent may hold several tasks in progress, as the user decided on
+  2026-12-09 for an agent that hands each to a worker of its own: `next` claims another
+  while it holds some. The Stop hook and the wake hand a task only to an agent that holds
+  none, so it takes more itself when a worker is free. The app and the status line show
+  its oldest claim as what it works on.
+- **Pause.** Each agent's queue can be paused. A paused agent finishes the tasks it holds;
   after that the Stop hook, wake and `next` hand it nothing new until it is resumed. Tasks
   filed for it meanwhile wait in its queue. When the user asks a paused agent for one
   task, the agent calls `next` with `user_asked: true`, and with `task` when the user named

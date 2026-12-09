@@ -238,11 +238,13 @@ impl Model {
         self.projects.iter().map(String::as_str)
     }
 
-    /// The task the agent works on.
+    /// The task the agent works on: of several, the one it claimed first, as the server
+    /// and the status line have it.
     pub(crate) fn current_task(&self, agent: AgentId) -> Option<&Task> {
         self.tasks
             .values()
-            .find(|task| task.assignee == Some(agent) && task.status == TaskStatus::InProgress)
+            .filter(|task| task.assignee == Some(agent) && task.status == TaskStatus::InProgress)
+            .min_by_key(|task| (task.claimed_at, task.id))
     }
 
     /// The first task of the agent that waits for the user's answer.

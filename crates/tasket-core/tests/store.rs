@@ -60,26 +60,33 @@ fn claims_follow_queue_order_and_never_repeat() {
         claimed_id(store.claim(paul.id, false, None).unwrap()),
         first
     );
-    // Still holding the first task: no second claim.
-    assert!(matches!(
-        store.claim(paul.id, false, None).unwrap(),
-        Claim::Holding { task } if task.id == first
-    ));
-    store
-        .complete(
-            first,
-            &Complete {
-                summary: "done".into(),
-                by: Some(paul.id),
-            },
-        )
-        .unwrap();
+    // An agent may hold several, as one that hands each to a worker does.
     assert_eq!(
         claimed_id(store.claim(paul.id, false, None).unwrap()),
         second
     );
+    assert!(matches!(
+        store.claim(paul.id, false, None).unwrap(),
+        Claim::Empty
+    ));
+    // Holding tasks, it is handed none at the end of a turn or woken for one.
+    let third = add(&mut store, "third", Some(&paul.name), None);
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
+    assert!(store.wake(paul.id).unwrap().task.is_none());
+    assert_eq!(store.agent(paul.id).unwrap().current.unwrap().id, first);
+    for done in [first, second] {
+        let summary = Complete {
+            summary: "done".into(),
+            by: Some(paul.id),
+        };
+        store.complete(done, &summary).unwrap();
+    }
+    assert_eq!(
+        claimed_id(store.claim(paul.id, false, None).unwrap()),
+        third
+    );
     let view = store.agent(paul.id).unwrap();
-    assert_eq!(view.current.unwrap().id, second);
+    assert_eq!(view.current.unwrap().id, third);
     assert_eq!(view.agent.turn, Turn::Busy);
 }
 

@@ -250,7 +250,8 @@ pub enum Claim {
     /// Nothing the agent may take.
     Empty,
     Paused,
-    /// The agent still holds a task in progress.
+    /// The agent still holds a task in progress: only from a server of 0.2.0 or older, which
+    /// let an agent hold one task at a time.
     Holding {
         task: TaskBrief,
     },
