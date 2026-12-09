@@ -8,6 +8,10 @@ const PATHS = {
   out: "M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5 7.5 8.5",
   // A window with a pane down its right side.
   panel: "M2.5 3.5h11v9h-11zM9.5 3.5v9",
+  pick: "M4 2v10.5l2.6-2.3 1.8 3.8 1.6-.7-1.8-3.8 3.4-.1z",
+  eye:
+    "M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" +
+    "M8 6.2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 1 1 0-3.6z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -17,6 +17,7 @@ import {
   errorText,
   type AllTasks,
   type Filed,
+  type MarkerRequest,
   type Replies,
   type Request,
   type Site,
@@ -165,10 +166,7 @@ async function answer(
           args: [...READER_ARGS, browser.runtime.getManifest().version],
         })
         .catch(() => undefined);
-      await browser.scripting.executeScript({
-        target: { tabId: request.tabId },
-        files: ["/picker.js"],
-      });
+      await inject(request.tabId, "/picker.js");
       return null;
     case "file": {
       if (!sender.tab?.id || sender.tab.windowId === undefined) {
@@ -215,6 +213,36 @@ async function answer(
     case "show-task":
       await setShownTask(request.task);
       return null;
+    case "show-element": {
+      await inject(request.tabId, "/marker.js");
+      const shown: MarkerRequest = {
+        type: "show-element",
+        element: request.element,
+        scroll: request.scroll,
+      };
+      return (await browser.tabs.sendMessage(request.tabId, shown)) === true;
+    }
+    case "hide-element": {
+      const hidden: MarkerRequest = { type: "hide-element" };
+      // A tab without the marker has nothing to hide.
+      await browser.tabs.sendMessage(request.tabId, hidden).catch(() => undefined);
+      return null;
+    }
+  }
+}
+
+/**
+ * Puts a script into the tab. The toolbar panel may, as its click grants the tab; the side
+ * panel only where that grant still holds or the site's pins are on.
+ */
+async function inject(tabId: number, file: "/picker.js" | "/marker.js"): Promise<void> {
+  try {
+    await browser.scripting.executeScript({ target: { tabId }, files: [file] });
+  } catch (error) {
+    throw new Error(
+      `Tasket cannot reach this tab. On a web page, a click on Tasket's toolbar button ` +
+        `or its pins switched on there lets it (${errorText(error)}).`,
+    );
   }
 }
 

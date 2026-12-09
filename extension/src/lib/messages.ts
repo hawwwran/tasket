@@ -86,7 +86,18 @@ export type Request =
    * Opens the task in the side panel, or its list with none, from a click: the background
    * opens the panel before anything else, while Chrome still counts the click.
    */
-  | { type: "show-task"; task: number | null };
+  | { type: "show-task"; task: number | null }
+  /**
+   * Outlines the element on the tab's page, from the side panel: `scroll` brings it into
+   * view and keeps the outline a moment. Answers whether the page has it.
+   */
+  | { type: "show-element"; tabId: number; element: string; scroll: boolean }
+  | { type: "hide-element"; tabId: number };
+
+/** What the background tells the marker it puts into a tab (entrypoints/marker.ts). */
+export type MarkerRequest =
+  | { type: "show-element"; element: string; scroll: boolean }
+  | { type: "hide-element" };
 
 export interface Replies {
   status: Status;
@@ -109,6 +120,8 @@ export interface Replies {
   seen: null;
   image: string;
   "show-task": null;
+  "show-element": boolean;
+  "hide-element": null;
 }
 
 export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };

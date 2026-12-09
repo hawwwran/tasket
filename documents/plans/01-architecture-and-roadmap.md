@@ -551,6 +551,10 @@ needs field X" for the agent in the backend repo.
 5. **Side panel.** A task with its state, what was picked, its screenshot and its
    discussion, and a box to answer or reply in; with no task chosen, the questions, the
    tasks with news and every open task, and the latest closed ones on request (Phase 7).
+   A toolbar above its header starts *Pick element* on the page in view. Pointing at a
+   task's selector outlines its element on the page, and the eye beside it scrolls the
+   element into view. Both work where the extension may reach the tab: after a click on
+   its toolbar icon on that page, or with the site's pins on.
 
 ### Captured context
 

@@ -1,7 +1,9 @@
 // The side panel (plan, Phase 7): a task beside the page it is about, with its state, its
 // discussion and a box to answer in. With no task chosen it lists what waits for the
 // user and every open task, and the latest closed ones on request. The toolbar panel and
-// a click on a pin or note choose the task; the panel follows it while it is in view.
+// a click on a pin or note choose the task; the panel follows it while it is in view. A
+// toolbar above starts the picker on the page in view, and a task's selector outlines its
+// element there.
 
 import { browser } from "#imports";
 import type { Comment } from "@/api/Comment";
@@ -57,6 +59,71 @@ function bar(...actions: HTMLElement[]): HTMLElement {
   );
 }
 
+/** Above the header: what acts on the page in view, without opening the toolbar panel. */
+function toolbar(): HTMLElement {
+  const problem = h("p", { className: "error small", hidden: true });
+  const pick = h("button", {
+    className: "ghost",
+    id: "pick",
+    title: "Pick an element on the page",
+  });
+  pick.append(icon("pick"));
+  pick.addEventListener("click", async () => {
+    problem.hidden = true;
+    try {
+      await ask({ type: "pick", tabId: await pageTab() });
+    } catch (error) {
+      problem.hidden = false;
+      problem.textContent = errorText(error);
+    }
+  });
+  return h(
+    "div",
+    { className: "section tools stack tight" },
+    h("div", { className: "line" }, pick),
+    problem,
+  );
+}
+
+/** The tab in view beside the panel. The panel learns its id, not its address. */
+async function pageTab(): Promise<number> {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) throw new Error("No tab to work on.");
+  return tab.id;
+}
+
+/** The tab the marker outlines on, where a hide goes, whichever tab is in view by then. */
+let markedTab: number | null = null;
+/** Below the marker's POINTED_FOR, which lets the outline go unless it is told again. */
+const POINTED_AGAIN = 1000;
+
+/**
+ * Outlines the element on the page in view. Only the eye's click says why it cannot:
+ * pointing at the line asks for nothing.
+ */
+async function showElement(element: string, scroll: boolean, note: HTMLElement): Promise<void> {
+  try {
+    const tabId = await pageTab();
+    // Before asking: the pointer may leave before the answer comes.
+    markedTab = tabId;
+    const found = await ask({ type: "show-element", tabId, element, scroll });
+    note.hidden = found;
+    note.textContent = found ? "" : "Not on the page in view.";
+  } catch (error) {
+    if (!scroll) return;
+    note.hidden = false;
+    note.textContent = errorText(error);
+  }
+}
+
+async function hideElement(): Promise<void> {
+  if (markedTab === null) return;
+  const tabId = markedTab;
+  markedTab = null;
+  // Nothing was shown where nothing could be reached.
+  await ask({ type: "hide-element", tabId }).catch(() => undefined);
+}
+
 function failed(error: unknown): HTMLElement {
   return h("p", { className: "section error" }, errorText(error));
 }
@@ -72,7 +139,7 @@ class List implements View {
     let tasks: AllTasks;
     try {
       if (!(await ask({ type: "status" })).paired) {
-        this.draw("unpaired", () => show(app, bar(), unpaired()));
+        this.draw("unpaired", () => show(app, toolbar(), bar(), unpaired()));
         return;
       }
       [inbox, tasks] = await Promise.all([
@@ -80,7 +147,7 @@ class List implements View {
         ask({ type: "all-tasks", closed: showClosed }),
       ]);
     } catch (error) {
-      if (view === this) show(app, bar(), failed(error));
+      if (view === this) show(app, toolbar(), bar(), failed(error));
       this.shown = "";
       return;
     }
@@ -108,6 +175,7 @@ class List implements View {
       });
       show(
         app,
+        toolbar(),
         bar(),
         h(
           "div",
@@ -183,6 +251,7 @@ class TaskView implements View {
     this.send.addEventListener("click", () => void this.comment());
     show(
       app,
+      toolbar(),
       bar(back),
       this.about,
       h(
@@ -301,7 +370,7 @@ class TaskView implements View {
         { className: "captured stack tight" },
         h("a", { href: page, target: "_blank", rel: "noreferrer" }, capture?.page.title || page),
       );
-      if (element) captured.append(h("span", { className: "mono words" }, element));
+      if (element) captured.append(elementLine(element));
       story.append(captured);
     }
     for (const attachment of attachments) {
@@ -386,6 +455,37 @@ class TaskView implements View {
       this.send.disabled = false;
     }
   }
+}
+
+/**
+ * The selector, which outlines its element on the page while pointed at; the eye also
+ * brings it into view.
+ */
+function elementLine(element: string): HTMLElement {
+  const note = h("span", { className: "muted small", hidden: true });
+  const eye = h("button", { className: "ghost", title: "Show it on the page" });
+  eye.append(icon("eye"));
+  const line = h(
+    "div",
+    { className: "line pointed" },
+    h("span", { className: "mono words grow" }, element),
+    eye,
+  );
+  let again = 0;
+  line.addEventListener("mouseenter", () => {
+    void showElement(element, false, note);
+    // A redraw that takes the line away, or the panel closing, sends no mouseleave.
+    again = window.setInterval(() => {
+      if (line.isConnected) void showElement(element, false, note);
+      else clearInterval(again);
+    }, POINTED_AGAIN);
+  });
+  line.addEventListener("mouseleave", () => {
+    clearInterval(again);
+    void hideElement();
+  });
+  eye.addEventListener("click", () => void showElement(element, true, note));
+  return h("div", { className: "stack tight" }, line, note);
 }
 
 /** A question of its own is "answered" once done: there was nothing to do. */
