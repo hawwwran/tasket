@@ -48,6 +48,33 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.2.0" date="2026-12-09">
+      <description>
+        <ul>
+          <li>New app design with two layouts: Lanes (the default) shows the agents beside the queue and a task beside its list, and Roll call gives one line per agent and lets you answer its question right there. Switch in the window or with <code>l</code>, and the app remembers your choice.</li>
+          <li>Light and dark themes that follow the system setting.</li>
+          <li>Comments show their id and can reply to another comment.</li>
+          <li>Comments you write on a task in progress now reach the agent working on it when it stops, asks for its next task or is woken.</li>
+          <li>An agent's comments are marked as new until you open the discussion.</li>
+          <li>Agents can ask you a question of their own. It stays on hold until you answer, and the answer goes back to the agent that asked.</li>
+          <li>Agents can ask a question about an element of a web page, and the extension shows it as a note beside that element.</li>
+          <li>The extension's toolbar panel lists the questions waiting for you and the tasks for the page you are on. The icon counts the questions and the tasks with unread comments.</li>
+          <li>Tasks open in Chrome's side panel beside the page, with their state, what was picked, the discussion and a box to answer or reply.</li>
+          <li>Badges and notes on a page let clicks through to the page. Hold Alt to use them, and click one to open its task. A switch in the panel, or Alt+Shift+H, hides them on every site.</li>
+          <li>The Integrations view lists the paired extensions, and a pairing code disappears once it has been used.</li>
+          <li>The Integrations view has a section for each browser (Chrome, Brave) listing the profiles that have the extension. <code>tasket extension install chrome</code> or <code>tasket extension install brave</code> sets up one browser.</li>
+          <li>The Integrations view tells apart the background service's states: active, another version, not installed, masked, belonging to another install, changed, not started at login and not running. Each state has its own button, and the view says why Tasket cannot install the service when it cannot.</li>
+          <li>A service that belongs to another Tasket install can be taken over from the Integrations view, after a warning.</li>
+          <li>You can close a band of the Integrations banner for a part you don't use. It stays closed until that part is set up, so a later problem with it shows again.</li>
+          <li>The Integrations status no longer says Chrome has not installed the extension when Chrome runs on its own user data dir. It now says which data dir it checked.</li>
+          <li>The extension panel's switches show only on pages Tasket can work on.</li>
+          <li>Tasks in the app's lists and the extension's panels are drawn as separate cards.</li>
+          <li>Fonts are built into the app, so it looks the same when installed as a Flatpak.</li>
+          <li>The extension keeps working with a Tasket 0.1.1 server, without the questions inbox.</li>
+          <li>This release upgrades the database, and Tasket 0.1.1 cannot open it afterwards.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-08">
       <description>
         <ul>
