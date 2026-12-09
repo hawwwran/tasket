@@ -3,6 +3,7 @@
 //! picked is beside it, and a task opens beside its list, so nothing takes the list's
 //! place unless the window is too narrow for both.
 
+use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, Row, button, column, container, pick_list, row, scrollable, space, text, text_input,
@@ -20,6 +21,9 @@ use crate::theme::{self, BOLD, Layout, MEDIUM, T};
 use crate::ui::{self, Chip, Icon, Lamp, SPACING, ago, muted};
 
 const RAIL: f32 = 236.0;
+const RAIL_PAD: f32 = 10.0;
+/// The rail's scrollbar, centred in the padding on its right.
+const RAIL_BAR: f32 = 6.0;
 /// The list's width from which a new task's text, who it is for and the button share a
 /// line.
 const ADD_IN_A_LINE: f32 = 600.0;
@@ -188,10 +192,21 @@ fn rail<'a>(frame: Frame<'a>) -> Element<'a, Message> {
             .padding([0.0, 6.0]),
     );
 
-    container(column![top, scrollable(lanes).height(Length::Fill), foot].spacing(2))
+    // The scrollbar floats over the scrolled side of the rail's padding, so it never covers
+    // an agent's state or a lane's count.
+    let lanes = scrollable(lanes.padding(Padding::ZERO.right(RAIL_PAD)))
+        .direction(Direction::Vertical(
+            Scrollbar::new()
+                .width(RAIL_BAR)
+                .scroller_width(RAIL_BAR)
+                .margin((RAIL_PAD - RAIL_BAR) / 2.0),
+        ))
+        .height(Length::Fill);
+    let padded = |part| container(part).padding(Padding::ZERO.right(RAIL_PAD));
+    container(column![padded(top), lanes, padded(foot)].spacing(2))
         .width(RAIL)
         .height(Length::Fill)
-        .padding([14.0, 10.0])
+        .padding(Padding::from([14.0, RAIL_PAD]).right(0))
         .style(move |_| theme::fill(t.soft, 0.0))
         .into()
 }
