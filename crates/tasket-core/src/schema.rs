@@ -141,6 +141,12 @@ CREATE INDEX attachments_comment ON attachments (comment);
 -- The summary a task was completed with.
 ALTER TABLE comments ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
 "#,
+    // An image's size in pixels, which tells whether an agent can be shown it inline. The
+    // ones stored before have none: they were refused unless they could.
+    r#"
+ALTER TABLE attachments ADD COLUMN width INTEGER;
+ALTER TABLE attachments ADD COLUMN height INTEGER;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

@@ -24,7 +24,7 @@ and set it again when that changes.
   task with its comments and attachments.
 - A task and its comments may carry attachments. Each is listed with the path of its
   file: open it with your file tools. Images also come from `task`, up to four in one
-  answer.
+  answer; a large one comes only as its file.
 - The queue's order is the default, and which task you take is yours to choose. When
   another task is the better one to take now, call `next` with `task`: for example, while
   you hold one task, pass over a queued one that would change the same code and take one
@@ -38,10 +38,9 @@ and set it again when that changes.
 - Add a `comment` for what is worth keeping with the task: a decision, a caveat, what is
   left.
 - To show the user something, give `comment` or `complete` its `attachments`: absolute
-  paths of files, such as a screenshot of the result or a log. An image is a PNG, JPEG or
-  WebP of at most 2000 px on a side and 3 MiB, so scale a larger screenshot down first;
-  any other file has at most 10 MiB. Hidden files are refused, and so are files in hidden
-  folders outside your working directory.
+  paths of files, such as a screenshot of the result or a log, each at most 10 MiB.
+  Hidden files are refused, and so are files in hidden folders outside your working
+  directory.
 
 ## When a task is unclear
 

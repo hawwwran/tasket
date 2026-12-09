@@ -12,8 +12,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, MORE_SHOWN, NewComment, Task,
-    TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus,
+    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, ImageType, MORE_SHOWN,
+    NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
@@ -98,14 +98,10 @@ impl State {
         match message {
             Message::Detail(_, Ok(detail)) => {
                 self.body = markdown::Content::parse(&detail.task.body);
-                self.images = detail
-                    .attachments
-                    .iter()
+                self.images = pictures(&detail)
                     .map(|attachment| (attachment.id, None))
                     .collect();
-                let mut follow: Vec<_> = detail
-                    .attachments
-                    .iter()
+                let mut follow: Vec<_> = pictures(&detail)
                     .map(|attachment| {
                         let (data, task, id) = (data.clone(), self.id, attachment.id);
                         Command::perform(
@@ -335,7 +331,7 @@ impl State {
         if let Some(shots) = self.shots(t) {
             opening = opening.push(shots);
         }
-        if let Some(files) = chat::attached(t, &detail.files) {
+        if let Some(files) = chat::attached(t, other_files(detail)) {
             opening = opening.push(files);
         }
         let filed = match task.kind {
@@ -391,7 +387,7 @@ impl State {
         if let Some(done_when) = &task.done_when {
             story = story.push(fact(t, "Done when", done_when));
         }
-        if let Some(files) = chat::attached(t, &detail.files) {
+        if let Some(files) = chat::attached(t, other_files(detail)) {
             story = story.push(files);
         }
         let shots = self.shots(t);
@@ -586,6 +582,24 @@ impl State {
         .style(move |_| theme::outline(t.paper, edge, width, corners))
         .into()
     }
+}
+
+/// The task's own pictures: its images, and among its files the ones too large for an
+/// agent to be shown inline, which are pictures to the user all the same.
+fn pictures(detail: &TaskDetail) -> impl Iterator<Item = &Attachment> {
+    let large = detail.files.iter().filter(|file| drawn(file));
+    detail.attachments.iter().chain(large)
+}
+
+fn other_files(detail: &TaskDetail) -> impl Iterator<Item = &Attachment> {
+    detail.files.iter().filter(|file| !drawn(file))
+}
+
+/// A file the app draws as a picture: of no more pixels than it should decode
+/// (`Attachment::picture`), and a PNG or a JPEG, the codecs the workspace builds the
+/// `image` crate with. Any other stays a line among the files.
+fn drawn(file: &Attachment) -> bool {
+    file.picture() && matches!(file.image(), Some(ImageType::Png | ImageType::Jpeg))
 }
 
 fn comment(body: String, reply_to: Option<CommentId>) -> NewComment {

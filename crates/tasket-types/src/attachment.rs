@@ -2,7 +2,7 @@
 //! called, and the name of its file in the data dir's `attachments` folder. The server
 //! writes that file and agents open it, so both name it from here.
 
-use crate::{Attachment, ImageType};
+use crate::{Attachment, ImageType, MAX_IMAGE, MAX_PICTURE_PIXELS, MAX_SIDE};
 
 /// The type stored for a file whose sender gave none.
 pub const UNKNOWN_TYPE: &str = "application/octet-stream";
@@ -18,9 +18,24 @@ const EXTENSIONS: &[&str] = &[
 const NAME_LIMIT: usize = 120;
 
 impl Attachment {
-    /// Its type when it is a PNG, JPEG or WebP image, which an agent can be shown.
+    /// Its type when its bytes are a PNG, JPEG or WebP image. What a client draws of those
+    /// is narrower: see `picture`.
     pub fn image(&self) -> Option<ImageType> {
         self.mime.parse().ok()
+    }
+
+    /// An image small enough for Claude's API to take inside a tool's answer. Any other
+    /// attachment reaches an agent as a file to open.
+    pub fn inline(&self) -> bool {
+        let side = self.width.max(self.height).unwrap_or(0);
+        self.image().is_some() && self.size <= MAX_IMAGE as i64 && side <= MAX_SIDE
+    }
+
+    /// An image a client shows as a picture. One of more pixels than a client should
+    /// decode is shown as a file, to open outside.
+    pub fn picture(&self) -> bool {
+        let pixels = u64::from(self.width.unwrap_or(0)) * u64::from(self.height.unwrap_or(0));
+        self.image().is_some() && pixels <= MAX_PICTURE_PIXELS
     }
 
     /// The name of its file in the attachments folder: `17.png`, `18.pdf`, `19.bin`.
@@ -99,8 +114,33 @@ mod tests {
             name: name.map(str::to_owned),
             mime: mime.to_owned(),
             size: 1,
+            width: None,
+            height: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn an_image_within_the_limits_goes_inline() {
+        let sized = |width, height, size| Attachment {
+            width,
+            height,
+            size,
+            ..attachment("image/png", None)
+        };
+        assert!(sized(Some(2000), Some(1200), 1).inline());
+        assert!(!sized(Some(1200), Some(2001), 1).inline());
+        assert!(!sized(Some(100), Some(100), MAX_IMAGE as i64 + 1).inline());
+        // Stored before sizes were kept: it passed the limits when it was taken.
+        assert!(sized(None, None, 1).inline());
+        assert!(!attachment("application/pdf", None).inline());
+
+        // Large for an agent, still a picture for the user; a few MiB of twenty thousand
+        // pixels a side is not.
+        assert!(sized(Some(3840), Some(2160), 1).picture());
+        assert!(!sized(Some(20_000), Some(20_000), 1).picture());
+        assert!(sized(None, None, 1).picture());
+        assert!(!attachment("application/pdf", None).picture());
     }
 
     #[test]

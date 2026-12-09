@@ -170,11 +170,13 @@ pub struct News {
 pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
-    /// The task's own images, and nothing else: a client from before other files could be
-    /// attached reads every entry's type as an image's.
+    /// The task's own images that an agent can be shown inside a tool's answer
+    /// (`Attachment::inline`), and nothing else: a bridge from before other files could be
+    /// attached reads every entry's type as an image's and sends them all to its agent.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
-    /// The task's own attachments that are no images.
+    /// The rest of the task's own attachments: files that are no images, and images too
+    /// large to show an agent inline.
     #[serde(default)]
     pub files: Vec<Attachment>,
 }
@@ -199,6 +201,12 @@ pub struct Attachment {
     pub mime: String,
     /// In bytes.
     pub size: i64,
+    /// An image's size in pixels. None for any other file, and for an image stored before
+    /// the sizes were kept, which was within the limits then in force.
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
     pub created_at: Millis,
 }
 

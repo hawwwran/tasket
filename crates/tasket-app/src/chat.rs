@@ -199,10 +199,12 @@ fn said<'a>(
 
 /// What is attached, a line each with its name and size. Showing the images and opening
 /// the files comes with the app's attachments (Phase 7b, step 4).
-pub(crate) fn attached<'a>(t: T, attachments: &[Attachment]) -> Option<Element<'a, AppMessage>> {
-    if attachments.is_empty() {
-        return None;
-    }
+pub(crate) fn attached<'a, 'b>(
+    t: T,
+    attachments: impl IntoIterator<Item = &'b Attachment>,
+) -> Option<Element<'a, AppMessage>> {
+    let mut attachments = attachments.into_iter().peekable();
+    attachments.peek()?;
     let mut lines = Column::new().spacing(2);
     for attachment in attachments {
         let size = match attachment.size {

@@ -14,19 +14,22 @@ const UNCLAIMED_FOR: Millis = 24 * 60 * 60 * 1000;
 
 impl Store {
     /// Records an upload, which nothing has taken yet. `mime` is an image's type only when
-    /// the bytes are that image (`tasket_types::file_type` for any other file).
+    /// the bytes are that image (`tasket_types::file_type` for any other file), and `pixels`
+    /// is that image's width and height.
     pub fn add_attachment(
         &mut self,
         mime: &str,
         name: Option<&str>,
         size: i64,
+        pixels: Option<(u32, u32)>,
     ) -> Result<Attachment> {
+        let (width, height) = pixels.unzip();
         Ok(self.conn.query_row(
             &format!(
-                "INSERT INTO attachments (mime, name, size, created_at) VALUES (?1, ?2, ?3, ?4) \
-                 RETURNING {ATTACHMENT_COLUMNS}"
+                "INSERT INTO attachments (mime, name, size, width, height, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING {ATTACHMENT_COLUMNS}"
             ),
-            params![mime, name, size, now()],
+            params![mime, name, size, width, height, now()],
             rows::attachment,
         )?)
     }

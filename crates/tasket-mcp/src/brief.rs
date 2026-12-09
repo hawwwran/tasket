@@ -70,7 +70,7 @@ pub fn task(detail: &TaskDetail, files: &Path, shown: &[AttachmentId]) -> String
 
 /// The images one answer of the `task` tool carries: the task's own first, then its
 /// comments', the newest first, as many as fit the limits on one answer. The agent opens
-/// the rest from their files.
+/// the rest from their files, and so every image too large to go inline.
 pub fn images_to_show(detail: &TaskDetail) -> Vec<&Attachment> {
     let of_comments = detail
         .comments
@@ -82,7 +82,7 @@ pub fn images_to_show(detail: &TaskDetail) -> Vec<&Attachment> {
         .attachments
         .iter()
         .chain(of_comments)
-        .filter(|attachment| attachment.image().is_some())
+        .filter(|attachment| attachment.inline())
         .filter(|attachment| {
             let fits = bytes + attachment.size <= MAX_TASK_IMAGE_BYTES as i64;
             if fits {
@@ -108,6 +108,8 @@ fn attachment_line(
     };
     let below = match shown {
         Some(shown) if shown.contains(&attachment.id) => ", shown below",
+        // So the agent does not take it for one the `task` tool shows.
+        _ if attachment.image().is_some() && !attachment.inline() => ", too large to show",
         _ => "",
     };
     format!(
@@ -203,7 +205,7 @@ fn describe(
     let (mut images, mut any) = (false, false);
     for attachment in attached {
         any = true;
-        images |= attachment.image().is_some();
+        images |= attachment.inline();
     }
     if images && shown.is_none() {
         text.push_str("The Tasket `task` tool shows you the images. ");
@@ -727,6 +729,8 @@ mod tests {
             mime: "image/png".into(),
             size: 10,
             created_at: 0,
+            width: None,
+            height: None,
         };
         task.attachments = vec![image.clone()];
         let log = Attachment {
@@ -758,6 +762,18 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("`task` tool shows"), "{shown}");
+        // One too large to go inline says so, wherever the task is read.
+        task.files.push(Attachment {
+            id: 8,
+            name: Some("wide.png".into()),
+            width: Some(2880),
+            height: Some(1800),
+            ..image.clone()
+        });
+        let line = "\nImage:   wide.png, 1 KiB, too large to show, /data/attachments/8.png\n";
+        assert!(claimed(&task, files()).contains(line));
+        assert!(super::task(&task, files(), &[3]).contains(line));
+        task.files.pop();
 
         // A comment's attachments stand under it, also when it says nothing.
         let mut wordless = comment(31, CommentKind::Note, "");
@@ -790,6 +806,8 @@ mod tests {
             mime: "image/png".into(),
             size,
             created_at: 0,
+            width: None,
+            height: None,
         };
         let mut task = detail("Fix the header", Vec::new());
         task.attachments = vec![image(1, 10), image(2, 10)];
@@ -803,13 +821,19 @@ mod tests {
                 ..image(5, 10)
             },
             image(6, 10),
+            // Too wide for Claude's API to take inline.
+            Attachment {
+                width: Some(2880),
+                height: Some(1800),
+                ..image(9, 10)
+            },
         ];
         task.comments = vec![older, newer];
         let ids = |task: &TaskDetail| -> Vec<AttachmentId> {
             images_to_show(task).iter().map(|image| image.id).collect()
         };
-        // The one that would take the answer past its bytes is left to its path, and so is
-        // the file that is no image.
+        // The one that would take the answer past its bytes is left to its path, and so are
+        // the file that is no image and the image too large to send.
         assert_eq!(ids(&task), [1, 2, 6, 3]);
         task.attachments.push(image(7, 10));
         task.attachments.push(image(8, 10));
@@ -858,6 +882,8 @@ mod tests {
             mime: "image/png".into(),
             size: 10,
             created_at: 0,
+            width: None,
+            height: None,
         }];
         task
     }

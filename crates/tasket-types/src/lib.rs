@@ -36,11 +36,16 @@ pub type Millis = i64;
 /// Name shown as the author of what the user writes.
 pub const USER_NAME: &str = "user";
 
-/// The largest image the server takes, in bytes. Claude's API takes images up to 5 MB as
-/// base64, which is 4/3 of the bytes, so an agent can be shown any image attached.
+/// The largest image an agent is shown inside a tool's answer, in bytes: Claude's API
+/// takes images up to 5 MB as base64, which is 4/3 of the bytes. A larger one is attached
+/// all the same, and the agent opens it from its file (`Attachment::inline`).
 pub const MAX_IMAGE: usize = 3 * 1024 * 1024;
 
-/// The largest attachment that is no image.
+/// The most pixels of an image a client decodes to show it as a picture, about 100 MB in
+/// memory. A file of a few MiB may hold far more: that one is listed as a file.
+pub const MAX_PICTURE_PIXELS: u64 = 24_000_000;
+
+/// The largest attachment.
 pub const MAX_FILE: usize = 10 * 1024 * 1024;
 
 /// The bytes a task's attachments may take together, its comments' included.

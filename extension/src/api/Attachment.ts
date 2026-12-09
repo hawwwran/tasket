@@ -26,4 +26,9 @@ mime: string,
 /**
  * In bytes.
  */
-size: number, created_at: number, };
+size: number, 
+/**
+ * An image's size in pixels. None for any other file, and for an image stored before
+ * the sizes were kept, which was within the limits then in force.
+ */
+width: number | null, height: number | null, created_at: number, };

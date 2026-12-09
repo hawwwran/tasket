@@ -9,11 +9,13 @@ import type { Task } from "./Task";
  */
 export type TaskDetail = { task: Task, comments: Array<Comment>, 
 /**
- * The task's own images, and nothing else: a client from before other files could be
- * attached reads every entry's type as an image's.
+ * The task's own images that an agent can be shown inside a tool's answer
+ * (`Attachment::inline`), and nothing else: a bridge from before other files could be
+ * attached reads every entry's type as an image's and sends them all to its agent.
  */
 attachments: Array<Attachment>, 
 /**
- * The task's own attachments that are no images.
+ * The rest of the task's own attachments: files that are no images, and images too
+ * large to show an agent inline.
  */
 files: Array<Attachment>, };

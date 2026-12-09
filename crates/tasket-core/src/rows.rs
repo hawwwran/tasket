@@ -151,7 +151,7 @@ pub(crate) fn get_detail(conn: &Connection, id: TaskId) -> Result<TaskDetail> {
                     comments[at].attachments.push(found);
                 }
             }
-            None if found.image().is_some() => attachments.push(found),
+            None if found.inline() => attachments.push(found),
             None => files.push(found),
         }
     }
@@ -163,7 +163,8 @@ pub(crate) fn get_detail(conn: &Connection, id: TaskId) -> Result<TaskDetail> {
     })
 }
 
-pub(crate) const ATTACHMENT_COLUMNS: &str = "id, task, comment, name, mime, size, created_at";
+pub(crate) const ATTACHMENT_COLUMNS: &str =
+    "id, task, comment, name, mime, size, created_at, width, height";
 
 pub(crate) fn attachment(row: &Row) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
@@ -174,6 +175,8 @@ pub(crate) fn attachment(row: &Row) -> rusqlite::Result<Attachment> {
         mime: row.get(4)?,
         size: row.get(5)?,
         created_at: row.get(6)?,
+        width: row.get(7)?,
+        height: row.get(8)?,
     })
 }
 

@@ -459,18 +459,61 @@ async fn a_task_takes_an_uploaded_image() {
     assert_eq!(image["task"], Value::Null);
     let id = image["id"].as_i64().unwrap();
 
-    // An image has to fit what an agent can be shown; it does not pass as a file instead.
-    let heavy = [png.as_slice(), &vec![0; tasket_types::MAX_IMAGE]].concat();
-    let (status, body) = call(&app, upload(heavy)).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body["code"], "image_too_large");
-    let (status, body) = call(&app, upload(tall)).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["code"], "image_too_large");
+    assert_eq!(
+        (&image["width"], &image["height"]),
+        (&json!(1280), &json!(800))
+    );
     let too_big = vec![0; tasket_types::MAX_FILE + 1];
     let (status, body) = call(&app, upload(too_big)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body["code"], "invalid");
+
+    // An image of any size is taken. One too large for Claude's API to take inside a
+    // tool's answer stands with the task's files, where no bridge sends it to an agent,
+    // and is served as the picture it is.
+    let heavy = [png.as_slice(), &vec![0; tasket_types::MAX_IMAGE]].concat();
+    let mut large = Vec::new();
+    for bytes in [tall.clone(), heavy] {
+        let (status, taken) = call(&app, upload(bytes)).await;
+        assert_eq!(status, StatusCode::CREATED, "{taken}");
+        assert_eq!(taken["mime"], "image/png");
+        large.push(taken["id"].clone());
+    }
+    let (status, task) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "Large", "source": "cli", "attachments": large})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+    let (_, detail) = call(
+        &app,
+        request(Method::GET, &format!("/tasks/{}", task["id"]), None),
+    )
+    .await;
+    assert_eq!(detail["attachments"], json!([]));
+    let files: Vec<_> = detail["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["id"].clone())
+        .collect();
+    assert_eq!(files, large);
+    assert_eq!(detail["files"][0]["height"], 2400);
+    let response = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            &format!("/attachments/{}", large[0]),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert!(!response.headers().contains_key("content-disposition"));
 
     let new_task = || {
         request(

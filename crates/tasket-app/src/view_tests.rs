@@ -262,6 +262,8 @@ pub(crate) fn detail() -> TaskDetail {
             mime: "image/png".into(),
             size: 100,
             created_at: 1,
+            width: None,
+            height: None,
         }],
         files: Vec::new(),
     }
@@ -1490,6 +1492,8 @@ fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attach
             mime: "image/png".into(),
             size: 2048,
             created_at: now(),
+            width: None,
+            height: None,
         }],
     };
     changed(&mut app, 1, Change::Comment { comment: summary });

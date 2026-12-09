@@ -429,7 +429,7 @@ user's reply, newest last.
 |---|---|
 | `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps, kind (`task`, or `question` for a question of its own), anchor (JSON: the page and element a question of its own is about), seen_comment and handed_comment (the last comment the user has seen, and the last handed to its agent) |
 | `comments` | id (shown as c31), task, author (user or agent), body, kind (`note`, `question`, `answer`), created, reply_to (an earlier comment of the same task), anchor (JSON: the page and element a question is about, when not the task's own), done (the summary a task was completed with; its kind is `note`) |
-| `attachments` | id, task (none until a task or a comment of it takes the upload), comment (the comment that took it; none for the task's own), name (as its sender gave it, for showing), mime type (an image's as its bytes say; for any other file the type its sender gave), size, created; the file is `attachments/<id>.<ext>` |
+| `attachments` | id, task (none until a task or a comment of it takes the upload), comment (the comment that took it; none for the task's own), name (as its sender gave it, for showing), mime type (an image's as its bytes say; for any other file the type its sender gave), size, width and height (an image's, in pixels), created; the file is `attachments/<id>.<ext>` |
 | `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), news_handed (the stops in a row that handed it news), last_seen, created, ended |
 | `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
 | `projects` | name (the key: what tasks and agents carry, their git root's directory name), URL prefixes (origins with an optional path; each belongs to one project), created |
@@ -475,8 +475,9 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 - `GET /inbox`: the open questions and the tasks with comments the user has not seen;
   `?page=` keeps the questions about that page
 - `POST /attachments?name=` (the file as the body, at most 10 MiB. A whole PNG, JPEG or
-  WebP, told from its bytes, is an image: at most 3 MiB and 2000 px on a side, as Claude's
-  API takes no more once a request holds over 20 images. A task and its comments take
+  WebP, told from its bytes, is an image. One of at most 3 MiB and 2000 px on a side goes
+  to agents inside a tool's answer, as Claude's API takes no more once a request holds
+  over 20 images; a larger one they open from its file. A task and its comments take
   them with `attachments`, up to 50 MiB together, and housekeeping drops an upload nothing
   took within a day); `GET /attachments/{id}` (an image as what it is, any other file as a
   download)
@@ -1726,8 +1727,8 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
 - `comment` and `complete` take `attachments`: absolute paths of files on the agent's
   machine, such as a screenshot of the result or a log. The MCP bridge reads and uploads
   each, then files the comment with them. A relative path, a path it cannot read, a hidden
-  file (`.env`), a path through a hidden folder (`~/.ssh`), or an image over the limits
-  fails the call, naming the path and the limit, before anything is filed.
+  file (`.env`), a path through a hidden folder (`~/.ssh`), or a file over 10 MiB fails
+  the call, naming the path and the limit, before anything is filed.
 - Hidden folders are allowed inside the session's working directory, where screenshot
   tools write (`.playwright-mcp/`), and on the way to Tasket's attachments folder. A
   session started in the home directory has every dotfolder inside its working directory,
@@ -1735,9 +1736,9 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
   resolved. It makes it harder for a page an agent
   reads to talk it into attaching keys, and it is no wall: a secret in a plain folder
   still goes through, though only to the user's own server.
-- The bridge scales nothing down, so a screenshot over 2000 px on a side, as a HiDPI
-  screen gives, fails. Scaling it in the bridge takes an image decoder in `tasket`: the
-  user decides at step 2.
+- Nothing is scaled and no image is refused for its size (the user, 2026-12-09: a picture
+  they attach is one they would hand Claude Code anyway). A screenshot over 2000 px on a
+  side, as a HiDPI screen gives, is attached as it is and shown to the user.
 - `complete` files the summary as a comment marked `done`, with its attachments, and sets
   `result` as now. So each round's summary and files stay in the discussion when a
   reopened task is completed again. A task completed before this phase has no such
@@ -1748,6 +1749,11 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
 
 **What the agent gets**
 
+- An image over 2000 px on a side or 3 MiB is never sent inside a tool's answer, which
+  Claude's API could refuse: the agent opens it from its file, and Claude Code's Read
+  scales what it reads. Of a task's own attachments it stands with the files, since a
+  bridge of v0.3.0 sends every image of the task to its agent. The app and the extension
+  of v0.3.0 do not read the files, so they do not show it.
 - Images (PNG, JPEG and WebP, as now) come from the `task` tool as images, the comments'
   images too: the task's own first, then the comments', newest first, up to four images
   and 4 MiB in one answer. `MAX_TASK_IMAGES` and `MAX_TASK_IMAGE_BYTES` become that limit
@@ -1774,9 +1780,9 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
   `Content-Disposition: attachment` with the name as RFC 6266 `filename*`, percent-encoded
   UTF-8 with control characters removed. It is never shown inline. SVG and GIF count as
   files.
-- Sizes: images as now, at most 2000 px on a side and 3 MiB; a client scales a larger image
-  down first, as `lib/screenshot.ts` does for the screenshot. Any other file up to 10 MiB,
-  and a task's attachments, its comments' included, up to 50 MiB together. That replaces
+- Sizes: any file up to 10 MiB, an image included, and a task's attachments, its comments'
+  included, up to 50 MiB together. The extension still scales its screenshot down to
+  2000 px (`lib/screenshot.ts`), so that the agent gets it with the task. That replaces
   the 4 MiB a task's images may take today, in `claim` and in the CLI.
 - `POST /attachments?name=` takes any file. `POST /tasks/{id}/comments` takes `attachments`
   as `POST /tasks` does, and a comment that has attachments may have no text. The comment

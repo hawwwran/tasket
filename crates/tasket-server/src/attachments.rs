@@ -10,8 +10,7 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIO
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tasket_types::{
-    Attachment, AttachmentId, ImageHeader, MAX_IMAGE, MAX_SIDE, UNKNOWN_TYPE, UploadQuery,
-    clean_name, file_type,
+    Attachment, AttachmentId, ImageHeader, UNKNOWN_TYPE, UploadQuery, clean_name, file_type,
 };
 
 use crate::extract::{Params, Raw, Segments};
@@ -19,39 +18,16 @@ use crate::files;
 use crate::state::{AppState, Failure};
 
 /// Takes any file, up to the route's body limit. A whole PNG, JPEG or WebP image is kept as
-/// an image, which agents are shown: that one has to fit what Claude's API takes.
+/// an image, with its size in pixels, which tells whether an agent can be shown it inline.
 pub(crate) async fn upload(
     State(state): State<AppState>,
     Params(query): Params<UploadQuery>,
     headers: HeaderMap,
     Raw(bytes): Raw,
 ) -> Result<(StatusCode, Json<Attachment>), Failure> {
-    let mime = match ImageHeader::read(&bytes) {
-        Some(header) => {
-            if header.width > MAX_SIDE || header.height > MAX_SIDE {
-                return Err(Failure::new(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "image_too_large",
-                    format!(
-                        "the image is {} by {} px; an agent can be shown at most {MAX_SIDE} px \
-                         on a side",
-                        header.width, header.height
-                    ),
-                ));
-            }
-            if bytes.len() > MAX_IMAGE {
-                return Err(Failure::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "image_too_large",
-                    format!(
-                        "the image has {:.1} MiB; an agent can be shown at most {} MiB",
-                        bytes.len() as f64 / f64::from(1 << 20),
-                        MAX_IMAGE >> 20
-                    ),
-                ));
-            }
-            header.kind.as_str().to_owned()
-        }
+    let image = ImageHeader::read(&bytes);
+    let mime = match image {
+        Some(header) => header.kind.as_str().to_owned(),
         // The type its sender names is only shown, never served.
         None => file_type(
             headers
@@ -59,10 +35,11 @@ pub(crate) async fn upload(
                 .and_then(|given| given.to_str().ok()),
         ),
     };
+    let pixels = image.map(|header| (header.width, header.height));
     let name = query.name.as_deref().and_then(clean_name);
     let size = i64::try_from(bytes.len()).expect("the body limit keeps it small");
     let attachment = state
-        .run(move |store| store.add_attachment(&mime, name.as_deref(), size))
+        .run(move |store| store.add_attachment(&mime, name.as_deref(), size, pixels))
         .await?;
     // When the file fails to write, the uploader never learns the record's id, so nothing
     // takes it and housekeeping drops it.

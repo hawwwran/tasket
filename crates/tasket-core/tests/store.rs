@@ -1455,9 +1455,11 @@ fn a_comment_takes_attachments_and_needs_no_words_with_them() {
     let mut store = store();
     let paul = register(&mut store, "s1", Some("/w/shop")).agent;
     let task = add(&mut store, "Fix the header", Some(&paul.name), None);
-    let shot = store.add_attachment("image/png", None, 100).unwrap();
+    let shot = store
+        .add_attachment("image/png", None, 100, Some((800, 600)))
+        .unwrap();
     let log = store
-        .add_attachment("text/plain", Some("build.log"), 200)
+        .add_attachment("text/plain", Some("build.log"), 200, None)
         .unwrap();
     assert_eq!((shot.task, shot.comment), (None, None));
 
@@ -1482,7 +1484,9 @@ fn a_comment_takes_attachments_and_needs_no_words_with_them() {
     });
     assert_eq!(in_event, Some(2));
     store.claim(paul.id, false, None).unwrap();
-    let more = store.add_attachment("image/png", None, 100).unwrap();
+    let more = store
+        .add_attachment("image/png", None, 100, Some((800, 600)))
+        .unwrap();
     store
         .comment(task, &attaching("And this", None, vec![more.id]))
         .unwrap();
@@ -1494,7 +1498,9 @@ fn a_comment_takes_attachments_and_needs_no_words_with_them() {
     assert!(matches!(again, Err(CoreError::Invalid(why)) if why.contains("taken already")));
     assert_eq!(store.task(task).unwrap().comments.len(), 2);
     // A question still needs its words.
-    let spare = store.add_attachment("image/png", None, 100).unwrap();
+    let spare = store
+        .add_attachment("image/png", None, 100, Some((800, 600)))
+        .unwrap();
     let mut asks = attaching("", Some(paul.id), vec![spare.id]);
     asks.question = true;
     assert!(store.comment(task, &asks).is_err());
@@ -1503,9 +1509,14 @@ fn a_comment_takes_attachments_and_needs_no_words_with_them() {
 #[test]
 fn a_tasks_own_files_stand_beside_its_images() {
     let mut store = store();
-    let shot = store.add_attachment("image/webp", None, 100).unwrap();
+    let shot = store
+        .add_attachment("image/webp", None, 100, Some((800, 600)))
+        .unwrap();
     let pdf = store
-        .add_attachment("application/pdf", Some("spec.pdf"), 200)
+        .add_attachment("application/pdf", Some("spec.pdf"), 200, None)
+        .unwrap();
+    let wide = store
+        .add_attachment("image/png", Some("wide.png"), 300, Some((2880, 1800)))
         .unwrap();
     let task = store
         .create_task(&NewTask {
@@ -1516,7 +1527,7 @@ fn a_tasks_own_files_stand_beside_its_images() {
             project: None,
             source: Source::Cli,
             context: None,
-            attachments: vec![pdf.id, shot.id],
+            attachments: vec![pdf.id, shot.id, wide.id],
             by: None,
             question: false,
             page: None,
@@ -1524,11 +1535,18 @@ fn a_tasks_own_files_stand_beside_its_images() {
         })
         .unwrap();
     let detail = store.task(task.id).unwrap();
-    // A client from before files reads `attachments` as images only.
+    // A client from before files reads `attachments` as images only, and its bridge sends
+    // them all to its agent: so an image too large for that stands with the files.
     assert_eq!(detail.attachments.len(), 1);
     assert_eq!(detail.attachments[0].id, shot.id);
-    assert_eq!(detail.files.len(), 1);
-    assert_eq!(detail.files[0].name.as_deref(), Some("spec.pdf"));
+    let files: Vec<_> = detail.files.iter().map(|file| file.id).collect();
+    assert_eq!(files, [pdf.id, wide.id]);
+    assert_eq!(detail.files[1].image(), Some(tasket_types::ImageType::Png));
+    assert_eq!(
+        (detail.files[1].width, detail.files[1].height),
+        (Some(2880), Some(1800))
+    );
+    assert!(!detail.files[1].inline());
 }
 
 #[test]
@@ -1537,12 +1555,14 @@ fn a_tasks_attachments_have_a_limit_together() {
     let task = add(&mut store, "Fix the header", None, None);
     let ten = 10 << 20;
     for _ in 0..5 {
-        let file = store.add_attachment("application/zip", None, ten).unwrap();
+        let file = store
+            .add_attachment("application/zip", None, ten, None)
+            .unwrap();
         store
             .comment(task, &attaching("", None, vec![file.id]))
             .unwrap();
     }
-    let one_more = store.add_attachment("text/plain", None, 1).unwrap();
+    let one_more = store.add_attachment("text/plain", None, 1, None).unwrap();
     let over = store.comment(task, &attaching("", None, vec![one_more.id]));
     assert!(matches!(over, Err(CoreError::Invalid(why)) if why.contains("50 MiB")));
     // Refused whole: the comment is not there, and the upload is still free.
@@ -1556,7 +1576,9 @@ fn completing_files_the_summary_as_a_done_comment() {
     let paul = register(&mut store, "s1", Some("/w/shop")).agent;
     let task = add(&mut store, "Fix the header", Some(&paul.name), None);
     store.claim(paul.id, false, None).unwrap();
-    let shot = store.add_attachment("image/png", None, 100).unwrap();
+    let shot = store
+        .add_attachment("image/png", None, 100, Some((800, 600)))
+        .unwrap();
     store.take_events();
     let done = Complete {
         summary: "Made it sticky".into(),

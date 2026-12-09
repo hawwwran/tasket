@@ -1,11 +1,12 @@
 //! What an image's header says: its type and its size. The server takes an upload for
-//! what its bytes are, not for what its sender says, and refuses one Claude's API would.
+//! what its bytes are, not for what its sender says, and its size tells whether Claude's
+//! API would take it inside a tool's answer.
 
 use crate::ImageType;
 
 /// Claude's API takes no image longer than this on a side once a request holds more
-/// than 20, which an agent's history soon does. It scales anything over 1568 px down
-/// anyway, so a larger image shows the agent nothing more.
+/// than 20, which an agent's history soon does. A larger image is not sent inside a tool's
+/// answer: the agent opens it from its file, and its own tools scale it.
 pub const MAX_SIDE: u32 = 2000;
 
 /// The IEND chunk, which ends every PNG.

@@ -361,7 +361,11 @@ class TaskView implements View {
 
   /** What the user wrote and picked: the task as its filer's first message. */
   private opening(detail: TaskDetail): HTMLElement | null {
-    const { task, attachments } = detail;
+    const { task } = detail;
+    // A server from before files sends none. An image too large for an agent to be shown
+    // inline stands with the files, and is a picture here all the same.
+    const files = detail.files ?? [];
+    const pictures = [...detail.attachments, ...files.filter(isPicture)];
     const own = task.kind === "question";
     const said = h("div", { className: "said opening stack" });
     // A task's title is its body's first line unless the user gave one.
@@ -382,7 +386,7 @@ class TaskView implements View {
       if (element) captured.append(elementLine(element));
       said.append(captured);
     }
-    for (const attachment of attachments) {
+    for (const attachment of pictures) {
       const shot = h("img", { className: "shot", alt: "The screenshot filed with the task" });
       const known = this.images.get(attachment.id);
       if (known) {
@@ -398,9 +402,8 @@ class TaskView implements View {
       }
       said.append(shot);
     }
-    // A server from before files sends none.
-    const files = attached(detail.files ?? []);
-    if (files) said.append(files);
+    const others = attached(files.filter((file) => !isPicture(file)));
+    if (others) said.append(others);
     return said.childElementCount > 0 ? said : null;
   }
 
@@ -564,6 +567,15 @@ function fact(name: string, said: string): HTMLElement {
     h("h2", {}, name),
     h("p", { className: "words" }, said),
   );
+}
+
+/**
+ * A PNG, JPEG or WebP, which the server tells from the bytes and serves as an image, of no
+ * more pixels than a page should decode (tasket-types MAX_PICTURE_PIXELS).
+ */
+function isPicture(attachment: Attachment): boolean {
+  const pixels = (attachment.width ?? 0) * (attachment.height ?? 0);
+  return ["image/png", "image/jpeg", "image/webp"].includes(attachment.mime) && pixels <= 24e6;
 }
 
 /**

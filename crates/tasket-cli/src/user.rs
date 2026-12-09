@@ -32,7 +32,8 @@ pub(crate) struct Add {
     #[arg(long)]
     done_when: Option<String>,
     /// Attach a file, such as a screenshot or a log. Give it once per file. An agent is
-    /// shown a PNG, JPEG or WebP image; any other file it opens itself.
+    /// shown a PNG, JPEG or WebP image of up to 2000 px a side and 3 MiB; any other file
+    /// it opens itself.
     #[arg(long, value_name = "FILE")]
     attach: Vec<PathBuf>,
 }

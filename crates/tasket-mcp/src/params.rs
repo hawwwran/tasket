@@ -100,8 +100,7 @@ pub(crate) struct CommentParams {
     #[serde(default)]
     pub body: String,
     /// Files to show the user with the comment, such as a screenshot or a log: absolute
-    /// paths. An image is a PNG, JPEG or WebP of at most 2000 px on a side and 3 MiB; any
-    /// other file has at most 10 MiB. Hidden files are not attached, nor files in hidden
+    /// paths, each file at most 10 MiB. Hidden files are not attached, nor files in hidden
     /// folders outside your working directory.
     #[serde(default)]
     pub attachments: Vec<String>,

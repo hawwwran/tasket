@@ -7,7 +7,10 @@ import type { Rect } from "@/api/Rect";
 
 /** CSS pixels around the elements. */
 const MARGIN = 32;
-/** The server's limits (tasket-types MAX_SIDE and MAX_IMAGE). */
+/**
+ * What an agent gets with the task, inside a tool's answer (tasket-types MAX_SIDE and
+ * MAX_IMAGE). The server takes a larger image too, but the agent then has to open its file.
+ */
 const MAX_SIDE = 2000;
 const MAX_BYTES = 3 * 1024 * 1024;
 
@@ -48,8 +51,13 @@ export async function crop(shot: string, capture: Capture): Promise<Blob> {
       rect.height * scale * fit + line,
     );
   }
-  const png = await canvas.convertToBlob({ type: "image/png" });
-  return png.size <= MAX_BYTES ? png : canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  let shown = await canvas.convertToBlob({ type: "image/png" });
+  // A page full of photos: quality gives way until it fits.
+  for (const quality of [0.85, 0.7, 0.5]) {
+    if (shown.size <= MAX_BYTES) break;
+    shown = await canvas.convertToBlob({ type: "image/jpeg", quality });
+  }
+  return shown;
 }
 
 /** The part of the viewport to show, in CSS pixels, and the elements to outline in it. */

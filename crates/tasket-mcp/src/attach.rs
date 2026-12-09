@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use tasket_types::{ImageHeader, MAX_FILE, MAX_IMAGE, MAX_SIDE, MAX_TASK_ATTACHMENTS};
+use tasket_types::{MAX_FILE, MAX_TASK_ATTACHMENTS};
 
 /// A file read for upload.
 #[derive(Debug)]
@@ -68,22 +68,6 @@ fn read_one(path: &str, cwd: Option<&Path>, attachments: &Path) -> Result<Picked
         ));
     }
     let bytes = fs::read(&resolved).map_err(|err| format!("cannot be read: {err}"))?;
-    if let Some(image) = ImageHeader::read(&bytes) {
-        if image.width > MAX_SIDE || image.height > MAX_SIDE {
-            return Err(format!(
-                "is {} by {} px; an attached image has at most {MAX_SIDE} px on a side, so \
-                 scale it down first",
-                image.width, image.height
-            ));
-        }
-        if bytes.len() > MAX_IMAGE {
-            return Err(format!(
-                "has {:.1} MiB; an attached image has at most {} MiB",
-                bytes.len() as f64 / f64::from(1 << 20),
-                MAX_IMAGE >> 20
-            ));
-        }
-    }
     let name = given
         .file_name()
         .unwrap_or(resolved.as_os_str())
@@ -225,15 +209,13 @@ mod tests {
         assert!(why.contains("cannot be read"), "{why}");
         let folder = places.root.path().join("other").display().to_string();
         assert!(places.read(folder).unwrap_err().ends_with("is no file"));
-        let wide = places.file("other/wide.png", &png(2880, 1800));
-        let why = places.read(wide.clone()).unwrap_err();
-        assert!(why.starts_with(&wide), "{why}");
-        assert!(
-            why.contains("2880 by 1800 px") && why.contains("2000 px"),
-            "{why}"
-        );
         let heavy = places.file("other/heavy.bin", &vec![0; MAX_FILE + 1]);
-        assert!(places.read(heavy).unwrap_err().contains("at most 10 MiB"));
+        let why = places.read(heavy.clone()).unwrap_err();
+        assert!(why.starts_with(&heavy), "{why}");
+        assert!(why.contains("at most 10 MiB"), "{why}");
+        // An image is a file like any other here, whatever its size in pixels.
+        let wide = places.file("other/wide.png", &png(2880, 1800));
+        assert_eq!(places.read(wide).unwrap()[0].name, "wide.png");
         // Above the home directory, a working directory excuses no hidden folder.
         let home = std::env::home_dir().unwrap();
         if let Some(above) = home.parent() {
