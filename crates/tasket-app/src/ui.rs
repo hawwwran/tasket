@@ -63,6 +63,7 @@ pub(crate) enum Icon {
     Close = 0xE005,
     Chevron = 0xE006,
     Folder = 0xE007,
+    Bin = 0xE008,
 }
 
 impl Icon {

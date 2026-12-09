@@ -38,7 +38,7 @@ export async function inbox(connection: Connection, page?: string): Promise<Inbo
   try {
     return await call<Inbox>(connection, "GET", `/inbox${query}`);
   } catch (error) {
-    if (error instanceof Refused && error.status === 404) return { questions: [], unseen: [] };
+    if (isMissing(error)) return { questions: [], unseen: [] };
     throw error;
   }
 }
@@ -84,6 +84,11 @@ async function send(port: number, path: string, init: RequestInit): Promise<Resp
     throw new Refused(failure?.error ?? `Tasket answered ${response.status}.`, response.status);
   }
   return response;
+}
+
+/** Whether the server answered that what was asked for is not there, as a deleted task. */
+export function isMissing(error: unknown): boolean {
+  return error instanceof Refused && error.status === 404;
 }
 
 /** The server answered, and not with what was asked for. */

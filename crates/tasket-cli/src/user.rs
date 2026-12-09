@@ -13,7 +13,7 @@ use tasket_types::{
     ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn, UNKNOWN_TYPE,
 };
 
-use crate::output::say;
+use crate::output::{self, say};
 use crate::project::project_of;
 
 #[derive(Args)]
@@ -316,6 +316,27 @@ pub(crate) async fn comment(
     } else {
         say!("Comment added to #{}.", task.id);
     }
+    Ok(())
+}
+
+/// `tasket rm`: deletes a task for good, once the user has said they mean it.
+pub(crate) async fn rm(client: &Client, id: TaskId, yes: bool) -> anyhow::Result<()> {
+    let task = client.task(id).await?.task;
+    let mut question = format!(
+        "Delete #{} {} for good, with its comments and files?",
+        task.id, task.title
+    );
+    if task.status == TaskStatus::InProgress
+        && let Some(agent) = &task.assignee_name
+    {
+        question = format!("{agent} is working on it. {question}");
+    }
+    if !output::agreed(&question, yes)? {
+        say!("Nothing deleted.");
+        return Ok(());
+    }
+    client.delete_task(id).await?;
+    say!("Deleted #{} {}", task.id, task.title);
     Ok(())
 }
 

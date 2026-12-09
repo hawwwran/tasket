@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use tasket_types::{Attachment, AttachmentId, NEW_UPLOADS, file_id};
+use tasket_types::{Attachment, AttachmentId, NEW_UPLOADS, TaskId, file_id, task_folder};
 
 use crate::files::write_private;
 
@@ -42,6 +42,21 @@ pub(crate) fn remove(dir: &Path, dropped: &[Attachment]) {
         for path in [partial(&path, attachment), path] {
             remove_file(&path);
         }
+    }
+}
+
+/// Removes the folder of a deleted task, and the files of its attachments that still
+/// waited for their move there.
+pub(crate) fn remove_task(dir: &Path, task: TaskId, had: &[Attachment]) {
+    let folder = task_folder(dir, task);
+    match fs::remove_dir_all(&folder) {
+        Err(err) if err.kind() != ErrorKind::NotFound => {
+            tracing::warn!("removing {}: {err}", folder.display());
+        }
+        _ => {}
+    }
+    for attachment in had {
+        remove_file(&attachment.waiting_path_in(dir));
     }
 }
 
@@ -250,6 +265,25 @@ mod tests {
         fs::write(dir.join("new/.19.partial"), "n").unwrap();
         remove(dir, &[dropped]);
         assert_eq!(found(dir), ["14/17-build.log"]);
+
+        // A deleted task's folder goes whole, and so does a file of it that never moved.
+        let waiting = attachment(20, None, Some("late.txt"));
+        write(dir, &waiting, b"late").unwrap();
+        let other = attachment(21, None, None);
+        write(dir, &other, b"another task's").unwrap();
+        fs::write(dir.join("14/left-by-the-user.txt"), "x").unwrap();
+        let had = [
+            log,
+            Attachment {
+                task: Some(14),
+                ..waiting
+            },
+        ];
+        remove_task(dir, 14, &had);
+        assert_eq!(found(dir), ["new/21.bin"]);
+        assert!(!dir.join("14").exists());
+        // Nothing to remove is no error.
+        remove_task(dir, 15, &[]);
     }
 
     #[test]

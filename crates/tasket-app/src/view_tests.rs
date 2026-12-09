@@ -1595,3 +1595,65 @@ fn a_click_on_an_attachment_opens_its_file() {
         assert!(screen(&app).find(missing).is_ok());
     }
 }
+
+#[test]
+fn a_task_is_deleted_only_once_the_user_means_it() {
+    // The bin of `Tasket-Icons.ttf`.
+    const BIN: &str = "\u{E008}";
+    const ASKS: &str = "Delete this task for good, with its comments and files?";
+    let click = |app: &mut App, on: &str| {
+        let mut ui = screen(app);
+        ui.click(on).unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        for message in messages.clone() {
+            let _ = app.update(message);
+        }
+        messages
+    };
+    let named = format!("Paul is working on this task. {ASKS}");
+    for (mut app, shot) in [
+        (loaded(), "lanes-task-delete"),
+        (loaded_in_roll_call(), "roll-call-task-delete"),
+    ] {
+        open(&mut app, 14);
+        assert!(screen(&app).find(named.as_str()).is_err());
+        click(&mut app, BIN);
+        // Paul has the task in hand: the question says so.
+        assert!(screen(&app).find(named.as_str()).is_ok());
+        keep(&app, shot);
+        click(&mut app, "Keep");
+        assert!(screen(&app).find(named.as_str()).is_err());
+
+        click(&mut app, BIN);
+        let asked = click(&mut app, "Delete");
+        assert!(
+            matches!(asked[..], [Message::Task(task::Message::Delete)]),
+            "{asked:?}"
+        );
+        // The task stays in view until the server says it is gone.
+        assert!(screen(&app).find("Mark done").is_ok());
+        let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+            id: 90,
+            at: now(),
+            change: Change::TaskDeleted { task: 14 },
+        }))));
+        assert!(app.selected().is_none());
+        assert!(screen(&app).find("Mark done").is_err());
+    }
+
+    // Nobody works on a queued task: the question names no one.
+    let mut app = loaded();
+    open(&mut app, 17);
+    click(&mut app, BIN);
+    assert!(screen(&app).find(ASKS).is_ok());
+
+    // Deleted while the stream was away: the load that follows has no such task, and
+    // its view goes as with the event.
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Reload(95))));
+    let mut without = snapshot();
+    without.tasks.retain(|task| task.id != 17);
+    let _ = app.update(Message::Loaded(2, Ok(without)));
+    assert!(app.selected().is_none());
+    assert!(screen(&app).find(ASKS).is_err());
+    assert!(screen(&app).find("Mark done").is_err());
+}

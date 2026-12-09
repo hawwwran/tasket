@@ -276,6 +276,36 @@ test("the toolbar panel lists the page's open tasks and the side panel every tas
   expect(reopened.result).toBe("Made it green");
 });
 
+test("a deleted task leaves the side panel and the toolbar panel", async () => {
+  const extension = await harness.paired();
+  const agent = await agentOf("e2e-deleted");
+  const url = `${harness.shopUrl}/deleted`;
+  const filed = (body: string) =>
+    api("POST", "/tasks", { body, source: "browser", assignee: agent.name, page: url });
+  const kept = await filed("Kept on the page");
+  const gone = await filed("Deleted while it is open");
+
+  const page = await harness.context.newPage();
+  await page.goto(url);
+  const popup = await harness.context.newPage();
+  const popupUrl = `${extension}/popup.html?tab=${await harness.tabOf(url)}`;
+  await popup.goto(popupUrl);
+  await expect(popup.locator("li", { hasText: `#${gone.id} ` })).toBeVisible();
+  const panel = await harness.context.newPage();
+  await panel.goto(`${extension}/sidepanel.html?task=${gone.id}`);
+  await expect(panel.locator(".title")).toContainText("Deleted while it is open");
+
+  await api("DELETE", `/tasks/${gone.id}`);
+
+  // The open task is no more: the panel goes back to its list, which lacks it.
+  await expect(panel.getByRole("heading", { name: "Open tasks" })).toBeVisible();
+  await expect(panel.locator("li", { hasText: `#${kept.id} Kept on the page` })).toBeVisible();
+  await expect(panel.locator("li", { hasText: `#${gone.id} ` })).toHaveCount(0);
+  await popup.goto(popupUrl);
+  await expect(popup.locator("li", { hasText: `#${kept.id} ` })).toBeVisible();
+  await expect(popup.locator("li", { hasText: `#${gone.id} ` })).toHaveCount(0);
+});
+
 /** Uploads a file as a client does before it files what takes it, and gives its id. */
 async function upload(name: string, bytes: Buffer): Promise<number> {
   const token = readFileSync(join(harness.dataDir, "token"), "utf8").trim();

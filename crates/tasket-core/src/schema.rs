@@ -147,6 +147,13 @@ ALTER TABLE comments ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attachments ADD COLUMN width INTEGER;
 ALTER TABLE attachments ADD COLUMN height INTEGER;
 "#,
+    // Tasks can be deleted from here on. The highest number a deleted task had is kept,
+    // so that no later task gets it: an agent's late call for #20 must not reach another
+    // task.
+    r#"
+CREATE TABLE task_numbers (last INTEGER NOT NULL);
+INSERT INTO task_numbers (last) VALUES (0);
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

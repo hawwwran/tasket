@@ -14,7 +14,7 @@ import type { TaskDetail } from "@/api/TaskDetail";
 import { h, show } from "@/lib/dom";
 import { icon } from "@/lib/icons";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
-import { ask, errorText, type AllTasks } from "@/lib/messages";
+import { ask, errorText, Missing, type AllTasks } from "@/lib/messages";
 import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
 import { CHIP, hue, reopened, statusWord } from "@/lib/status";
 import { ago } from "@/lib/time";
@@ -286,6 +286,11 @@ class TaskView implements View {
       this.stale = false;
     } catch (error) {
       if (view !== this) return;
+      if (error instanceof Missing) {
+        // The task was deleted: the list is what is left to show.
+        open(null);
+        return;
+      }
       if (this.shown === "") {
         show(this.about, failed(error));
       } else {

@@ -155,6 +155,8 @@ pub(crate) enum Action {
     Seen(TaskId),
     PatchAgent(AgentId, AgentPatch),
     Forget(AgentId),
+    /// For good, with its comments and its files.
+    Delete(TaskId),
 }
 
 /// The keys of plan section 10, Keyboard first, as they reach the screen in view.
@@ -312,6 +314,7 @@ impl App {
                     self.problem = None;
                 }
                 self.model.finish_load(load, snapshot);
+                self.drop_deleted();
                 Task::none()
             }
             Message::Loaded(load, Err(err)) if self.model.is_current(load) => {
@@ -330,6 +333,10 @@ impl App {
             Message::Loaded(_, Err(_)) => Task::none(),
             Message::Done => {
                 self.problem = None;
+                self.finished()
+            }
+            // Asked twice, the task went with the first: that is no problem to show.
+            Message::Failed(Action::Delete(id), _) if self.model.task(id).is_none() => {
                 self.finished()
             }
             Message::Failed(action, err) => {
@@ -440,6 +447,8 @@ impl App {
             Action::Create(task) => self.queue.give_back(task.body),
             Action::Comment(id, comment) => match &mut self.task {
                 Some(task) if task.id() == id => task.give_back(comment.body, comment.reply_to),
+                // Deleted meanwhile: nothing is left to say it on.
+                _ if self.model.task(id).is_none() => {}
                 _ => {
                     self.drafts.entry(id).or_insert(comment.body);
                 }
@@ -450,8 +459,38 @@ impl App {
                     name: Some(name), ..
                 },
             ) => self.agents.give_back(id, name),
-            Action::Patch(..) | Action::Seen(_) | Action::PatchAgent(..) | Action::Forget(_) => {}
+            Action::Patch(..)
+            | Action::Seen(_)
+            | Action::PatchAgent(..)
+            | Action::Forget(_)
+            | Action::Delete(_) => {}
         }
+    }
+
+    /// A load takes the place of the events the app missed, a task's deletion among them:
+    /// what the app holds of a task the model lacks goes too.
+    fn drop_deleted(&mut self) {
+        if !self.model.is_loaded() || self.model.is_loading() {
+            return;
+        }
+        let held = self.task.iter().map(task::State::id);
+        let gone: Vec<TaskId> = held
+            .chain(self.drafts.keys().copied())
+            .chain(self.queue.selected())
+            .filter(|id| self.model.task(*id).is_none())
+            .collect();
+        for id in gone {
+            self.deleted(id);
+        }
+    }
+
+    /// The task is gone: so is its view, and what the user had typed for it.
+    fn deleted(&mut self, id: TaskId) {
+        if self.task.as_ref().is_some_and(|task| task.id() == id) {
+            self.task = None;
+        }
+        self.drafts.remove(&id);
+        self.queue.deleted(id);
     }
 
     /// Leaves the open task, keeping a reply typed there for when it opens again: Esc
@@ -573,9 +612,13 @@ impl App {
                     Some(task) => task.on_change(&event.change),
                     None => Task::none(),
                 };
-                if let Change::AgentForgotten { agent } = &event.change {
-                    self.agents.forgotten(*agent);
-                    self.queue.forgotten(*agent);
+                match &event.change {
+                    Change::AgentForgotten { agent } => {
+                        self.agents.forgotten(*agent);
+                        self.queue.forgotten(*agent);
+                    }
+                    Change::TaskDeleted { task } => self.deleted(*task),
+                    _ => {}
                 }
                 self.model.apply(event.change);
                 seen
@@ -732,6 +775,7 @@ async fn run(data: DataDir, action: Action) -> Result<(), String> {
         Action::Seen(id) => client.seen(id).await.map(drop),
         Action::PatchAgent(id, patch) => client.update_agent(id, &patch).await.map(drop),
         Action::Forget(id) => client.forget_agent(id).await,
+        Action::Delete(id) => client.delete_task(id).await,
     }
     .map_err(link::text)
 }

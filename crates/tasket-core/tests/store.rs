@@ -1639,3 +1639,102 @@ fn completing_files_the_summary_as_a_done_comment() {
     assert!(store.take_news(paul.id).unwrap().is_empty());
     assert!(store.task(other).unwrap().comments[0].author.is_user());
 }
+
+#[test]
+fn a_deleted_task_is_gone_with_its_comments_files_and_events() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let kept = add(&mut store, "Stays", Some(&paul.name), None);
+    store.comment(kept, &says("Keep this", None)).unwrap();
+    let shot = store
+        .add_attachment("image/png", None, 100, Some((800, 600)))
+        .unwrap();
+    let gone = store
+        .create_task(&NewTask {
+            title: None,
+            body: "Goes".into(),
+            done_when: None,
+            assignee: Some(paul.name.clone()),
+            project: None,
+            source: Source::Cli,
+            context: None,
+            attachments: vec![shot.id],
+            by: None,
+            question: false,
+            page: None,
+            element: None,
+        })
+        .unwrap()
+        .id;
+    // An agent works on it: that keeps nobody from deleting it.
+    assert_eq!(
+        claimed_id(store.claim(paul.id, false, Some(gone)).unwrap()),
+        gone
+    );
+    let log = store
+        .add_attachment("text/plain", Some("build.log"), 200, None)
+        .unwrap();
+    store
+        .comment(gone, &attaching("The log", Some(paul.id), vec![log.id]))
+        .unwrap();
+    store.take_events();
+
+    let mut had: Vec<_> = store
+        .delete_task(gone)
+        .unwrap()
+        .iter()
+        .map(|attachment| attachment.id)
+        .collect();
+    had.sort_unstable();
+    assert_eq!(had, [shot.id, log.id]);
+    assert!(matches!(store.task(gone), Err(CoreError::NotFound(_))));
+    assert!(matches!(
+        store.attachment(log.id),
+        Err(CoreError::NotFound(_))
+    ));
+    assert_eq!(store.task(kept).unwrap().comments.len(), 1);
+
+    // One event says so, under a name of its own in the stream.
+    let events = store.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].change, Change::TaskDeleted { task: gone });
+    assert_eq!(events[0].change.stream_name(), "task_deleted");
+    // A client that resumes is sent nothing of the task but that it is gone.
+    let Replay::Events(stored) = store.events_since(0).unwrap() else {
+        panic!("no gap expected");
+    };
+    let about = |event: &Event| match &event.change {
+        Change::Task { task } => Some(task.id),
+        Change::Comment { comment } => Some(comment.task),
+        Change::TaskDeleted { task } => Some(*task),
+        _ => None,
+    };
+    let of_gone: Vec<_> = stored
+        .iter()
+        .filter(|event| about(event) == Some(gone))
+        .collect();
+    assert_eq!(of_gone.len(), 1, "{of_gone:?}");
+    assert_eq!(of_gone[0].id, events[0].id);
+    assert!(stored.iter().any(|event| about(event) == Some(kept)));
+
+    // Its agent learns at its next call, and takes what is next.
+    let done = Complete {
+        summary: "Done".into(),
+        by: Some(paul.id),
+        attachments: Vec::new(),
+    };
+    assert!(matches!(
+        store.complete(gone, &done),
+        Err(CoreError::NotFound(_))
+    ));
+    assert_eq!(claimed_id(store.claim(paul.id, false, None).unwrap()), kept);
+    assert!(matches!(
+        store.delete_task(gone),
+        Err(CoreError::NotFound(_))
+    ));
+    // It was the newest task, and still no later one gets its number: a late call for
+    // it must not reach another task.
+    assert_eq!(add(&mut store, "Next", None, None), gone + 1);
+    store.delete_task(kept).unwrap();
+    assert_eq!(add(&mut store, "And one more", None, None), gone + 2);
+}

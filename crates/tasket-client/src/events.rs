@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use reqwest::Method;
 use serde::Deserialize;
-use tasket_types::{Event, EventId};
+use tasket_types::{CHANGE_EVENT, Event, EventId, TASK_DELETED_EVENT};
 
 use crate::{Client, ClientError, Result, failure};
 
@@ -116,7 +116,7 @@ fn parse(frame: &str) -> Result<Option<StreamItem>> {
                 .map_err(|err| decode("reload", err))?
                 .last,
         )),
-        Some("change") => Some(StreamItem::Change(
+        Some(CHANGE_EVENT | TASK_DELETED_EVENT) => Some(StreamItem::Change(
             serde_json::from_str(&data).map_err(|err| decode("change", err))?,
         )),
         Some("focus") => Some(StreamItem::Focus),
@@ -153,6 +153,19 @@ mod tests {
                 id: 5,
                 at: 1,
                 change: Change::AgentForgotten { agent: 3 },
+            }))
+        );
+        // A kind from after v0.3.0 comes under a name of its own.
+        let deleted = parse(
+            "event: task_deleted\nid: 6\ndata: {\"id\":6,\"at\":1,\"kind\":\"task_deleted\",\"task\":14}\n\n",
+        )
+        .unwrap();
+        assert_eq!(
+            deleted,
+            Some(StreamItem::Change(Event {
+                id: 6,
+                at: 1,
+                change: Change::TaskDeleted { task: 14 },
             }))
         );
     }

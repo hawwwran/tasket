@@ -11,4 +11,8 @@ export type Event = { id: number, at: number, } & ({ "kind": "task", task: Task,
 /**
  * Not `id`: an `Event` flattens its change, and has an `id` of its own.
  */
-agent: number, } | { "kind": "project", project: Project, });
+agent: number, } | { "kind": "project", project: Project, } | { "kind": "task_deleted", 
+/**
+ * Not `id`, as in `AgentForgotten`.
+ */
+task: number, });

@@ -437,6 +437,14 @@ user's reply, newest last.
 | `projects` | name (the key: what tasks and agents carry, their git root's directory name), URL prefixes (origins with an optional path; each belongs to one project), created |
 | `events` | id, time, kind, payload: feeds the SSE stream with `Last-Event-ID` resume, and the history |
 
+A task is deleted only by the user, and for good: its rows go, its comments' and
+attachments', the folder of its files, and the events that carried them, so no client is
+sent them again. (SQLite overwrites the freed pages only as it reuses them.) Its number
+is not given to a later task (`task_numbers` keeps the highest one deleted). Any task
+may be deleted, also one an agent works on: the agent learns at its next call, which
+finds no such task. Agents have no tool for it, and a paired extension's token is
+refused: what the extension does to a task can be undone.
+
 ### Questions on a task
 
 Status `blocked` means the agent has a question for the user; the status line, the app and
@@ -468,7 +476,8 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 - `GET /health`
 - `GET, POST /tasks` (`?page=` gives the tasks filed from a page, its query aside, and its
   fragment unless that is a hash route like `#/orders`; `?status=done,cancelled&latest=20`
-  the last 20 to close, the latest first); `GET, PATCH /tasks/{id}`;
+  the last 20 to close, the latest first); `GET, PATCH, DELETE /tasks/{id}` (DELETE
+  removes the task for good, with its comments and its files);
   `POST /tasks/{id}/comments` (with `reply_to`, `page` and `element` for a question
   about an element, and `attachments`, with which the body may be empty);
   `POST /tasks/{id}/complete` (the summary is filed as a comment marked `done`, with its
@@ -497,7 +506,11 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
   the whole entity for every change. A client resumes with `Last-Event-ID`; `reload`
-  says the events it missed were pruned, so it loads everything again.
+  says the events it missed were pruned, so it loads everything again. A kind of change
+  added after v0.3.0 goes out under an event name of its own, as `task_deleted` does: a
+  client skips an event whose name it does not know, while a `change` of a kind it
+  cannot read ends its stream. A client that old keeps a deleted task in its list until
+  it loads again.
 
 ### MCP tools
 
@@ -527,7 +540,8 @@ needs field X" for the agent in the backend repo.
 
 - **For the user:** `tasket serve`, `tasket add "..." [--to Paul | --project .]`,
   `tasket ls`, `tasket show 14`, `tasket comment 14 [--reply-to c31] "..."`,
-  `tasket questions`, `tasket agents`,
+  `tasket rm 14 [--yes]` (deletes the task for good, after asking), `tasket questions`,
+  `tasket agents`,
   `tasket pause|resume Paul`, `tasket auto Paul <scope>`, `tasket open`, `tasket pair`,
   `tasket service install|uninstall`.
 - **For integrations:** `tasket mcp`, `tasket hook <event> [--client codex]`,
@@ -676,7 +690,11 @@ and follows `/events` in a subscription, so every view updates live.
   it never called `complete`. Closed tasks are a list of their own.
 - **Task.** The user's comment (markdown), the captured context with the screenshot, the
   discussion with an input, status and assignee. On a `blocked` task the input answers the
-  agent's question. A click on a task opens it.
+  agent's question. A click on a task opens it. Delete, a bin icon, asks first, and names
+  the agent that works on the task when one does; the task leaves the lists and its view
+  closes when the server says it is gone. The extension's panels and pins ask the server
+  every few seconds and so drop a deleted task by themselves; the side panel goes back to
+  its list when the task it shows is no more, and has no Delete of its own so far.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir

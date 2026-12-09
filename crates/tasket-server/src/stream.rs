@@ -89,7 +89,7 @@ impl Out {
     fn to_sse(&self) -> sse::Event {
         let (name, id, data) = match self {
             Self::Ready(last) => ("ready", *last, json(&Mark { last: *last })),
-            Self::Change(event) => ("change", event.id, json(event)),
+            Self::Change(event) => (event.change.stream_name(), event.id, json(event)),
             Self::Reload(last) => ("reload", *last, json(&Mark { last: *last })),
             // No id: a client resuming after it must not skip a change.
             Self::Focus => return sse::Event::default().event("focus").data("{}"),

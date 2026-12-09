@@ -65,6 +65,13 @@ enum Command {
         #[arg(required_unless_present = "attach")]
         text: Vec<String>,
     },
+    /// Delete a task for good, with its comments and its files.
+    Rm {
+        id: TaskId,
+        /// Delete without asking first.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List the questions agents wait on you for.
     Questions,
     /// List the agents.
@@ -197,6 +204,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
             let text = text.join(" ");
             user::comment(&client, id, reply_to.as_deref(), &text, &attach).await
         }
+        Command::Rm { id, yes } => user::rm(&client, id, yes).await,
         Command::Questions => user::questions(&client).await,
         Command::Agents { all } => user::agents(&client, all).await,
         Command::Pause { name } => user::set_paused(&client, &name, true).await,

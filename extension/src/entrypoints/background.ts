@@ -34,7 +34,7 @@ import {
 } from "@/lib/pins";
 import { openPanel } from "@/lib/panel";
 import { crop } from "@/lib/screenshot";
-import { call, image, inbox, pair, type Connection } from "@/lib/server";
+import { call, image, inbox, isMissing, pair, type Connection } from "@/lib/server";
 import {
   connection,
   hidden,
@@ -119,7 +119,8 @@ export default defineBackground(() => {
     }
     answer(request, sender).then(
       (value) => sendResponse({ ok: true, value }),
-      (error: unknown) => sendResponse({ ok: false, error: errorText(error) }),
+      (error: unknown) =>
+        sendResponse({ ok: false, error: errorText(error), missing: isMissing(error) }),
     );
     return true;
   });

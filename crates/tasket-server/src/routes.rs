@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -20,6 +21,7 @@ use tasket_types::{
 
 use crate::attachments;
 use crate::extract::{Body, Params, Segments};
+use crate::guard::Caller;
 use crate::notify;
 use crate::pairing::{self, CODE_LIFETIME};
 use crate::secret;
@@ -33,7 +35,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/health", get(health))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/next", post(next_task))
-        .route("/tasks/{id}", get(task).patch(update_task))
+        .route(
+            "/tasks/{id}",
+            get(task).patch(update_task).delete(delete_task),
+        )
         .route("/tasks/{id}/comments", post(comment))
         .route("/tasks/{id}/seen", post(seen))
         .route("/inbox", get(inbox))
@@ -128,6 +133,33 @@ async fn update_task(
         .run(move |store| store.update_task(id, &patch))
         .await
         .map(Json)
+}
+
+/// Deletes the task for good, with its comments and its files. Its folder goes with the
+/// store still held, as an upload's move there does (`attachments::settle`). Not for a
+/// paired extension, which offers no Delete: what its token can do to a task can be
+/// undone.
+async fn delete_task(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Segments(id): Segments<TaskId>,
+) -> Result<StatusCode, Failure> {
+    if matches!(caller, Caller::Paired(_)) {
+        return Err(Failure::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the browser extension does not delete tasks",
+        ));
+    }
+    let dir = Arc::clone(&state.attachments);
+    state
+        .run(move |store| {
+            let had = store.delete_task(id)?;
+            attachments::remove_task(&dir, id, &had);
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn comment(

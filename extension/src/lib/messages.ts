@@ -124,7 +124,12 @@ export interface Replies {
   "hide-element": null;
 }
 
-export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };
+export type Reply<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: string; /** The server has no such thing. */ missing: boolean };
+
+/** What was asked for is not on the server: a task that was deleted, for one. */
+export class Missing extends Error {}
 
 export async function ask<R extends Request>(request: R): Promise<Replies[R["type"]]> {
   const reply = (await browser.runtime.sendMessage(request)) as
@@ -134,7 +139,7 @@ export async function ask<R extends Request>(request: R): Promise<Replies[R["typ
     throw new Error("Tasket's service worker did not answer.");
   }
   if (!reply.ok) {
-    throw new Error(reply.error);
+    throw reply.missing ? new Missing(reply.error) : new Error(reply.error);
   }
   return reply.value;
 }

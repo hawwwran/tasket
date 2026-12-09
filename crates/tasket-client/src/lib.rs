@@ -266,6 +266,19 @@ impl Client {
         reply(self.request(Method::DELETE, &["pairings", &id.to_string()])).await
     }
 
+    /// Deletes the task for good, with its comments and its files.
+    pub async fn delete_task(&self, id: TaskId) -> Result<()> {
+        let response = self
+            .request(Method::DELETE, &["tasks", &id.to_string()])
+            .send()
+            .await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(failure(response).await)
+        }
+    }
+
     pub async fn forget_agent(&self, id: AgentId) -> Result<()> {
         let response = self
             .request(Method::DELETE, &["agents", &id.to_string()])

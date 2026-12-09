@@ -81,6 +81,15 @@ pub(crate) fn claim(
     Ok(())
 }
 
+/// Drops the records of a task's attachments, its comments' included, and returns them.
+pub(crate) fn drop_of_task(tx: &Transaction, task: TaskId) -> Result<Vec<Attachment>> {
+    let mut stmt = tx.prepare(&format!(
+        "DELETE FROM attachments WHERE task = ?1 RETURNING {ATTACHMENT_COLUMNS}"
+    ))?;
+    let dropped = stmt.query_map([task], rows::attachment)?;
+    Ok(dropped.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(crate) fn drop_unclaimed(tx: &Transaction, now: Millis) -> Result<Vec<Attachment>> {
     let mut stmt = tx.prepare(&format!(
         "DELETE FROM attachments WHERE task IS NULL AND created_at < ?1 \

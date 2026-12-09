@@ -46,6 +46,8 @@ pub(crate) struct State {
     /// task is there.
     answering: bool,
     error: Option<String>,
+    /// The user asked to delete the task and has yet to say they mean it.
+    deleting: bool,
     /// Changes to this task that came in before its detail: the detail may have been
     /// read before them.
     early: Vec<Change>,
@@ -68,6 +70,10 @@ pub(crate) enum Message {
     OpenFolder,
     /// Open an attachment of the task or of a comment in the desktop's app for it.
     OpenFile(AttachmentId),
+    /// Ask whether the task is to be deleted, or take the question back.
+    AskDelete(bool),
+    /// Delete the task for good: the user said they mean it.
+    Delete,
 }
 
 impl State {
@@ -91,6 +97,7 @@ impl State {
             fresh: Vec::new(),
             answering,
             error: None,
+            deleting: false,
             early: Vec::new(),
         };
         (state, load(data, id))
@@ -175,6 +182,13 @@ impl State {
                 ));
             }
             Message::Assign(target) => return act(Action::Patch(self.id, target.patch())),
+            Message::AskDelete(asked) => self.deleting = asked,
+            // The view stays until the server says the task is gone: a deletion that
+            // failed leaves it as it was.
+            Message::Delete => {
+                self.deleting = false;
+                return act(Action::Delete(self.id));
+            }
             Message::Link(uri) => open_link(&uri),
             Message::OpenFolder => {
                 let files = data.attachments();
@@ -350,7 +364,11 @@ impl State {
         for action in status_actions(task) {
             meta = meta.push(small_button(t, action.0, action.1));
         }
+        meta = meta.push(delete_button(t));
         top = top.push(meta);
+        if self.deleting {
+            top = top.push(confirm_delete(t, task));
+        }
 
         // The task opens its chat, as what its filer said first.
         let mut opening = Column::new().spacing(10).push(self.words(t));
@@ -462,7 +480,11 @@ impl State {
         if has_files(detail) {
             actions = actions.push(folder_button(t));
         }
+        actions = actions.push(delete_button(t));
         story = story.push(space().height(2)).push(actions);
+        if self.deleting {
+            story = story.push(confirm_delete(t, task));
+        }
         if let Some(err) = &self.error {
             story = story.push(ui::alert(t, err.as_str(), t.danger));
         }
@@ -893,15 +915,50 @@ fn has_files(detail: &TaskDetail) -> bool {
 
 /// Opens the task's folder of files in the file manager.
 fn folder_button<'a>(t: T) -> Element<'a, AppMessage> {
-    let open = button(ui::icon(Icon::Folder, 20.0).color(t.muted))
+    icon_button(t, Icon::Folder, "Open data folder", Message::OpenFolder)
+}
+
+/// Asks whether the task is to be deleted.
+fn delete_button<'a>(t: T) -> Element<'a, AppMessage> {
+    icon_button(t, Icon::Bin, "Delete task", Message::AskDelete(true))
+}
+
+/// An action shown as its icon, named when the pointer rests on it.
+fn icon_button<'a>(t: T, icon: Icon, name: &'a str, message: Message) -> Element<'a, AppMessage> {
+    let action = button(ui::icon(icon, 20.0).color(t.muted))
         .padding([1.0, 6.0])
         .style(t.ghost())
-        .on_press(AppMessage::Task(Message::OpenFolder));
+        .on_press(AppMessage::Task(message));
     tooltip(
-        open,
-        container(ui::small_label(t, "Open data folder")).padding([3.0, 7.0]),
-        tooltip::Position::Bottom,
+        action,
+        container(ui::small_label(t, name)).padding([3.0, 7.0]),
+        // Not below: there the name would cover the question Delete asks.
+        tooltip::Position::Top,
     )
     .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius))
+    .into()
+}
+
+/// Whether the user means to delete the task: nothing brings it back.
+fn confirm_delete<'a>(t: T, task: &Task) -> Element<'a, AppMessage> {
+    let mut asks = String::from("Delete this task for good, with its comments and files?");
+    if task.status == TaskStatus::InProgress
+        && let Some(agent) = &task.assignee_name
+    {
+        asks = format!("{agent} is working on this task. {asks}");
+    }
+    let delete = button(ui::small_label(t, "Delete"))
+        .padding(ui::button_padding(t, true))
+        .style(t.dangerous())
+        .on_press(AppMessage::Task(Message::Delete));
+    let keep = small_button(t, "Keep", AppMessage::Task(Message::AskDelete(false)));
+    container(
+        row![ui::body(t, asks).width(Length::Fill), delete, keep]
+            .spacing(SPACING)
+            .align_y(Alignment::Center),
+    )
+    .padding([8.0, 12.0])
+    .width(Length::Fill)
+    .style(move |_| theme::fill(t.soft, t.panel_radius))
     .into()
 }

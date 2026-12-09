@@ -141,6 +141,15 @@ impl State {
         }
     }
 
+    pub(crate) fn deleted(&mut self, task: TaskId) {
+        if self.selected == Some(task) {
+            self.selected = None;
+        }
+        if self.assigning.is_some_and(|(of, _)| of == task) {
+            self.assigning = None;
+        }
+    }
+
     pub(crate) fn give_back(&mut self, draft: String) {
         if self.draft.is_empty() {
             self.draft = draft;

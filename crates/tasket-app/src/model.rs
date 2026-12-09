@@ -191,6 +191,10 @@ impl Model {
             Change::AgentForgotten { agent } => {
                 self.agents.remove(&agent);
             }
+            Change::TaskDeleted { task } => {
+                self.tasks.remove(&task);
+                self.questions.remove(&task);
+            }
             Change::Project { project } => {
                 self.projects.insert(project.name);
             }
@@ -663,6 +667,14 @@ mod tests {
             None
         );
         assert_eq!(model.flag(&task(5, TaskStatus::Done, Some(1), 1.0)), None);
+    }
+
+    #[test]
+    fn a_deleted_task_leaves_the_model() {
+        let mut model = loaded(vec![task(1, TaskStatus::Blocked, None, 1.0)], Vec::new());
+        model.apply(Change::TaskDeleted { task: 1 });
+        assert!(model.task(1).is_none());
+        assert_eq!(model.questions(), 0);
     }
 
     #[test]

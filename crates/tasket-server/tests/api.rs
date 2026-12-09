@@ -317,6 +317,30 @@ async fn a_paired_extension_gets_the_token_and_is_answered() {
     }
 
     assert_eq!(call(&app, from(EXTENSION, tasks())).await.0, StatusCode::OK);
+    // What an extension does to a task can be undone: it deletes none.
+    let (_, filed) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "stays", "source": "cli"})),
+        ),
+    )
+    .await;
+    let deleting = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("/tasks/{}", filed["id"]))
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {own}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&app, from(EXTENSION, deleting)).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::FORBIDDEN, &json!("forbidden"))
+    );
+    let kept = request(Method::GET, &format!("/tasks/{}", filed["id"]), None);
+    assert_eq!(call(&app, kept).await.0, StatusCode::OK);
     assert_eq!(
         call(&app, from("chrome-extension://otherextension", tasks()))
             .await
@@ -420,6 +444,91 @@ async fn unpairing_ends_the_extensions_event_stream() {
         .await
         .expect("the stream ends instead of waiting");
     assert!(after.is_none(), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_deleted_task_takes_its_folder_and_tells_the_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("attachments");
+    let app = app_at(files.clone());
+    let (_, kept) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "stays", "source": "cli"})),
+        ),
+    )
+    .await;
+    let (_, shot) = call(&app, upload(png(1280, 800))).await;
+    let (status, gone) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "goes", "source": "cli", "attachments": [shot["id"]]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{gone}");
+    let (_, log) = call(
+        &app,
+        upload_as("?name=build.log", Some("text/plain"), b"red".to_vec()),
+    )
+    .await;
+    let gone = gone["id"].as_i64().unwrap();
+    let (status, _) = call(
+        &app,
+        request(
+            Method::POST,
+            &format!("/tasks/{gone}/comments"),
+            Some(json!({"body": "the log", "attachments": [log["id"]]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let folder = files.join(gone.to_string());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    // What the user put there goes with the folder.
+    std::fs::write(folder.join("notes.txt"), "mine").unwrap();
+    let before = frames(&app, "/events", 1).await;
+
+    let delete = || request(Method::DELETE, &format!("/tasks/{gone}"), None);
+    let (status, body) = call(&app, delete()).await;
+    assert_eq!((status, &body), (StatusCode::NO_CONTENT, &Value::Null));
+    assert!(!folder.exists());
+    let (status, body) = call(&app, request(Method::GET, &format!("/tasks/{gone}"), None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, _) = call(
+        &app,
+        request(Method::GET, &format!("/attachments/{}", log["id"]), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = call(&app, delete()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, left) = call(&app, request(Method::GET, "/tasks", None)).await;
+    let left: Vec<_> = left.as_array().unwrap().iter().map(|t| &t["id"]).collect();
+    assert_eq!(left, [&kept["id"]]);
+
+    // A client of v0.3.0 skips an event under a name it does not know, where a `change`
+    // of a kind it cannot read would end its stream.
+    let last = before[0]
+        .lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap();
+    let after = frames(&app, &format!("/events?after={last}"), 2).await;
+    assert!(after[0].contains("event: task_deleted"), "{after:?}");
+    assert!(
+        after[0].contains(&format!("\"kind\":\"task_deleted\",\"task\":{gone}")),
+        "{after:?}"
+    );
+    assert!(after[1].contains("event: ready"), "{after:?}");
+    // Nothing of the task is replayed to a client that starts over.
+    let replayed = frames(&app, "/events?after=0", 3).await;
+    assert!(replayed[0].contains("\"body\":\"stays\""), "{replayed:?}");
+    assert!(replayed[1].contains("event: task_deleted"), "{replayed:?}");
+    assert!(replayed[2].contains("event: ready"), "{replayed:?}");
 }
 
 /// The start of a PNG: enough for the server to tell its type and size.

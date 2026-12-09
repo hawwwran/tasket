@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
-    Agent, AgentId, Anchor, AutoTake, Change, Claim, CommentId, CommentKind, Complete, NewComment,
-    NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery,
-    TaskStatus, Turn, Wake,
+    Agent, AgentId, Anchor, Attachment, AutoTake, Change, Claim, CommentId, CommentKind, Complete,
+    NewComment, NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
+    TaskQuery, TaskStatus, Turn, Wake,
 };
 
 use crate::rows::{self, TASK_SELECT};
@@ -57,10 +57,13 @@ impl Store {
         };
         let at = now();
         tx.execute(
-            "INSERT INTO tasks (title, body, done_when, status, assignee, project, position, \
+            // Its number is the next after every task there is or was (`task_numbers`).
+            "INSERT INTO tasks (id, title, body, done_when, status, assignee, project, position, \
              created_by_agent, created_by_name, source, context, page, created_at, updated_at, \
              kind, anchor) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
+             VALUES ((SELECT MAX(COALESCE((SELECT MAX(id) FROM tasks), 0), \
+             (SELECT last FROM task_numbers)) + 1), \
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
             params![
                 title,
                 body,
@@ -346,6 +349,30 @@ impl Store {
         tx.commit()?;
         self.events.extend(out);
         Ok(detail)
+    }
+
+    /// Removes the task with its comments, and what the event stream kept of them, so
+    /// that a client resuming its stream is not sent what was deleted. Returns the
+    /// attachments it had, its comments' included: the caller removes their files.
+    pub fn delete_task(&mut self, id: TaskId) -> Result<Vec<Attachment>> {
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        rows::get_task(&tx, id)?;
+        let attachments = attachments::drop_of_task(&tx, id)?;
+        tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+        tx.execute("UPDATE task_numbers SET last = MAX(last, ?1)", [id])?;
+        tx.execute(
+            "DELETE FROM events WHERE \
+             (json_extract(payload, '$.kind') = 'task' \
+             AND json_extract(payload, '$.task.id') = ?1) \
+             OR (json_extract(payload, '$.kind') = 'comment' \
+             AND json_extract(payload, '$.comment.task') = ?1)",
+            [id],
+        )?;
+        record(&tx, Change::TaskDeleted { task: id }, &mut out)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(attachments)
     }
 
     /// Closes the task with a summary, which goes into its discussion as a comment marked

@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tasket_core::{CoreError, Store};
 use tasket_types::{
-    Attachment, AttachmentId, ImageHeader, UNKNOWN_TYPE, UploadQuery, clean_name, file_type,
+    Attachment, AttachmentId, ImageHeader, TaskId, UNKNOWN_TYPE, UploadQuery, clean_name, file_type,
 };
 
 use crate::extract::{Params, Raw, Segments};
@@ -109,6 +109,11 @@ pub(crate) fn settle(store: &Store, dir: &Path, taken: &[AttachmentId]) {
         .filter_map(|id| store.attachment(*id).ok())
         .collect();
     folders::settle(dir, &taken);
+}
+
+/// Removes the files of a task the store just deleted, which `had` these attachments.
+pub(crate) fn remove_task(dir: &Path, task: TaskId, had: &[Attachment]) {
+    folders::remove_task(dir, task, had);
 }
 
 /// Housekeeping of the files, with the store's: files that lie elsewhere go where their
