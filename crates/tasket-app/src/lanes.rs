@@ -23,6 +23,8 @@ const RAIL: f32 = 236.0;
 /// The list's width from which a new task's text, who it is for and the button share a
 /// line.
 const ADD_IN_A_LINE: f32 = 600.0;
+/// The room between two tasks in a list.
+const CARD_GAP: f32 = 6.0;
 /// The window's width from which a task shows beside its list.
 pub(crate) const BESIDE: f32 = 1080.0;
 
@@ -457,7 +459,12 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
         }
         for (at, &id) in group.tasks.iter().enumerate() {
             if let Some(task) = model.task(id) {
-                tasks = tasks.push(task_row(frame, group, at, task, one_owner));
+                let row = task_row(frame, group, at, task, one_owner);
+                tasks = tasks.push(if at > 0 {
+                    container(row).padding(Padding::ZERO.top(CARD_GAP)).into()
+                } else {
+                    row
+                });
             }
         }
     }
@@ -629,9 +636,11 @@ fn task_row<'a>(
         }
         line = line.push(ui::status_chip(t, task.status));
     }
+    // Inside its outline the text keeps clear of the edge; the outline itself starts a
+    // little left of the group names.
     button(line)
         .width(Length::Fill)
-        .padding([9.0, 8.0])
+        .padding([9.0, 12.0])
         .style(t.task_row(selected, asks))
         .on_press(Message::Open(id))
         .into()

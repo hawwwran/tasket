@@ -276,7 +276,7 @@ impl State {
                 button(ui::body(t, target.to_string()))
                     .width(Length::Fill)
                     .padding([7.0, 10.0])
-                    .style(t.task_row(at == highlighted, false))
+                    .style(t.choice(at == highlighted))
                     .on_press(AppMessage::Queue(Message::Assign(task, target))),
             );
         }

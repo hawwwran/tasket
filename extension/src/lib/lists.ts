@@ -22,7 +22,7 @@ export function questionRow(question: Question, open: (task: number) => void): H
   const about = task.kind === "question" ? "" : ` on #${task.id} ${task.title}`;
   const row = h(
     "button",
-    { className: "row" },
+    { className: "row asks" },
     tile(task.assignee_name, task.assignee),
     h(
       "span",

@@ -289,11 +289,11 @@ kbd {
   font: 400 11px/1.4 var(--mono);
 }
 
-/* Rows that open something. */
+/* Rows that open something, each a card of its own, as the app's lists draw them. */
 .rows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 2px;
+  gap: 6px;
   margin: 0 -8px;
 }
 .rows > li {
@@ -308,13 +308,25 @@ kbd {
   gap: 8px;
   align-items: center;
   min-width: 0;
-  padding: 7px 8px;
-  background: none;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: var(--paper);
+  box-shadow: var(--lift);
   font-weight: 400;
   text-align: left;
 }
+.rows button.row.asks {
+  border-color: var(--ask-line);
+  background: var(--ask-tint);
+}
 .rows button.row:hover {
+  border-color: color-mix(in srgb, var(--line), var(--ink) 15%);
   background: var(--soft);
+}
+.rows button.row.asks:hover {
+  border-color: color-mix(in srgb, var(--ask-line), var(--ink) 15%);
+  background: var(--ask-tint);
 }
 .rows a.out {
   flex: none;

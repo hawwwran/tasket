@@ -433,7 +433,8 @@ impl Tokens {
         }
     }
 
-    /// A task in a list.
+    /// A task in a list: a card of its own also while the pointer is elsewhere, so that
+    /// the list reads as one.
     pub(crate) fn task_row(
         &'static self,
         selected: bool,
@@ -442,9 +443,47 @@ impl Tokens {
         move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let (fill, edge) = match (selected, asks) {
+                (true, _) => (self.accent_tint, self.accent_line),
+                (false, true) => (self.ask_tint, self.ask_line),
+                (false, false) if hovered => (self.soft, self.line),
+                (false, false) => (self.paper, self.line),
+            };
+            button::Style {
+                background: Some(fill.into()),
+                text_color: self.ink,
+                border: Border {
+                    color: if hovered && !selected {
+                        mix(edge, self.ink, 0.15)
+                    } else {
+                        edge
+                    },
+                    width: 1.0,
+                    radius: self.corner(false).min(8.0).into(),
+                },
+                shadow: Shadow {
+                    color: Color {
+                        a: if self.dark { 0.25 } else { 0.05 },
+                        ..color!(0x141828)
+                    },
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 2.0,
+                },
+                ..button::Style::default()
+            }
+        }
+    }
+
+    /// An entry of a menu: filled while it is the one the keys are on, or under the
+    /// pointer.
+    pub(crate) fn choice(
+        &'static self,
+        highlighted: bool,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let (fill, edge) = match (highlighted, hovered) {
                 (true, _) => (Some(self.accent_tint), self.accent_line),
-                (false, true) => (Some(self.ask_tint), Color::TRANSPARENT),
-                (false, false) if hovered => (Some(self.soft), Color::TRANSPARENT),
+                (false, true) => (Some(self.soft), Color::TRANSPARENT),
                 (false, false) => (None, Color::TRANSPARENT),
             };
             button::Style {
