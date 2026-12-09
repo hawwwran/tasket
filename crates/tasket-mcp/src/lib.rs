@@ -442,7 +442,7 @@ impl<A: TasketApi> TasketTools<A> {
                 format!(
                     "#{} [{}, {}] {}",
                     task.id,
-                    brief::status_word(task.status),
+                    brief::state_word(task),
                     brief::holder(task),
                     task.title
                 )
@@ -519,7 +519,7 @@ impl<A: TasketApi> TasketTools<A> {
         Ok(format!(
             "Updated #{} [{}, {}] {}",
             task.id,
-            brief::status_word(task.status),
+            brief::state_word(&task),
             brief::holder(&task),
             task.title
         ))

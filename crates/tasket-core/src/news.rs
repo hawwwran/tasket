@@ -74,7 +74,8 @@ impl Store {
 /// The user's comments on the task the agent has in progress and on its questions of
 /// their own, which it has not been handed, oldest first. A comment made before the agent
 /// closed the task it had claimed still counts: the agent may finish in the turn the
-/// comment came in, and a later comment on the closed task stays a comment.
+/// comment came in. A later one reopens the task, which takes the discussion along when it
+/// is claimed (plan section 7).
 pub(crate) fn waiting(conn: &Connection, agent: AgentId) -> Result<Vec<News>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COMMENT_COLUMNS}, t.title, t.kind FROM comments c JOIN tasks t ON t.id = c.task \

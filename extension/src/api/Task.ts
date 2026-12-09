@@ -28,9 +28,14 @@ position: number, created_by: Author, source: Source,
  */
 context: Capture | null, 
 /**
- * The agent's one-line summary when it completed the task.
+ * The agent's one-line summary when it completed the task. The user's comment on the
+ * done task reopens it and keeps the summary, as the earlier result: see `reopened`.
  */
-result: string | null, created_at: number, claimed_at: number | null, finished_at: number | null, updated_at: number, kind: TaskKind, 
+result: string | null, created_at: number, claimed_at: number | null, 
+/**
+ * When it was done or cancelled. A reopened task keeps the time it was done last.
+ */
+finished_at: number | null, updated_at: number, kind: TaskKind, 
 /**
  * Where a question of its own points, when it is about an element.
  */

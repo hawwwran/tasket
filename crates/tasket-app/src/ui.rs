@@ -142,8 +142,10 @@ pub(crate) fn unseen<'a, Message: 'a>(t: T, task: &Task) -> Option<Element<'a, M
     (task.new_comments > 0).then(|| chip(t, format!("{} new", task.new_comments), Chip::Work))
 }
 
-pub(crate) fn status_label(status: TaskStatus) -> &'static str {
-    match status {
+/// A task's state in a word: one the user's comment reopened says so until it is claimed.
+pub(crate) fn status_label(task: &Task) -> &'static str {
+    match task.status {
+        TaskStatus::Queued if task.reopened() => "reopened",
         TaskStatus::Queued => "queued",
         TaskStatus::InProgress => "in progress",
         TaskStatus::Blocked => "question",
@@ -152,14 +154,14 @@ pub(crate) fn status_label(status: TaskStatus) -> &'static str {
     }
 }
 
-pub(crate) fn status_chip<'a, Message: 'a>(t: T, status: TaskStatus) -> Element<'a, Message> {
-    let kind = match status {
+pub(crate) fn status_chip<'a, Message: 'a>(t: T, task: &Task) -> Element<'a, Message> {
+    let kind = match task.status {
         TaskStatus::Blocked => Chip::Ask,
         TaskStatus::InProgress => Chip::Work,
         TaskStatus::Done => Chip::Done,
         TaskStatus::Queued | TaskStatus::Cancelled => Chip::Plain,
     };
-    chip(t, status_label(status), kind)
+    chip(t, status_label(task), kind)
 }
 
 /// What an agent does, told apart by shape as well as colour.

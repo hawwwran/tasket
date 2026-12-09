@@ -999,10 +999,6 @@ fn a_comment_made_before_the_agent_finished_still_reaches_it() {
         by: Some(paul.id),
     };
     store.complete(task, &done).unwrap();
-    // Times are in milliseconds: the next comment has to come after the task was closed.
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    // On the closed task it stays a comment.
-    store.comment(task, &says("Thanks.", None)).unwrap();
     let stop = store.agent_stop(paul.id, false).unwrap();
     assert_eq!(stop.news.len(), 1);
     assert_eq!(stop.news[0].comment.body, "Leave the footer alone.");
@@ -1017,6 +1013,76 @@ fn a_comment_made_before_the_agent_finished_still_reaches_it() {
     };
     store.update_task(unclaimed, &cancel).unwrap();
     assert!(store.take_news(paul.id).unwrap().is_empty());
+}
+
+#[test]
+fn the_users_comment_reopens_a_done_task_first_in_its_agents_queue() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "Make it green", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    let done = |summary: &str| Complete {
+        summary: summary.into(),
+        by: Some(paul.id),
+    };
+    store
+        .complete(task, &done("Made the button green"))
+        .unwrap();
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
+    let later = add(&mut store, "Later", Some(&paul.name), None);
+
+    let reopened = store
+        .comment(task, &says("Revert the change.", None))
+        .unwrap()
+        .task;
+    assert_eq!(reopened.status, TaskStatus::Queued);
+    assert!(reopened.reopened());
+    assert_eq!(reopened.result.as_deref(), Some("Made the button green"));
+    assert_eq!(reopened.assignee, Some(paul.id));
+    assert_eq!(reopened.claimed_at, None);
+    assert!(reopened.finished_at.is_some(), "it keeps when it was done");
+    // The idle agent is woken for it, ahead of the task queued before the comment.
+    assert_eq!(store.wake(paul.id).unwrap().task.map(|t| t.id), Some(task));
+    let back = store.agent_stop(paul.id, false).unwrap();
+    let back = back.task.unwrap();
+    assert_eq!(back.task.id, task);
+    assert!(back.task.reopened());
+    assert_eq!(back.comments.last().unwrap().body, "Revert the change.");
+    store.complete(task, &done("Reverted")).unwrap();
+    let again = store.task(task).unwrap().task;
+    assert_eq!(again.result.as_deref(), Some("Reverted"));
+    assert!(!again.reopened());
+
+    // Marked done by the user once reopened, it closes now, not when it was done before.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    store.comment(task, &says("Thanks.", None)).unwrap();
+    let mark_done = TaskPatch {
+        status: Some(TaskStatus::Done),
+        ..TaskPatch::default()
+    };
+    store.update_task(task, &mark_done).unwrap();
+    let closed = store.task(task).unwrap().task;
+    assert!(closed.finished_at > again.finished_at, "{closed:?}");
+
+    // The agent's own comment, a cancelled task and an answered question stay as they are.
+    store
+        .comment(task, &says("Reverted it.", Some(paul.id)))
+        .unwrap();
+    assert_eq!(store.task(task).unwrap().task.status, TaskStatus::Done);
+    let cancel = TaskPatch {
+        status: Some(TaskStatus::Cancelled),
+        ..TaskPatch::default()
+    };
+    store.update_task(later, &cancel).unwrap();
+    store.comment(later, &says("Never mind.", None)).unwrap();
+    assert_eq!(
+        store.task(later).unwrap().task.status,
+        TaskStatus::Cancelled
+    );
+    let question = asks(&mut store, paul.id, "Blue or green?", None, None);
+    store.comment(question, &says("Green.", None)).unwrap();
+    store.comment(question, &says("Darker.", None)).unwrap();
+    assert_eq!(store.task(question).unwrap().task.status, TaskStatus::Done);
 }
 
 #[test]

@@ -5,7 +5,7 @@ import type { Question } from "@/api/Question";
 import type { Task } from "@/api/Task";
 import { h } from "./dom";
 import { icon } from "./icons";
-import { CHIP, STATUS, hue } from "./status";
+import { CHIP, hue, statusWord } from "./status";
 import { ago } from "./time";
 
 export function tile(name: string | null, agent: number | null): HTMLElement {
@@ -56,7 +56,7 @@ export function taskRow(task: Task, open: (task: number) => void): HTMLElement {
     { className: "row" },
     h("span", { className: "clip grow", title: task.title }, `#${task.id} ${task.title}`),
     task.new_comments > 0 && h("span", { className: "chip work" }, `${task.new_comments} new`),
-    h("span", { className: CHIP[task.status] }, STATUS[task.status]),
+    h("span", { className: CHIP[task.status] }, statusWord(task)),
   );
   row.addEventListener("click", () => open(task.id));
   return h("li", {}, row);

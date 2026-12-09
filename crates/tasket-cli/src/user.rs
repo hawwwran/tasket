@@ -144,7 +144,7 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
         .map(|task| {
             [
                 format!("#{}", task.id),
-                status_label(task.status).to_owned(),
+                status_label(task).to_owned(),
                 owner(task),
                 task.title.clone(),
             ]
@@ -160,7 +160,7 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
     say!("#{} {}", task.id, task.title);
     say!(
         "{} · {} · from {} via {}, {}",
-        status_label(task.status),
+        status_label(task),
         owner(task),
         task.created_by.name(),
         task.source,
@@ -199,7 +199,12 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
         }
     }
     if let Some(result) = &task.result {
-        say!("\nResult: {result}");
+        let label = if task.reopened() {
+            "Earlier result"
+        } else {
+            "Result"
+        };
+        say!("\n{label}: {result}");
     }
     if !detail.attachments.is_empty() {
         say!("\nImages:");
@@ -270,6 +275,9 @@ pub(crate) async fn comment(
     } else if answered {
         let whose = task.assignee_name.as_deref().unwrap_or("the pool");
         say!("Answered: #{} is first in {whose}'s queue again.", task.id);
+    } else if task.status == TaskStatus::Queued && task.reopened() {
+        let whose = task.assignee_name.as_deref().unwrap_or("the pool");
+        say!("Reopened: #{} is first in {whose}'s queue.", task.id);
     } else {
         say!("Comment added to #{}.", task.id);
     }
@@ -377,8 +385,9 @@ fn resolve_project(project: String) -> anyhow::Result<String> {
     project_of(&cwd).context("the current directory has no name to use as a project")
 }
 
-fn status_label(status: TaskStatus) -> &'static str {
-    match status {
+fn status_label(task: &Task) -> &'static str {
+    match task.status {
+        TaskStatus::Queued if task.reopened() => "reopened",
         TaskStatus::Queued => "queued",
         TaskStatus::InProgress => "in progress",
         TaskStatus::Blocked => "question",

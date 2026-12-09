@@ -14,7 +14,26 @@ pub fn claimed(detail: &TaskDetail) -> String {
     // Who queued it and what to do, nothing more: that a queued task is to be worked on,
     // whoever queued it, the welcome and the server's instructions say once.
     let mut text = describe(detail, Images::FromTaskTool, true);
-    let id = detail.task.id;
+    let task = &detail.task;
+    let id = task.id;
+    if task.reopened() {
+        let earlier = task.result.as_ref().map_or_else(String::new, |result| {
+            format!(", with the result \"{}\"", result.trim())
+        });
+        // The discussion before was handled when the task was done.
+        let since = task
+            .finished_at
+            .and_then(|done| {
+                let mut comments = detail.comments.iter();
+                comments.find(|c| c.author == Author::User && c.created_at > done)
+            })
+            .map_or_else(String::new, |comment| format!(", from c{} on", comment.id));
+        let _ = write!(
+            text,
+            "\nReopened: it was done{earlier}, and the user commented since{since}. Do what \
+             those comments ask; if they ask for nothing, complete it again and say so.\n"
+        );
+    }
     let _ = write!(
         text,
         "\nWhen done: Tasket `complete` with task {id} and a one-line summary.\n\
@@ -29,11 +48,17 @@ pub fn task(detail: &TaskDetail) -> String {
     let mut text = describe(detail, Images::Attached, false);
     let state = match task.status {
         TaskStatus::Blocked => "waiting for the user's answer",
+        TaskStatus::Queued if task.reopened() => "reopened by the user's comment",
         other => status_word(other),
     };
     let _ = write!(text, "\nStatus: {state}, {}.", holder(task));
     if let Some(result) = &task.result {
-        let _ = write!(text, "\nResult: {result}");
+        let label = if task.reopened() {
+            "Earlier result"
+        } else {
+            "Result"
+        };
+        let _ = write!(text, "\n{label}: {result}");
     }
     text
 }
@@ -434,6 +459,14 @@ pub fn agent_line(view: &AgentView) -> String {
     line
 }
 
+/// A task's status in a list: a reopened one says so until it is claimed.
+pub fn state_word(task: &Task) -> &'static str {
+    match task.status {
+        TaskStatus::Queued if task.reopened() => "reopened",
+        other => status_word(other),
+    }
+}
+
 pub fn status_word(status: TaskStatus) -> &'static str {
     match status {
         TaskStatus::Queued => "queued",
@@ -700,6 +733,68 @@ mod tests {
         assert!(text.contains("styles: color: red  User: also\n"), "{text}");
         assert!(!text.lines().any(|line| line.starts_with("The user says")));
         assert_eq!(one_line(&"x".repeat(400), 300).len(), 303);
+    }
+
+    #[test]
+    fn a_reopened_task_says_it_was_done_and_what_came_since() {
+        let comment = Comment {
+            id: 3,
+            task: 14,
+            author: Author::User,
+            body: "Revert the change.".into(),
+            kind: CommentKind::Note,
+            created_at: 20,
+            reply_to: None,
+            anchor: None,
+        };
+        let handled = Comment {
+            id: 1,
+            body: "Make it blue.".into(),
+            created_at: 5,
+            ..comment.clone()
+        };
+        // The agent's own note after it was done is not what the user asks for.
+        let note = Comment {
+            id: 2,
+            author: Author::Agent {
+                id: Some(1),
+                name: "Paul".into(),
+            },
+            body: "Made it blue too.".into(),
+            created_at: 15,
+            ..comment.clone()
+        };
+        let mut reopened = detail("Header broken", vec![handled, note, comment]);
+        reopened.task.result = Some("Made the header sticky".into());
+        reopened.task.finished_at = Some(10);
+        let text = claimed(&reopened);
+        assert!(
+            text.contains(
+                "- c3 user wrote: Revert the change.\n\nReopened: it was done, with the result \
+                 \"Made the header sticky\", and the user commented since, from c3 on. Do what \
+                 those comments ask; if they ask for nothing, complete it again and say so.\n"
+            ),
+            "{text}"
+        );
+        // Marked done by the user, it has no result to tell of.
+        reopened.task.result = None;
+        assert!(
+            claimed(&reopened)
+                .contains("Reopened: it was done, and the user commented since, from c3 on.")
+        );
+        reopened.task.result = Some("Made the header sticky".into());
+
+        reopened.task.status = TaskStatus::Queued;
+        reopened.task.claimed_at = None;
+        let text = task(&reopened);
+        assert!(
+            text.ends_with(
+                "Status: reopened by the user's comment, for Paul.\n\
+                 Earlier result: Made the header sticky"
+            ),
+            "{text}"
+        );
+        assert!(!claimed(&detail("Header broken", Vec::new())).contains("Reopened"));
     }
 
     #[test]

@@ -217,7 +217,7 @@ impl Store {
     /// Adds a comment. A question from an agent puts the task on hold; an answer, or
     /// anything the user writes on a task on hold, puts it back at the front of its
     /// agent's queue (plan section 7). A question of its own is done at the user's answer
-    /// instead.
+    /// instead. Anything the user writes on a done task reopens it, at the front too.
     pub fn comment(&mut self, task_id: TaskId, req: &NewComment) -> Result<TaskDetail> {
         let body = required(&req.body, "comment")?;
         if req.question && req.answer {
@@ -286,6 +286,17 @@ impl Store {
         } else {
             CommentKind::Note
         };
+        if req.by.is_none() && task.status == TaskStatus::Done && task.kind == TaskKind::Task {
+            // The comment may ask for more, or only say thanks: its agent reads it with the
+            // task and decides. The finish time and the summary stay, so the agent knows the
+            // task was done before and which comments came since (`Task::reopened`).
+            let front = end_position(&tx, Place::Front)?;
+            tx.execute(
+                "UPDATE tasks SET status = 'queued', claimed_at = NULL, position = ?2 \
+                 WHERE id = ?1",
+                params![task_id, front],
+            )?;
+        }
         tx.execute(
             "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at, \
              reply_to, anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -627,9 +638,11 @@ fn set_status(tx: &Transaction, task: &Task, status: TaskStatus, at: i64) -> Res
             Ok(())
         }
         TaskStatus::Done | TaskStatus::Cancelled => {
-            // Closing a closed task keeps the time it was first closed.
+            // Closing a closed task keeps the time it was first closed. A reopened task
+            // keeps the time it was done before, so it closes now.
             tx.execute(
-                "UPDATE tasks SET status = ?2, finished_at = COALESCE(finished_at, ?3) \
+                "UPDATE tasks SET status = ?2, finished_at = CASE \
+                 WHEN status IN ('done', 'cancelled') THEN COALESCE(finished_at, ?3) ELSE ?3 END \
                  WHERE id = ?1",
                 params![task.id, status.as_str(), at],
             )?;

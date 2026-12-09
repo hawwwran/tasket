@@ -649,7 +649,7 @@ fn task_row<'a>(
                     down.map(|place| queue::Message::Move(id, place)),
                 ));
         }
-        line = line.push(ui::status_chip(t, task.status));
+        line = line.push(ui::status_chip(t, task));
     }
     // Inside its outline the text keeps clear of the edge; the outline itself starts a
     // little left of the group names.

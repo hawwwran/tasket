@@ -1386,3 +1386,37 @@ fn a_question_of_its_own_is_dismissed_not_done() {
     assert!(ui.find("Mark done").is_err());
     assert!(ui.find("Cancel task").is_err());
 }
+
+#[test]
+fn a_task_reopened_by_a_comment_says_so_and_keeps_the_earlier_result() {
+    let mut app = loaded();
+    let mut task = detail().task;
+    task.status = TaskStatus::Done;
+    task.result = Some("Took the dots out".into());
+    task.finished_at = Some(now() - 60_000);
+    // The pane draws the task the events keep up to date.
+    let changed = |app: &mut App, id: i64, task: &Task| {
+        let change = Change::Task {
+            task: Box::new(task.clone()),
+        };
+        let event = Event {
+            id,
+            at: now(),
+            change,
+        };
+        let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(event))));
+    };
+    changed(&mut app, 1, &task);
+    open(&mut app, 14);
+    let mut ui = screen(&app);
+    assert!(ui.find("Result").is_ok());
+    assert!(ui.find("Earlier result").is_err());
+    drop(ui);
+
+    task.status = TaskStatus::Queued;
+    changed(&mut app, 2, &task);
+    let mut ui = screen(&app);
+    for text in ["reopened", "Earlier result", "Took the dots out"] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+}

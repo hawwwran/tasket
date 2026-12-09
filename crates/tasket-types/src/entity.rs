@@ -52,10 +52,12 @@ pub struct Task {
     pub source: Source,
     /// What the browser extension captured with the task.
     pub context: Option<Capture>,
-    /// The agent's one-line summary when it completed the task.
+    /// The agent's one-line summary when it completed the task. The user's comment on the
+    /// done task reopens it and keeps the summary, as the earlier result: see `reopened`.
     pub result: Option<String>,
     pub created_at: Millis,
     pub claimed_at: Option<Millis>,
+    /// When it was done or cancelled. A reopened task keeps the time it was done last.
     pub finished_at: Option<Millis>,
     pub updated_at: Millis,
     // The fields below default, so that events stored before they came still replay.
@@ -70,6 +72,13 @@ pub struct Task {
 }
 
 impl Task {
+    /// Open again after it was done, through the user's comment (plan section 7): its
+    /// finish time and result are the earlier ones until it is done again. Reopen in the
+    /// app starts it over instead, without either.
+    pub fn reopened(&self) -> bool {
+        self.status.is_open() && self.finished_at.is_some()
+    }
+
     pub fn brief(&self) -> TaskBrief {
         TaskBrief {
             id: self.id,

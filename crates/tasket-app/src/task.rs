@@ -304,7 +304,7 @@ impl State {
         // Beside the list the pane is narrow: who the task is for takes what the buttons
         // leave.
         let whose = assignee(t, model, task);
-        let mut meta = row![ui::status_chip(t, task.status)]
+        let mut meta = row![ui::status_chip(t, task)]
             .spacing(SPACING)
             .align_y(Alignment::Center);
         meta = if covers {
@@ -333,7 +333,7 @@ impl State {
             body = body.push(shots);
         }
         if let Some(result) = &task.result {
-            body = body.push(fact(t, "Result", result));
+            body = body.push(fact(t, result_label(task), result));
         }
         body = body
             .push(column![caption(t, "Discussion"), self.discussion(t, detail)].spacing(SPACING));
@@ -404,7 +404,7 @@ impl State {
             );
         }
         if let Some(result) = &task.result {
-            story = story.push(fact(t, "Result", result));
+            story = story.push(fact(t, result_label(task), result));
         }
         let mut actions = Row::new().spacing(SPACING);
         for (label, message) in status_actions(task) {
@@ -521,10 +521,14 @@ impl State {
 
     fn reply_box<'a>(&'a self, t: T, task: &Task) -> Element<'a, AppMessage> {
         let asked = task.status == TaskStatus::Blocked;
+        // The user's comment on a done task gives it back to its agent (plan section 7).
+        let reopens = task.status == TaskStatus::Done && task.kind == TaskKind::Task;
         let editor = text_editor(&self.reply)
             .id(REPLY)
             .placeholder(if asked {
                 "Your answer to the question"
+            } else if reopens {
+                "A comment for the agent reopens the task"
             } else {
                 "A comment for the agent"
             })
@@ -642,6 +646,15 @@ fn title<'a>(t: T, task: &'a Task) -> Element<'a, AppMessage> {
     .into()
 }
 
+/// What the agent summed up: of an earlier round while the task is reopened.
+fn result_label(task: &Task) -> &'static str {
+    if task.reopened() {
+        "Earlier result"
+    } else {
+        "Result"
+    }
+}
+
 /// "Paul's, waiting for your answer. Filed 20 min ago from Cart."
 fn standing(task: &Task) -> String {
     let whose = match (&task.assignee_name, &task.project) {
@@ -652,6 +665,7 @@ fn standing(task: &Task) -> String {
     let state = match task.status {
         TaskStatus::Blocked => "waiting for your answer",
         TaskStatus::InProgress => "in progress",
+        TaskStatus::Queued if task.reopened() => "reopened by your comment",
         TaskStatus::Queued => "queued",
         TaskStatus::Done => "done",
         TaskStatus::Cancelled => "cancelled",

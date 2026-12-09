@@ -1428,7 +1428,13 @@ a comment can answer another by its id.
   and a handed-over task list the discussion with the ids.
 - The user's comment on a task with a question answers it, as now. On a queued task, a
   comment is part of the discussion the agent gets when it claims the task. A comment on a
-  finished task stays a comment; reopening a task is the review step under Later.
+  done task reopens it, as the user decided on 2026-12-09: it goes back to the front of its
+  agent's queue, which wakes the agent as a new task would. The time it was done and the
+  agent's summary stay, so `next` and the Stop hook hand it over as reopened, naming the
+  first comment since: do what the comments from there ask, or, for a "thanks", complete
+  it again. The app, the side panel and
+  `tasket show` mark it "reopened" until it is claimed. A comment on a cancelled task stays
+  a comment, and Reopen in the app starts a task over, without its result.
 - News for an agent: the user's comments on the task it has in progress, and the answers
   to its questions of their own (below). News is handed over apart from tasks, and neither
   a pause nor a task in progress holds it back: a pause stops new tasks, not what the agent
@@ -1613,8 +1619,8 @@ Where it differs from the plan above:
 - A question of its own is `done` at the user's answer, not when the answer is handed
   over: the answer still reaches its agent as news, and the user's list is clear at once.
 - A comment the user made before the agent closed the task it had claimed is news too:
-  the agent may finish in the turn the comment came in. A comment after that stays a
-  comment.
+  the agent may finish in the turn the comment came in. A comment after that reopens the
+  task, as section 7 says since 2026-12-09.
 - A question of its own stays with the agent that asked it: `update` and the app refuse to
   give it to another, who would get an answer to a question it never asked. Only the
   user's answer closes it; an agent's `comment` with `answer` is refused.
@@ -1856,8 +1862,8 @@ Ideas, not planned yet:
 - Starting a fresh agent for unassigned tasks (`claude -p` or `codex exec` in a git
   worktree, as Vibe Kanban does).
 - File leases, so two agents do not edit one file (from MCP Agent Mail).
-- A review step: the agent is done, the user checks it in the browser, then accepts or
-  reopens it with a comment.
+- A review step: the agent is done, the user checks it in the browser, then accepts it. A
+  comment already reopens a done task (section 7).
 - A tray icon, if the launcher and `tasket open` turn out not to be enough.
 - Voice comments.
 - A phone view.

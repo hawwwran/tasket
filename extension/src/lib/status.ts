@@ -1,3 +1,4 @@
+import type { Task } from "@/api/Task";
 import type { TaskStatus } from "@/api/TaskStatus";
 
 /** A task's status in the words the panel and the pins show. */
@@ -17,6 +18,19 @@ export const CHIP: Record<TaskStatus, string> = {
   done: "chip done",
   cancelled: "chip",
 };
+
+/**
+ * Open again after it was done, through the user's comment: it keeps the time it was done
+ * and its result until it is done again (tasket-types `Task::reopened`).
+ */
+export function reopened(task: Pick<Task, "status" | "finished_at">): boolean {
+  return ["queued", "in_progress", "blocked"].includes(task.status) && task.finished_at !== null;
+}
+
+/** A task's state as the panels show it: a reopened one says so until an agent claims it. */
+export function statusWord(task: Pick<Task, "status" | "finished_at">): string {
+  return task.status === "queued" && reopened(task) ? "reopened" : STATUS[task.status];
+}
 
 /** The app's eight agent colours, by the agent's id. */
 const HUES = [

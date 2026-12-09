@@ -12,7 +12,7 @@ import { icon } from "@/lib/icons";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
 import { ask, errorText } from "@/lib/messages";
 import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
-import { CHIP, STATUS } from "@/lib/status";
+import { CHIP, reopened, statusWord } from "@/lib/status";
 import { ago } from "@/lib/time";
 
 const EVERY = 2000;
@@ -216,9 +216,12 @@ class TaskView implements View {
     for (const comment of unseen) this.fresh.add(comment.id);
     if (unseen.length > 0 && document.visibilityState === "visible") void this.see();
     const asked = task.status === "blocked";
+    const whom = task.assignee_name ?? "the agent";
+    // The user's comment on a done task gives it back to its agent (plan section 7).
+    const reopens = task.status === "done" && task.kind === "task";
     this.words.placeholder = asked
       ? "Your answer"
-      : `A comment for ${task.assignee_name ?? "the agent"}`;
+      : `A comment for ${whom}${reopens ? " reopens the task" : ""}`;
     this.send.textContent = asked ? "Answer" : "Comment";
 
     const stamp = JSON.stringify(detail) + Math.floor(Date.now() / 60_000);
@@ -237,7 +240,7 @@ class TaskView implements View {
     const { task, attachments } = detail;
     const own = task.kind === "question";
     const who = task.assignee_name;
-    const standing = h("div", { className: "line" }, statusChip(task.status, own));
+    const standing = h("div", { className: "line" }, statusChip(task, own));
     if (who) standing.append(tile(who, task.assignee), h("span", {}, who));
     standing.append(
       h("span", { className: "muted small" }, `${own ? "asked" : "filed"} ${ago(task.created_at)}`),
@@ -287,7 +290,7 @@ class TaskView implements View {
       }
       story.append(shot);
     }
-    if (task.result) story.append(fact("Result", task.result));
+    if (task.result) story.append(fact(reopened(task) ? "Earlier result" : "Result", task.result));
     return story;
   }
 
@@ -356,9 +359,9 @@ class TaskView implements View {
 }
 
 /** A question of its own is "answered" once done: there was nothing to do. */
-function statusChip(status: TaskDetail["task"]["status"], own: boolean): HTMLElement {
-  const label = own && status === "done" ? "answered" : STATUS[status];
-  return h("span", { className: CHIP[status] }, label);
+function statusChip(task: TaskDetail["task"], own: boolean): HTMLElement {
+  const label = own && task.status === "done" ? "answered" : statusWord(task);
+  return h("span", { className: CHIP[task.status] }, label);
 }
 
 function fact(name: string, said: string): HTMLElement {
