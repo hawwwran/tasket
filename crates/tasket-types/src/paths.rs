@@ -168,7 +168,8 @@ impl DataDir {
         self.0.join("server.log.old")
     }
 
-    /// The attachments' files, named by id.
+    /// The attachments' files, a folder for each task that has some
+    /// (`Attachment::path_in`).
     pub fn attachments(&self) -> PathBuf {
         self.0.join("attachments")
     }
@@ -316,7 +317,9 @@ mod tests {
             "server.json.partial",
             "server.log.old",
             "attachments",
-            "attachments/17",
+            "attachments/14",
+            "attachments/14/17-build.log",
+            "attachments/new",
             "integrations/claude-code/hooks",
             "bin",
             "bin/.tasket.42.new",

@@ -134,7 +134,11 @@ mod tests {
                 .prefix("tasket-attach")
                 .tempdir()
                 .unwrap();
-            for dir in ["work/.playwright-mcp", "other/.ssh", ".tasket/attachments"] {
+            for dir in [
+                "work/.playwright-mcp",
+                "other/.ssh",
+                ".tasket/attachments/14",
+            ] {
                 fs::create_dir_all(root.path().join(dir)).unwrap();
             }
             Self { root }
@@ -192,8 +196,8 @@ mod tests {
         let places = Places::new();
         let shot = places.file("work/.playwright-mcp/shot.png", &png(800, 600));
         assert_eq!(places.read(shot).unwrap()[0].name, "shot.png");
-        let given = places.file(".tasket/attachments/17.pdf", b"%PDF");
-        assert_eq!(places.read(given).unwrap()[0].name, "17.pdf");
+        let given = places.file(".tasket/attachments/14/17-spec.pdf", b"%PDF");
+        assert_eq!(places.read(given).unwrap()[0].name, "17-spec.pdf");
         // Beside the attachments, the data dir is a hidden folder like any other.
         let token = places.file(".tasket/token", b"secret");
         assert!(places.read(token).unwrap_err().contains("hidden folder"));

@@ -2,6 +2,8 @@
 //! then files the task or the comment that takes them.
 
 use std::fmt::Write;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
@@ -9,12 +11,13 @@ use axum::extract::State;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use tasket_core::{CoreError, Store};
 use tasket_types::{
     Attachment, AttachmentId, ImageHeader, UNKNOWN_TYPE, UploadQuery, clean_name, file_type,
 };
 
 use crate::extract::{Params, Raw, Segments};
-use crate::files;
+use crate::folders;
 use crate::state::{AppState, Failure};
 
 /// Takes any file, up to the route's body limit. A whole PNG, JPEG or WebP image is kept as
@@ -45,7 +48,7 @@ pub(crate) async fn upload(
     // takes it and housekeeping drops it.
     let dir = Arc::clone(&state.attachments);
     let saved = attachment.clone();
-    tokio::task::spawn_blocking(move || files::write_attachment(&dir, &saved, &bytes))
+    tokio::task::spawn_blocking(move || folders::write(&dir, &saved, &bytes))
         .await
         .map_err(|err| Failure::internal(format!("saving an attachment: {err}")))?
         .map_err(|err| Failure::internal(format!("saving attachment {}: {err}", attachment.id)))?;
@@ -58,7 +61,24 @@ pub(crate) async fn download(
     State(state): State<AppState>,
     Segments(id): Segments<AttachmentId>,
 ) -> Result<Response, Failure> {
-    let attachment = state.run(move |store| store.attachment(id)).await?;
+    let mut again = true;
+    let (attachment, bytes) = loop {
+        let attachment = state.run(move |store| store.attachment(id)).await?;
+        let (dir, of) = (Arc::clone(&state.attachments), attachment.clone());
+        let bytes = tokio::task::spawn_blocking(move || folders::read(&dir, &of))
+            .await
+            .map_err(|err| Failure::internal(format!("reading an attachment: {err}")))?;
+        match bytes {
+            // The file moved since its record was read, as a task took the upload or
+            // housekeeping put it in its place: once more, from the record as it is now.
+            Err(err) if again && err.kind() == ErrorKind::NotFound => again = false,
+            bytes => break (attachment, bytes),
+        }
+    };
+    let bytes = bytes.map_err(|err| match err.kind() {
+        ErrorKind::NotFound => Failure::not_found(format!("the file of attachment {id}")),
+        _ => Failure::internal(format!("reading attachment {id}: {err}")),
+    })?;
     let mut headers = HeaderMap::new();
     headers.insert(X_CONTENT_TYPE_OPTIONS, "nosniff".parse().expect("a token"));
     match attachment.image() {
@@ -77,17 +97,32 @@ pub(crate) async fn download(
             );
         }
     }
-    let dir = Arc::clone(&state.attachments);
-    let bytes = tokio::task::spawn_blocking(move || files::read_attachment(&dir, &attachment))
-        .await
-        .map_err(|err| Failure::internal(format!("reading an attachment: {err}")))?
-        .map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotFound => {
-                Failure::not_found(format!("the file of attachment {id}"))
-            }
-            _ => Failure::internal(format!("reading attachment {id}: {err}")),
-        })?;
     Ok((headers, bytes).into_response())
+}
+
+/// Moves the files of the uploads a task or a comment just took into the task's folder.
+/// Called with the store still held, right after the call that took them, so that no
+/// client learns of the task before its files lie where their records say.
+pub(crate) fn settle(store: &Store, dir: &Path, taken: &[AttachmentId]) {
+    let taken: Vec<Attachment> = taken
+        .iter()
+        .filter_map(|id| store.attachment(*id).ok())
+        .collect();
+    folders::settle(dir, &taken);
+}
+
+/// Housekeeping of the files, with the store's: files that lie elsewhere go where their
+/// records say, and the uploads nothing took within a day go with their files. `starting`
+/// is the server's start, when the files a server before folders left are moved too.
+pub(crate) fn housekeeping(store: &mut Store, dir: &Path, starting: bool) -> Result<(), CoreError> {
+    folders::tidy(dir, starting, |id| match store.attachment(id) {
+        Ok(found) => Ok(Some(found)),
+        Err(CoreError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    });
+    let dropped = store.housekeeping()?;
+    folders::remove(dir, &dropped);
+    Ok(())
 }
 
 /// A name as the `filename*` of RFC 6266 takes it: UTF-8 with every byte outside RFC 5987's
@@ -106,7 +141,46 @@ fn percent_encoded(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::percent_encoded;
+    use serde_json::json;
+    use tasket_core::Store;
+
+    use super::{housekeeping, percent_encoded};
+
+    #[test]
+    fn housekeeping_moves_the_files_a_server_before_folders_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut store = Store::open_in_memory().unwrap();
+        let shot = store
+            .add_attachment("image/png", None, 3, Some((10, 10)))
+            .unwrap();
+        let log = store
+            .add_attachment("text/plain", Some("build.log"), 2, None)
+            .unwrap();
+        let new = json!({"body": "Fix this", "source": "cli", "attachments": [shot.id]});
+        let task = store
+            .create_task(&serde_json::from_value(new).unwrap())
+            .unwrap();
+        let flat = [
+            format!("{}.png", shot.id),
+            format!("{}.log", log.id),
+            // Its record is gone.
+            format!("{}.bin", log.id + 1),
+        ];
+        for file in &flat {
+            std::fs::write(dir.join(file), "ok").unwrap();
+        }
+
+        housekeeping(&mut store, dir, true).unwrap();
+
+        for file in &flat {
+            assert!(!dir.join(file).exists(), "{file}");
+        }
+        let taken = dir.join(format!("{}/{}.png", task.id, shot.id));
+        assert!(taken.exists(), "{}", taken.display());
+        let waiting = dir.join(format!("new/{}-build.log", log.id));
+        assert!(waiting.exists(), "{}", waiting.display());
+    }
 
     #[test]
     fn a_download_name_is_percent_encoded() {

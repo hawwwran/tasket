@@ -94,7 +94,14 @@ async fn create_task(
     State(state): State<AppState>,
     Body(req): Body<NewTask>,
 ) -> Result<(StatusCode, Json<Task>), Failure> {
-    let task = state.run(move |store| store.create_task(&req)).await?;
+    let dir = Arc::clone(&state.attachments);
+    let task = state
+        .run(move |store| {
+            let task = store.create_task(&req)?;
+            attachments::settle(store, &dir, &req.attachments);
+            Ok(task)
+        })
+        .await?;
     if task.kind == TaskKind::Question {
         notify::asked(&state, &task);
     }
@@ -129,7 +136,14 @@ async fn comment(
     Body(req): Body<NewComment>,
 ) -> Result<(StatusCode, Json<TaskDetail>), Failure> {
     let asked = req.question;
-    let detail = state.run(move |store| store.comment(id, &req)).await?;
+    let dir = Arc::clone(&state.attachments);
+    let detail = state
+        .run(move |store| {
+            let detail = store.comment(id, &req)?;
+            attachments::settle(store, &dir, &req.attachments);
+            Ok(detail)
+        })
+        .await?;
     if asked {
         notify::question(&state, &detail);
     }
@@ -154,7 +168,14 @@ async fn complete(
 ) -> Reply<Task> {
     // The user closing a task in the app is no news to the user.
     let by_agent = req.by.is_some();
-    let task = state.run(move |store| store.complete(id, &req)).await?;
+    let dir = Arc::clone(&state.attachments);
+    let task = state
+        .run(move |store| {
+            let task = store.complete(id, &req)?;
+            attachments::settle(store, &dir, &req.attachments);
+            Ok(task)
+        })
+        .await?;
     if by_agent {
         notify::finished(&state, &task);
     }

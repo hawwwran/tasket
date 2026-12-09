@@ -1,21 +1,25 @@
 //! What an attachment's record says about its file: whether it is an image, what it is
-//! called, and the name of its file in the data dir's `attachments` folder. The server
+//! called, and where its file lies in the data dir's `attachments` folder. The server
 //! writes that file and agents open it, so both name it from here.
 
-use crate::{Attachment, ImageType, MAX_IMAGE, MAX_PICTURE_PIXELS, MAX_SIDE};
+use std::path::{Path, PathBuf};
+
+use crate::{Attachment, AttachmentId, ImageType, MAX_IMAGE, MAX_PICTURE_PIXELS, MAX_SIDE};
 
 /// The type stored for a file whose sender gave none.
 pub const UNKNOWN_TYPE: &str = "application/octet-stream";
 
-/// The extensions a stored file may take from its name; any other file is `.bin`. Agents'
-/// file tools go by the extension, and no name gives a file one that is not listed here.
-/// No image type is listed: only a file whose bytes are an image gets an image's extension.
-const EXTENSIONS: &[&str] = &[
-    "pdf", "txt", "log", "md", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "html", "css",
-    "js", "ts", "diff", "patch", "har", "svg", "gif", "zip", "gz",
-];
+/// The folder, inside `attachments`, of the uploads no task has taken yet.
+pub const NEW_UPLOADS: &str = "new";
 
 const NAME_LIMIT: usize = 120;
+/// A file's name has at most 255 bytes on the usual filesystems, and the id and an
+/// image's extension go around this.
+const NAME_BYTES: usize = 200;
+/// What is kept of the end of a name that is cut, where its extension is.
+const NAME_END: usize = 20;
+
+const IMAGES: [ImageType; 3] = [ImageType::Png, ImageType::Jpeg, ImageType::Webp];
 
 impl Attachment {
     /// Its type when its bytes are a PNG, JPEG or WebP image. What a client draws of those
@@ -38,20 +42,39 @@ impl Attachment {
         self.image().is_some() && pixels <= MAX_PICTURE_PIXELS
     }
 
-    /// The name of its file in the attachments folder: `17.png`, `18.pdf`, `19.bin`.
-    pub fn file_name(&self) -> String {
-        let extension = match self.image() {
-            Some(image) => image.extension(),
-            None => self
-                .name
-                .as_deref()
-                .and_then(|name| name.rsplit_once('.'))
-                .map(|(_, extension)| extension.to_ascii_lowercase())
-                .and_then(|extension| EXTENSIONS.iter().find(|known| **known == extension))
-                .copied()
-                .unwrap_or("bin"),
+    /// Where its file lies in the attachments folder `dir`: in its task's folder, as
+    /// `14/17-build.log`, and in `new/` until a task or a comment takes it. The task's
+    /// number names the folder, as a title changes and a number does not.
+    pub fn path_in(&self, dir: &Path) -> PathBuf {
+        let folder = match self.task {
+            Some(task) => task.to_string(),
+            None => NEW_UPLOADS.to_owned(),
         };
-        format!("{}.{extension}", self.id)
+        dir.join(folder).join(self.file_name())
+    }
+
+    /// The name of its file: its own name after its id, as `17-build.log`, so that it opens
+    /// with the right app, two of one name lie side by side, and none is a hidden file.
+    /// Without a name it is `17.png`, or `17.bin` when it is no image. Only a file whose
+    /// bytes are an image ends in an image's extension.
+    pub fn file_name(&self) -> String {
+        let image = self.image();
+        let Some(name) = self.name.as_deref().and_then(file_safe) else {
+            let extension = image.map_or("bin", ImageType::extension);
+            return format!("{}.{extension}", self.id);
+        };
+        match image {
+            // Image viewers and agents' file tools go by the extension.
+            Some(image) if !names(&name, image) => {
+                format!("{}-{name}.{}", self.id, image.extension())
+            }
+            // A broken image, or another file named as one: an agent's file tool would
+            // send it to the model as an image.
+            None if IMAGES.iter().any(|image| names(&name, *image)) => {
+                format!("{}-{name}.bin", self.id)
+            }
+            _ => format!("{}-{name}", self.id),
+        }
     }
 
     /// What to call it where it is shown: its name, or its file's when it came without one.
@@ -73,14 +96,63 @@ pub fn clean_name(given: &str) -> Option<String> {
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }
-    if name.chars().count() <= NAME_LIMIT {
-        return Some(name);
+    Some(shortened(&name))
+}
+
+/// The attachment a file in the attachments folder is named for, by `Attachment::file_name`.
+pub fn file_id(file_name: &str) -> Option<AttachmentId> {
+    let digits = file_name.find(|c: char| !c.is_ascii_digit())?;
+    match &file_name[digits..] {
+        rest if rest.starts_with(['-', '.']) => file_name[..digits].parse().ok(),
+        _ => None,
     }
-    // The end holds the extension, so the middle goes.
+}
+
+/// A record's name as part of a file's name, on any system: without the characters
+/// Windows keeps for itself, and without the dots and spaces it drops from a name's end.
+/// Without line breaks of any kind too, as agents are shown the path on one line.
+/// `clean_name` saw to the rest when the name was taken; this holds for any record all the
+/// same, as a path is built from it.
+fn file_safe(name: &str) -> Option<String> {
+    let safe: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            '\u{2028}' | '\u{2029}' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let safe = shortened(safe.trim().trim_end_matches(['.', ' ']));
+    (!safe.is_empty()).then_some(safe)
+}
+
+/// Whether the name has the extension of the image its bytes are.
+fn names(name: &str, image: ImageType) -> bool {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, end)| end.to_ascii_lowercase());
+    match (image, extension.as_deref()) {
+        (ImageType::Jpeg, Some("jpg" | "jpeg")) => true,
+        (_, Some(extension)) => extension == image.extension(),
+        (_, None) => false,
+    }
+}
+
+/// A name within `NAME_LIMIT` characters and `NAME_BYTES` bytes. The end holds the
+/// extension, so the middle goes.
+fn shortened(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
-    let tail: String = chars[chars.len() - 20..].iter().collect();
-    let head: String = chars[..NAME_LIMIT - 21].iter().collect();
-    Some(format!("{head}~{tail}"))
+    if chars.len() <= NAME_LIMIT && name.len() <= NAME_BYTES {
+        return name.to_owned();
+    }
+    let tail: String = chars[chars.len() - NAME_END..].iter().collect();
+    let kept = chars.len().min(NAME_LIMIT) - NAME_END - 1;
+    let mut head: String = chars[..kept].iter().collect();
+    while head.len() + 1 + tail.len() > NAME_BYTES {
+        head.pop();
+    }
+    format!("{head}~{tail}")
 }
 
 /// The type a sender gave for a file that is no image, made fit to store: never one of the
@@ -144,19 +216,65 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_file_is_named_by_what_it_is() {
+    fn a_stored_file_keeps_its_name_after_its_id() {
         let name = |mime, name| attachment(mime, name).file_name();
-        assert_eq!(name("image/png", Some("shot.exe")), "17.png");
-        assert_eq!(name("image/jpeg", None), "17.jpg");
-        assert_eq!(name("application/pdf", Some("Invoice.PDF")), "17.pdf");
-        assert_eq!(name(UNKNOWN_TYPE, Some("build.log")), "17.log");
-        assert_eq!(name(UNKNOWN_TYPE, Some("run.sh")), "17.bin");
-        // Its bytes were no image, whatever the name says.
-        assert_eq!(name(UNKNOWN_TYPE, Some("broken.png")), "17.bin");
-        assert_eq!(name(UNKNOWN_TYPE, Some("README")), "17.bin");
+        assert_eq!(name(UNKNOWN_TYPE, Some("build.log")), "17-build.log");
+        assert_eq!(name(UNKNOWN_TYPE, Some("run.sh")), "17-run.sh");
+        assert_eq!(name(UNKNOWN_TYPE, Some("README")), "17-README");
+        // Not a hidden file where it lies.
+        assert_eq!(name(UNKNOWN_TYPE, Some(".env")), "17-.env");
         assert_eq!(name(UNKNOWN_TYPE, None), "17.bin");
+        assert_eq!(name("image/jpeg", None), "17.jpg");
+        assert_eq!(name("image/png", Some("shot.PNG")), "17-shot.PNG");
+        assert_eq!(name("image/jpeg", Some("photo.jpeg")), "17-photo.jpeg");
+        // Its bytes were no image, whatever the name says.
+        assert_eq!(name(UNKNOWN_TYPE, Some("broken.png")), "17-broken.png.bin");
+        assert_eq!(
+            name("image/svg+xml", Some("photo.JPEG")),
+            "17-photo.JPEG.bin"
+        );
+        assert_eq!(name("image/svg+xml", Some("logo.svg")), "17-logo.svg");
+        // An image opens by its extension, so it has the one of its bytes.
+        assert_eq!(name("image/png", Some("shot.exe")), "17-shot.exe.png");
+        assert_eq!(name("image/webp", Some("Screenshot")), "17-Screenshot.webp");
+        // A record is not trusted to hold a clean name: the path is built from it.
+        assert_eq!(name(UNKNOWN_TYPE, Some("../a\\b\n.txt")), "17-.._a_b_.txt");
+        assert_eq!(name(UNKNOWN_TYPE, Some("  ")), "17.bin");
+        // What Windows would refuse, or take for a stream or another name.
+        assert_eq!(name(UNKNOWN_TYPE, Some("what?.txt")), "17-what_.txt");
+        assert_eq!(name(UNKNOWN_TYPE, Some("a:b <1>.")), "17-a_b _1_");
+        assert_eq!(name(UNKNOWN_TYPE, Some("a\u{2028}b.txt")), "17-a_b.txt");
+        let wide = name(
+            UNKNOWN_TYPE,
+            Some(&format!("{}.pdf", "\u{1F600}".repeat(100))),
+        );
+        assert!(wide.len() <= 255 && wide.ends_with(".pdf"), "{wide}");
+
         assert_eq!(attachment("image/png", None).label(), "17.png");
         assert_eq!(attachment("text/plain", Some("a.txt")).label(), "a.txt");
+    }
+
+    #[test]
+    fn a_file_lies_in_its_tasks_folder() {
+        let dir = Path::new("/data/attachments");
+        let mut log = attachment("text/plain", Some("build.log"));
+        assert_eq!(
+            log.path_in(dir),
+            Path::new("/data/attachments/new/17-build.log")
+        );
+        log.task = Some(14);
+        assert_eq!(
+            log.path_in(dir),
+            Path::new("/data/attachments/14/17-build.log")
+        );
+
+        assert_eq!(file_id("17-build.log"), Some(17));
+        assert_eq!(file_id("17.png"), Some(17));
+        // The name may start with digits itself.
+        assert_eq!(file_id("17-2026-12-09.log"), Some(17));
+        for other in ["17", "new", ".17.partial", "17build.log", "-17.png", ""] {
+            assert_eq!(file_id(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -174,6 +292,10 @@ mod tests {
         let cleaned = clean_name(&long).unwrap();
         assert_eq!(cleaned.chars().count(), NAME_LIMIT);
         assert!(cleaned.ends_with(".pdf"));
+        // Short in characters, long in bytes.
+        let wide = format!("{}.pdf", "\u{1F600}".repeat(60));
+        let cleaned = clean_name(&wide).unwrap();
+        assert!(cleaned.len() <= NAME_BYTES && cleaned.ends_with(".pdf"));
     }
 
     #[test]

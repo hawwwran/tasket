@@ -600,13 +600,16 @@ async fn any_file_is_taken_and_served_as_a_download() {
     assert_eq!(fake["mime"], "application/octet-stream");
     let (_, shot) = call(&app, upload(png(10, 10))).await;
     let id = |attachment: &Value| attachment["id"].as_i64().unwrap();
-    for (attachment, file) in [
-        (&logo, "svg"),
-        (&log, "log"),
-        (&fake, "bin"),
-        (&shot, "png"),
+    // Each waits under its own name, after its id, until a task takes it.
+    let waiting =
+        |attachment: &Value, name: &str| files.join(format!("new/{}{name}", id(attachment)));
+    for (attachment, name) in [
+        (&logo, "-logo.svg"),
+        (&log, "-build výstup.LOG"),
+        (&fake, "-shot.png.bin"),
+        (&shot, ".png"),
     ] {
-        let path = files.join(format!("{}.{file}", id(attachment)));
+        let path = waiting(attachment, name);
         assert!(path.exists(), "{}", path.display());
     }
 
@@ -621,6 +624,18 @@ async fn any_file_is_taken_and_served_as_a_download() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{task}");
+    // The task's files moved to its folder; what it did not take still waits.
+    let folder = files.join(task["id"].to_string());
+    for (attachment, name) in [
+        (&logo, "-logo.svg"),
+        (&log, "-build výstup.LOG"),
+        (&shot, ".png"),
+    ] {
+        let path = folder.join(format!("{}{name}", id(attachment)));
+        assert!(path.exists(), "{}", path.display());
+        assert!(!waiting(attachment, name).exists());
+    }
+    assert!(waiting(&fake, "-shot.png.bin").exists());
     let path = format!("/tasks/{}", task["id"]);
     let (_, detail) = call(&app, request(Method::GET, &path, None)).await;
     // The images stay where a client from before files looks; the files stand beside.
@@ -723,6 +738,14 @@ async fn comments_and_completions_take_attachments() {
     // Neither is the task's own.
     assert_eq!(detail["attachments"], json!([]));
     assert_eq!(detail["files"], json!([]));
+    // Their files lie in the task's folder all the same.
+    let folder = dir.path().join("attachments").join(task["id"].to_string());
+    for name in [
+        format!("{}-out.log", log["id"]),
+        format!("{}.png", shot["id"]),
+    ] {
+        assert!(folder.join(&name).exists(), "{name}");
+    }
 }
 
 #[tokio::test]

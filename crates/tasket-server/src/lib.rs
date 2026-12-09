@@ -8,6 +8,7 @@
 mod attachments;
 mod extract;
 mod files;
+mod folders;
 mod guard;
 mod notify;
 mod pairing;
@@ -79,8 +80,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .port();
     files::private_database(&config.data)?;
     let mut store = Store::open(&config.data.database())?;
-    let dropped = store.housekeeping()?;
-    files::remove_attachments(&config.data.attachments(), &dropped);
+    attachments::housekeeping(&mut store, &config.data.attachments(), true)?;
     // Nobody follows the stream yet; the next store call would broadcast them late.
     store.take_events();
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -125,11 +125,7 @@ async fn housekeeping(state: AppState) {
         hourly.tick().await;
         let dir = Arc::clone(&state.attachments);
         let tidied = state
-            .run(move |store| {
-                let dropped = store.housekeeping()?;
-                files::remove_attachments(&dir, &dropped);
-                Ok(())
-            })
+            .run(move |store| attachments::housekeeping(store, &dir, false))
             .await;
         if let Err(err) = tidied {
             tracing::warn!("housekeeping failed: {err}");

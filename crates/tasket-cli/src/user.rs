@@ -131,7 +131,7 @@ async fn attach(client: &Client, paths: &[PathBuf]) -> anyhow::Result<Vec<Attach
     Ok(attachments)
 }
 
-/// "  17  shot.png, image/png, 120 KiB, /home/me/.local/share/tasket/attachments/17.png".
+/// "  17  shot.png, image/png, 120 KiB, /home/me/.local/share/tasket/attachments/14/17-shot.png".
 fn attachment_line(attachment: &Attachment, files: &Path) -> String {
     // The type of a file whose sender named none says nothing.
     let kind = match attachment.mime.as_str() {
@@ -144,7 +144,7 @@ fn attachment_line(attachment: &Attachment, files: &Path) -> String {
         attachment.id,
         attachment.label().replace(char::is_control, " "),
         (attachment.size + 1023) / 1024,
-        files.join(attachment.file_name()).display()
+        attachment.path_in(files).display()
     )
 }
 
