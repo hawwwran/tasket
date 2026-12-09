@@ -4,8 +4,9 @@ Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable
 in section 12), Phases 3 to 5 built. Live on 2026-12-08, with Chrome and Claude Code: the
 install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the idle wake
 (Phase 4). Of Phase 3b only the removal test is left, which is the very last step. Phase 7,
-working from the browser, is built but for its step 5 and the live half of its spikes, and
-Phase 8, picking in Rust desktop apps, is planned. Phase 6, extended support, comes after them: the
+working from the browser, is built but for its step 5 and the live half of its spikes.
+Phase 7b, attachments and the discussion as a chat, and Phase 8, picking in Rust desktop
+apps, are planned, in that order. Phase 6, extended support, comes after them: the
 other platforms and browsers, Brave's live test included, Codex's live test and its wake
 through `codex queue`, which is not built yet, and the source locations' live test
 (Phase 5). Facts about Claude Code,
@@ -773,7 +774,7 @@ tasket/
 Each phase ends with something usable. Its "done when" is the acceptance test.
 
 The phases run in the order written here, which since 2026-12-08 is not the order of their
-numbers: Phase 6, extended support, comes after Phases 7 and 8. The live test of
+numbers: Phase 6, extended support, comes after Phases 7, 7b and 8. The live test of
 *Remove Tasket from this computer* (Phase 3b) is the very last step, once everything else
 works.
 
@@ -1667,12 +1668,199 @@ Flatpak app puts its own `tasket` in the data dir whenever the bytes differ
 which refuses a database that migration 7 has touched. The phase reaches a machine with
 the release that carries it; before that it runs on a data dir and a port of its own.
 
+### Phase 7b: attachments, and the discussion as a chat
+
+Planned on 2026-12-09, at the user's request: every box where the user writes a task or a
+comment takes files and images, in the extension and in the desktop app, by pasting, by
+drag and drop, and through a file chooser. Agents attach files and images to their
+comments too, and a task's discussion reads as a chat. It comes before Phase 8.
+
+**The discussion as a chat**
+
+- In the app's two layouts and in the side panel alike, Roll call's way: an agent's
+  messages on the left beside its tile, in its colour; the user's on the right. Each is as
+  wide as its text, up to four fifths of the pane, and messages in a row from the same
+  speaker go under one name.
+- In Lanes and the side panel the task's body opens the chat as its filer's first
+  message; Roll call keeps the task as a page beside its conversation, so the body is not
+  shown twice. Each time the agent completes the task, its summary shows as its message
+  ("Done: ..."), and a reopen as a line across the chat where the user's comment reopened
+  it. A question keeps the ask colour.
+- The id, the time, "new" and Reply stay on each message, smaller, and the box stays
+  under the chat.
+- Attachments show inside their message: images as thumbnails that open large, other
+  files as a line with name and size.
+
+**What the user does**
+
+- The boxes: in the extension, the picker's box on the page and the side panel's box; in
+  the app, the new-task box, a task's reply box and Roll call's answer box.
+- Into each, three ways: Ctrl+V of an image or of files copied in the file manager, a drop
+  onto the box, and a paperclip button that opens the file chooser. When the clipboard
+  holds text as well, as after copying cells of a spreadsheet, Ctrl+V pastes the text and
+  attaches nothing. Chrome may give a page only the paths of files copied in Files, which
+  a page cannot read; step 3 tries it, and the extension promises pasting images if that
+  holds.
+- What is attached shows under the box before it is sent: an image as a thumbnail, any
+  other file with its name and size, each with a button that takes it off again. It is
+  uploaded when the box is sent, which files the task or the comment with it, so a box
+  left open for days does not lose its files to housekeeping.
+- In a task and its discussion, images show as the screenshot does now, and a file as a
+  line with its name and size. The extension downloads it on a click; the app opens it in
+  the desktop's default app or saves it where the user chooses.
+
+**What the agent sends**
+
+- `comment` and `complete` take `attachments`: absolute paths of files on the agent's
+  machine, such as a screenshot of the result or a log. The MCP bridge reads and uploads
+  each, then files the comment with them. A relative path, a path it cannot read, a hidden
+  file (`.env`), a path through a hidden folder (`~/.ssh`), or an image over the limits
+  fails the call, naming the path and the limit, before anything is filed.
+- Hidden folders are allowed inside the session's working directory, where screenshot
+  tools write (`.playwright-mcp/`), and on the way to Tasket's attachments folder. The
+  check reads the path with its links resolved. It makes it harder for a page an agent
+  reads to talk it into attaching keys, and it is no wall: a secret in a plain folder
+  still goes through, though only to the user's own server.
+- The bridge scales nothing down, so a screenshot over 2000 px on a side, as a HiDPI
+  screen gives, fails. Scaling it in the bridge takes an image decoder in `tasket`: the
+  user decides at step 2.
+- `complete` files the summary as a comment marked `done`, with its attachments, and sets
+  `result` as now. So each round's summary and files stay in the discussion when a
+  reopened task is completed again. A task completed before this phase has no such
+  comment, and its `result` shows as the closing message. A `done` comment does not count
+  among the comments the user has not seen, so finished tasks do not fill "New comments".
+- The same limits apply as for the user's files. Agents run where the server runs, so a
+  path is all an agent needs; the CLI's `--attach` does the same for a person.
+
+**What the agent gets**
+
+- Images (PNG, JPEG and WebP, as now) come from the `task` tool as images, the comments'
+  images too: the task's own first, then the comments', newest first, up to four images
+  and 4 MiB in one answer. `MAX_TASK_IMAGES` and `MAX_TASK_IMAGE_BYTES` become that limit
+  on an answer and no longer cap what a task takes when it is filed.
+- Every attachment, images included, is also listed in the brief, the `task` tool and the
+  Stop hook's news, with its name, size and the path of its file in the data dir. The agent
+  opens it with its own file tools; Claude Code's Read takes images, PDFs and text. So a
+  PDF or a log reaches the agent, and so does a fifth image. The agents run on the server's
+  machine, as they do in every phase so far. The data dir lies outside the agent's
+  working directories, so Read may ask for permission each time: step 2 tries a rule the
+  setup writes that allows reading the attachments folder.
+
+**Data and interfaces** (sections 7 and 8 change as this is built)
+
+- `attachments` gains `comment`, the comment that took it (none for the task's own), and
+  `name`, the file's name as the user gave it, for showing.
+- An image is told from its bytes, as now. The stored `mime` becomes text: the image's
+  type, or for any other file the type the client gave, which is only shown. The file on
+  disk is `attachments/<id>.<ext>`: the image's extension, for another file its name's
+  extension lowercased when it is on a short list (`pdf`, `txt`, `log`, `md`, `json`,
+  `csv`, `xml`, `yaml`, `toml`, `html`, `zip` and the like), else `.bin`. Agents' file
+  tools go by the extension, and only a listed one ever comes from a name.
+- Any other file is served as a download: `application/octet-stream`, `nosniff`, and
+  `Content-Disposition: attachment` with the name as RFC 6266 `filename*`, percent-encoded
+  UTF-8 with control characters removed. It is never shown inline. SVG and GIF count as
+  files.
+- Sizes: images as now, at most 2000 px on a side and 3 MiB; a client scales a larger image
+  down first, as `lib/screenshot.ts` does for the screenshot. Any other file up to 10 MiB,
+  and a task's attachments, its comments' included, up to 50 MiB together. That replaces
+  the 4 MiB a task's images may take today, in `claim` and in the CLI.
+- `POST /attachments?name=` takes any file. `POST /tasks/{id}/comments` takes `attachments`
+  as `POST /tasks` does, and a comment that has attachments may have no text. The comment
+  event and `TaskDetail` carry them. Housekeeping still drops an upload that nothing took
+  within a day.
+- Older clients go on working: a session keeps the bridge it started with, and the app or
+  the extension may be a release behind the server. They read comment kinds and image
+  types as closed lists, so neither gets a new value where they look. The summary is a
+  `note` with `done` set. `TaskDetail.attachments` stays the task's own images, as now;
+  the task's other files come in a list beside it, and each comment carries its own
+  attachments, in fields an older client skips.
+- The CLI: `tasket add` and `tasket comment` take `--attach <file>`, more than once;
+  `tasket show` lists the attachments with their paths.
+
+**The extension**
+
+- One piece, `lib/attach.ts`, serves both boxes: paste (`clipboardData.files`), drop
+  (`dataTransfer.files`) and the paperclip, a hidden `<input type="file" multiple>`. All
+  three are browser APIs, so no new package.
+- The picker and the side panel hand the bytes to the background, which uploads them.
+  Chrome's messages carry JSON only, so the bytes go as base64, one message per file:
+  a message holds at most 64 MiB, and 10 MiB of a file is about 13.3 MiB as base64.
+- In the picker's box the screenshot is one of the task's own images, which the `task`
+  tool hands out first.
+- The picker's box is on the page, so the page's own listeners see a paste or a drop
+  there before Tasket does, as they see what is typed: a page with a drop zone of its
+  own may take a dropped file and upload it. What the paperclip's chooser gives, the page
+  cannot read, and the side panel's box has neither limit. At step 3 the user decides,
+  on a page that handles drops itself, whether the picker's box keeps paste and drop or
+  only the paperclip.
+
+**The desktop app**
+
+Iced gives none of the three on GNOME's Wayland session:
+
+- its clipboard reads text only (window_clipboard 0.5 over smithay-clipboard 0.7);
+- winit 0.30.13 reports dropped files on X11 only, and the Flatpak runs on Wayland
+  (`--socket=fallback-x11`);
+- it has no file chooser.
+
+So:
+
+- The file chooser is the desktop portal's `FileChooser.OpenFile`, called over D-Bus with
+  zbus. It works the same in the Flatpak, and the files come through the document portal.
+- Paste and drop go through a module of the app that uses smithay-client-toolkit's data
+  device: it asks the clipboard or the drop for images, for
+  `application/vnd.portal.filetransfer` and for `text/uri-list`. Files copied or dragged
+  from Files come as the last, host paths the Flatpak cannot open; the file-transfer
+  portal's key, which the second carries, opens them inside the sandbox, as GTK does it.
+  Under X11, winit's dropped-file event does the drop.
+- Ctrl+V in a box pastes text when the clipboard holds any, as now; otherwise it attaches
+  the image or the files that are there.
+- A drop goes to the box with the focus, else to the open task's reply box, else to the
+  new-task box. While files are dragged over the window, it says which box takes them.
+- Open copies a file attachment to a temporary file named after its `name`, made safe,
+  and hands that to the portal's `OpenURI.OpenFile`, so the desktop picks the app by the
+  real name. Save as goes through `FileChooser.SaveFile`.
+- No new crate is expected: zbus 6.3.0 (through notify-rust) and smithay-client-toolkit
+  0.20.0 (through Iced's clipboard) are in `Cargo.lock` already, and are taken at exactly
+  those versions so that no third copy comes in. Taking them directly may switch on
+  features that pull in more, so the lock is checked against the 14-day rule before
+  anything builds.
+
+**Order**
+
+1. The discussion as a chat, in the app and the side panel, before anything is attached:
+   it decides where attachments show. The summary comes from `result` until step 2.
+2. Server, store and types: comment attachments, any file, names and limits; `done`
+   comments; the brief, the `task` tool and the news with the paths; `comment` and
+   `complete` with `attachments` for agents; the CLI's `--attach`.
+3. The extension: the side panel's box, then the picker's; attachments in the chat.
+4. The app: first a spike of paste and drop, on which nothing in steps 1 to 3 depends. A
+   second data device beside the clipboard's has to get an image pasted and a file dropped
+   from Files, on GNOME's Wayland session, in the dev app and inside a Flatpak sandbox;
+   Mutter may hand a drop to one data device of a program only. If it does not, the user
+   decides what the app's boxes promise. Then the file chooser, paste and drop; the
+   attached line under each box; attachments in the chat, files with Open and Save as.
+
+Each step comes with its tests. The e2e tests paste, drop and choose files through
+Playwright; in the app, view tests cover what is drawn, and paste, drop and the portals
+are tried by hand in the dev app.
+
+Done when: in the dev stack the user attaches a screenshot by pasting, a PDF by dropping
+and a log through the file chooser, in the side panel's box, the picker's box and the app's
+new-task and reply boxes. An agent started with `scripts/dev claude` gets the screenshot as
+an image and reads the PDF and the log from their paths. Pasting and dropping a file from
+Files also works inside the Flatpak: in a build of it run on a data dir and a port of its
+own, or in the release that carries the phase, since a build of this phase does not go
+over an installed release (the note that closes Phase 7). A comment that is only an
+attachment, on a done task, reopens it. The agent comments with a screenshot of its
+result, which shows in the chat in the app and the side panel.
+
 ### Phase 8: picking in Rust desktop apps
 
 Planned on 2026-12-09, at the user's request: do in a Rust desktop app what the extension
 does on a web page. The user starts *Pick element*, points at a widget in the app's window,
 clicks it and files a task. The agent gets the widget's text, where it sits in the window,
-a screenshot and, where the app can give one, its source location. It comes after Phase 7
+a screenshot and, where the app can give one, its source location. It comes after Phase 7b
 and before Phase 6: it is Linux, and only what is not Linux or not Chrome waits for
 Phase 6. The user's Rust apps are Iced 0.14 (Tasket itself, bakkit) and egui 0.33 through
 eframe (easy-player, not-teams).
