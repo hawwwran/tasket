@@ -48,6 +48,21 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.3.0" date="2026-12-09">
+      <description>
+        <ul>
+          <li>A task's discussion now reads as a chat, in the app and in the extension's side panel. The agent's messages appear on the left in its colour and yours on the right. The agent's summary shows as the task's result, and the chat opens at the newest message.</li>
+          <li>A comment on a done task now reopens it. The task goes back to the front of its agent's queue and wakes the agent, which is told what it reported before and which comments are new. The app, the side panel, the CLI and the MCP task list mark it "reopened" until it is claimed.</li>
+          <li>An agent can now hold several tasks at once, so an agent that hands work to its own workers can take one task per worker. The app shows the task it claimed first as the one it is working on.</li>
+          <li>The extension's side panel has a toolbar that starts the element picker on the current page. Pointing at a task's selector outlines its element on the page, and the eye button next to it scrolls to the element. In Chrome this works only on tabs where you have clicked Tasket's toolbar button or turned on the site's pins.</li>
+          <li>Agents are now told they may choose which of their own queued tasks to take next, for example to skip one that would clash with the task they already hold.</li>
+          <li>The extension's popup now lists only the page's open tasks and has a button that opens the side panel. The side panel's list shows questions, news and every open task, and can also show the last 20 closed tasks.</li>
+          <li>Clicking the pairing code in the Integrations view now copies it, so you no longer have to type it into the extension's options.</li>
+          <li>Moving the pointer over task cards no longer leaves flickering lines around them. Cards in the app and the extension no longer have a shadow.</li>
+          <li>The scrollbar in the app's rail no longer covers the agents' states and the lane counts.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-09">
       <description>
         <ul>
