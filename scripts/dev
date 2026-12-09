@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+#
+# A Tasket for development beside the installed one, which it must never touch.
+#
+#   scripts/dev <command> [arguments]
+#
+# The dev Tasket lives in ~/.tasket-dev (TASKET_DEV_ROOT): a data dir, a copy of the built
+# `tasket`, a Claude Code config dir and a Chrome profile, all its own, with its logs in
+# logs/. Its server listens on 7788 (TASKET_DEV_PORT). The installed Tasket keeps
+# ~/.local/share/tasket, its service and port 7787. Every command that builds or starts
+# something runs scripts/dev-check first and stops when it finds a way dev could reach the
+# installed Tasket. dev-check also says why each part has to stand apart.
+#
+# First time:  setup, then claude (log in with /login and quit), then plugin.
+# Then:        start; after a change, build and restart what it touches.
+#
+# Commands:
+#   setup                    make the folders and build everything
+#   build [rust|extension]   build both or one; the Rust build is copied to the dev bin
+#   plugin [args]            tasket install claude-code, into the dev config dir only
+#   start [PART...]          start the parts not running, in the background
+#   stop [PART...]           stop them
+#   restart [PART...]        stop and start them, such as after a build
+#   status                   which parts run
+#   claude [args]            run Claude Code on the dev config dir
+#   tasket <args>            another tasket command against the dev Tasket; the ones that
+#                            set up this computer are refused
+#   check [--quiet]          tell whether dev stands apart from the installed Tasket
+#
+# The parts are server, app (the desktop app from target/debug) and chrome (Chrome on the
+# dev profile, with the dev extension loaded and paired by scripts/dev-chrome.mjs); all
+# three when none is named.
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ROOT="$(realpath -m -- "${TASKET_DEV_ROOT:-$HOME/.tasket-dev}")"
+PORT="${TASKET_DEV_PORT:-7788}"
+DATA="$ROOT/data"
+BIN="$ROOT/bin"
+TASKET="$BIN/tasket"
+CLAUDE_DIR="$ROOT/claude"
+CHROME_DIR="$ROOT/chrome"
+RUN="$ROOT/run"
+LOGS="$ROOT/logs"
+BUILD="$REPO/target/debug"
+EXTENSION_BUILD="$REPO/extension/.output/chrome-mv3"
+CHROME="${TASKET_DEV_CHROME:-google-chrome}"
+PARTS=(server app chrome)
+
+die() {
+  printf 'scripts/dev: %s\n' "$*" >&2
+  exit 1
+}
+
+check() {
+  python3 -I "$REPO/scripts/dev-check" --data "$DATA" --tasket "$TASKET" --claude "$CLAUDE_DIR" \
+    --chrome "$CHROME_DIR" --port "$PORT" --repo "$REPO" --extension "$EXTENSION_BUILD" "$@"
+}
+
+GUARDED=0
+guard() {
+  ((GUARDED)) && return 0
+  check --quiet || die "stopped: dev could reach the installed Tasket. scripts/dev check tells all."
+  GUARDED=1
+}
+
+need_tasket() {
+  [[ -x $TASKET ]] || die "no dev tasket at $TASKET yet: scripts/dev build"
+}
+
+# The pid of the dev server, when one runs on the dev port.
+dev_server_pid() {
+  local pid exe
+  pid=$(python3 -I -c '
+import json, sys
+info = json.load(open(sys.argv[1]))
+if info["port"] == int(sys.argv[2]):
+    print(info["pid"])' "$DATA/server.json" "$PORT" 2>/dev/null) || return 1
+  [[ -n $pid ]] || return 1
+  # A server that died leaves server.json behind, and its pid may now be another program's,
+  # the installed Tasket's among them: only the dev binary counts. A build replaces it under
+  # the running server, which then shows it as deleted.
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  [[ ${exe% (deleted)} == "$TASKET" ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+need_server() {
+  dev_server_pid >/dev/null && return 0
+  die "the dev server is not running: scripts/dev start server." \
+    "Without it, $1 would start one on port 7787, which the installed server holds."
+}
+
+# The pid a part runs as, while that pid still runs what was started: a pid file outlives
+# its process, and the pid may come round for another program.
+part_pid() {
+  local part=$1 pid exe
+  if [[ $part == server ]]; then
+    dev_server_pid
+    return
+  fi
+  pid=$(cat "$RUN/$part.pid" 2>/dev/null) || return 1
+  exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  exe=${exe% (deleted)}
+  case $part in
+    app) [[ $exe == "$BUILD/tasket-app" ]] ;;
+    chrome) tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF "$REPO/scripts/dev-chrome.mjs" ;;
+  esac || return 1
+  printf '%s\n' "$pid"
+}
+
+# Runs a part in a session of its own, so that it outlives this script and the terminal or
+# Claude Code session that ran it. Run in the background of a script, setsid is no process
+# group leader, so it does not fork, and $! is the part's own pid.
+launch() {
+  local part=$1
+  shift
+  mkdir -p "$RUN" "$LOGS" || die "making $RUN and $LOGS failed"
+  setsid "$@" >"$LOGS/$part.log" 2>&1 </dev/null &
+  echo $! >"$RUN/$part.pid"
+}
+
+# Waits up to $2 tenths of a second for a part to run, or for its log to show a line that
+# matches $3, when given.
+await_part() {
+  local part=$1 tenths=$2 ready=${3:-}
+  for ((i = 0; i < tenths; i++)); do
+    if [[ -n $ready ]]; then
+      grep -q -- "$ready" "$LOGS/$part.log" 2>/dev/null && return 0
+    elif part_pid "$part" >/dev/null; then
+      return 0
+    fi
+    pid=$(cat "$RUN/$part.pid" 2>/dev/null)
+    [[ -n $pid && -e /proc/$pid ]] || break
+    sleep 0.1
+  done
+  [[ -z $ready ]] && part_pid "$part" >/dev/null && return 0
+  echo "The dev $part did not come up; the end of $LOGS/$part.log:" >&2
+  tail -n 15 "$LOGS/$part.log" >&2
+  return 1
+}
+
+start_part() {
+  local part=$1 pid
+  if pid=$(part_pid "$part"); then
+    echo "The dev $part already runs, pid $pid."
+    return 0
+  fi
+  case $part in
+    server)
+      need_tasket
+      launch server env TASKET_DATA_DIR="$DATA" "$TASKET" serve --port "$PORT"
+      await_part server 100 || return 1
+      echo "Started the dev server on port $PORT, pid $(part_pid server)."
+      ;;
+    app)
+      [[ -x $BUILD/tasket-app && -x $BUILD/tasket ]] || die "no build in $BUILD yet: scripts/dev build rust"
+      need_server "the app"
+      # From target/debug, not from the dev bin: the tasket beside it does not last, so the
+      # app's Integrations view cannot install into your Claude Code config dirs.
+      launch app env TASKET_DATA_DIR="$DATA" "$BUILD/tasket-app"
+      await_part app 20 || return 1
+      echo "Started the dev app, pid $(part_pid app). In its Integrations view, press nothing"
+      echo "but Pair: the rest acts on what your installed Tasket set up."
+      ;;
+    chrome)
+      command -v "$CHROME" >/dev/null || die "no $CHROME on PATH; name another with TASKET_DEV_CHROME"
+      [[ -f $EXTENSION_BUILD/manifest.json ]] || die "no extension build yet: scripts/dev build extension"
+      mkdir -p "$CHROME_DIR" && chmod 700 "$CHROME_DIR" || die "making $CHROME_DIR failed"
+      launch chrome node "$REPO/scripts/dev-chrome.mjs" --chrome "$CHROME" --profile "$CHROME_DIR" \
+        --extension "$EXTENSION_BUILD" --data "$DATA" --port "$PORT"
+      # A Chrome left running after a failure would pass for started at the next start.
+      await_part chrome 300 '^dev-chrome: \(paired\|not paired\|failed\)' ||
+        { stop_part chrome; return 1; }
+      grep '^dev-chrome: ' "$LOGS/chrome.log"
+      grep -q '^dev-chrome: failed' "$LOGS/chrome.log" && { stop_part chrome; return 1; }
+      echo "Started Chrome on the dev profile, pid $(part_pid chrome)."
+      ;;
+  esac
+}
+
+stop_part() {
+  local part=$1 pid
+  if ! pid=$(part_pid "$part"); then
+    echo "The dev $part is not running."
+    rm -f "$RUN/$part.pid"
+    return 0
+  fi
+  kill "$pid"
+  for ((i = 0; i < 100; i++)); do
+    [[ -e /proc/$pid ]] || break
+    sleep 0.1
+  done
+  if [[ -e /proc/$pid ]]; then
+    echo "The dev $part, pid $pid, did not stop within 10 s." >&2
+    return 1
+  fi
+  rm -f "$RUN/$part.pid"
+  echo "Stopped the dev $part."
+}
+
+# The parts named, checked, in the order they start; all of them when none is named.
+named_parts() {
+  (($#)) || set -- "${PARTS[@]}"
+  local part known
+  for part in "$@"; do
+    known=0
+    for known_part in "${PARTS[@]}"; do [[ $part == "$known_part" ]] && known=1; done
+    ((known)) || die "no part $part: server, app or chrome"
+  done
+  for known_part in "${PARTS[@]}"; do
+    for part in "$@"; do
+      if [[ $part == "$known_part" ]]; then
+        echo "$part"
+        break
+      fi
+    done
+  done
+}
+
+cmd_start() {
+  local parts part
+  parts=$(named_parts "$@") || exit 1
+  guard
+  for part in $parts; do start_part "$part" || exit 1; done
+}
+
+cmd_stop() {
+  local parts part failed=0
+  parts=$(named_parts "$@") || exit 1
+  for part in $(tac <<<"$parts"); do stop_part "$part" || failed=1; done
+  return $failed
+}
+
+cmd_restart() {
+  cmd_stop "$@" || exit 1
+  cmd_start "$@"
+}
+
+cmd_status() {
+  local part pid
+  for part in "${PARTS[@]}"; do
+    if pid=$(part_pid "$part"); then
+      echo "$part: runs, pid $pid"
+    else
+      echo "$part: not running"
+    fi
+  done
+}
+
+# Whether a tasket command changes what this computer runs rather than the dev queue: the
+# Claude Code and Codex configs, systemd and the browsers are the installed Tasket's too.
+# A check, a dry run or a status only reads.
+sets_up_machine() {
+  case $1 in
+    install | uninstall | service | extension) ;;
+    *) return 1 ;;
+  esac
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --check | --dry-run | status) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+cmd_setup() {
+  guard
+  mkdir -p "$DATA" "$BIN" "$CLAUDE_DIR" "$CHROME_DIR" || die "making the folders in $ROOT failed"
+  chmod 700 "$ROOT" "$DATA" "$CLAUDE_DIR" "$CHROME_DIR"
+  cmd_build
+  cat <<EOF
+
+Left to do by hand, once:
+  1. scripts/dev claude   log in with /login, then quit
+  2. scripts/dev plugin   install the Tasket plugin into the dev config dir
+Then: scripts/dev start
+EOF
+}
+
+cmd_build() {
+  local what="${1:-all}"
+  case $what in
+    rust | extension | all) ;;
+    *) die "build what? rust or extension, or nothing for both" ;;
+  esac
+  guard
+  if [[ $what != extension ]]; then
+    (cd "$REPO" && cargo build -j 2 -p tasket-cli -p tasket-app) || die "cargo build failed"
+    mkdir -p "$BIN" || die "making $BIN failed"
+    # A new file renamed over the old one: dev MCP bridges still running keep theirs.
+    install -m 755 "$BUILD/tasket" "$BIN/.tasket.new" && mv -f "$BIN/.tasket.new" "$TASKET" ||
+      die "copying tasket to $BIN failed"
+    echo "Copied the build to $TASKET; scripts/dev restart server app runs it."
+  fi
+  if [[ $what != rust ]]; then
+    (cd "$REPO/extension" && pnpm build) || die "pnpm build failed"
+    echo "Built $EXTENSION_BUILD; scripts/dev restart chrome loads it."
+  fi
+}
+
+cmd_plugin() {
+  guard
+  need_tasket
+  [[ -e $CLAUDE_DIR/.credentials.json ]] ||
+    die "log in to the dev Claude Code config dir first: scripts/dev claude, then /login, and quit"
+  # --config-dir keeps the install to the dev config dir. Without it, it would set up every
+  # Claude Code config dir it finds, yours included.
+  exec env TASKET_DATA_DIR="$DATA" CLAUDE_CONFIG_DIR="$CLAUDE_DIR" \
+    "$TASKET" install claude-code --config-dir "$CLAUDE_DIR" "$@"
+}
+
+cmd_claude() {
+  guard
+  command -v claude >/dev/null || die "no claude on PATH"
+  # Once the plugin is in, its hooks need the dev server.
+  if [[ -e $DATA/integrations/claude-code ]]; then
+    need_server "the plugin's hooks"
+  fi
+  exec env TASKET_DATA_DIR="$DATA" CLAUDE_CONFIG_DIR="$CLAUDE_DIR" claude "$@"
+}
+
+cmd_tasket() {
+  (($#)) || die "tasket what? For example: scripts/dev tasket ls"
+  if sets_up_machine "$@"; then
+    die "tasket $1 sets up this computer, which the installed Tasket uses too." \
+      "The dev plugin goes in with scripts/dev plugin."
+  fi
+  guard
+  need_tasket
+  exec env TASKET_DATA_DIR="$DATA" "$TASKET" "$@"
+}
+
+command="${1:-help}"
+(($#)) && shift
+case $command in
+  setup) cmd_setup "$@" ;;
+  build) cmd_build "$@" ;;
+  plugin) cmd_plugin "$@" ;;
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  restart) cmd_restart "$@" ;;
+  status) cmd_status ;;
+  claude) cmd_claude "$@" ;;
+  tasket) cmd_tasket "$@" ;;
+  check) check "$@" ;;
+  help | -h | --help) sed -n '3,/^set -uo pipefail$/{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}" ;;
+  *) die "no command $command; scripts/dev help lists them" ;;
+esac
