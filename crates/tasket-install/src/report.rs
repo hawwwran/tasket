@@ -12,8 +12,9 @@ use crate::binaries::TasketBinary;
 use crate::claude_cli::{self, ClaudeCli, ListedPlugin};
 use crate::codex::{self, CodexReport};
 use crate::config_dirs::ConfigDir;
-use crate::files::{identity, resolve_links};
+use crate::files::{identity, real, resolve_links};
 use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
+use crate::read_rule::{self, ReadRuleState};
 use crate::status_line::{self, StatusLineState};
 use crate::{json_edit, tilde};
 
@@ -21,6 +22,8 @@ use crate::{json_edit, tilde};
 pub struct Setup<'a> {
     pub home: &'a Path,
     pub data_dir: &'a Path,
+    /// The folder of the attachments' files, which agents read from.
+    pub attachments: &'a Path,
     /// The running `tasket`'s version. The plugin is current when it carries this one.
     pub version: &'a str,
     pub tasket: &'a TasketBinary,
@@ -53,6 +56,8 @@ pub struct ClaudeCodeReport {
     pub dirs: Vec<DirReport>,
     /// One per `settings.json`: dirs whose files are one file through symlinks share it.
     pub status_lines: Vec<StatusLineReport>,
+    /// One per `settings.json` as well.
+    pub read_rules: Vec<ReadRuleReport>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +109,36 @@ pub struct StatusLineReport {
     pub state: StatusLineState,
     /// The entry as found. Install keeps its other keys.
     pub entry: Option<Value>,
+}
+
+/// Whether a `settings.json` lets Claude Code read attachments without asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRuleReport {
+    /// The file a write lands in, symlinks followed.
+    pub settings: PathBuf,
+    /// The config dirs that read it.
+    pub dirs: Vec<PathBuf>,
+    /// The entries of `permissions.allow` that do it: a second one when the folder is
+    /// reached through a symlink, and none when no rule can name it.
+    pub rules: Vec<String>,
+    pub state: ReadRuleState,
+    /// The file's mode allows no write, as with one a configuration manager keeps:
+    /// Tasket leaves its rules to the place where the file is made.
+    pub read_only: bool,
+}
+
+impl ReadRuleReport {
+    pub fn describe(&self) -> String {
+        let asks = matches!(
+            self.state,
+            ReadRuleState::Missing | ReadRuleState::Partly { .. }
+        );
+        if asks && self.read_only {
+            format!("{}, and settings.json is read-only", self.state.describe())
+        } else {
+            self.state.describe()
+        }
+    }
 }
 
 impl InstalledPlugin {
@@ -190,7 +225,8 @@ impl ClaudeCodeReport {
     /// carries its version, is enabled and calls a `tasket` that exists, and every status
     /// line runs one that exists or is another tool's, which the user may keep: what
     /// `--check` and the app's banner go by. Install may still have work then, such as
-    /// pointing a working status line at this `tasket`.
+    /// pointing a working status line at this `tasket`, or the rule for the attachments:
+    /// without it Claude Code asks before it reads one, and Tasket works.
     pub fn is_set_up(&self, version: &str) -> bool {
         self.plugin_files == Some(FilesState::Current)
             && !self.dirs.is_empty()
@@ -248,6 +284,18 @@ impl Report {
                 line.state.describe()
             ));
         }
+        // A file that cannot be read is said so above, for its status line.
+        let readable =
+            |rule: &&ReadRuleReport| !matches!(rule.state, ReadRuleState::Unreadable { .. });
+        for rule in cc.read_rules.iter().filter(readable) {
+            let dirs: Vec<String> = rule.dirs.iter().map(|dir| tilde(dir, home)).collect();
+            lines.push(format!(
+                "{} ({}): {}",
+                tilde(&rule.settings, home),
+                dirs.join(", "),
+                rule.describe()
+            ));
+        }
         lines
     }
 }
@@ -268,7 +316,9 @@ pub fn check(setup: &Setup) -> Report {
             plugin: plugin_state(setup.claude, config_dir, &is_file),
         })
         .collect();
-    let status_lines = status_lines(setup, &is_file);
+    let settings = settings_files(setup.dirs);
+    let status_lines = status_lines(&settings, setup, &is_file);
+    let read_rules = read_rules(&settings, setup.attachments);
     Report {
         home: setup.home.to_path_buf(),
         version: setup.version.to_owned(),
@@ -279,6 +329,7 @@ pub fn check(setup: &Setup) -> Report {
             plugin_files,
             dirs,
             status_lines,
+            read_rules,
         },
         codex: codex::check(setup.home, setup.codex_home, setup.path_var, &is_file),
     }
@@ -355,41 +406,91 @@ fn installed(entry: ListedPlugin, is_file: &dyn Fn(&Path) -> bool) -> InstalledP
     }
 }
 
-fn status_lines(setup: &Setup, is_file: &dyn Fn(&Path) -> bool) -> Vec<StatusLineReport> {
-    let mut reports: Vec<(PathBuf, StatusLineReport)> = Vec::new();
-    for config_dir in setup.dirs {
+/// A `settings.json` and the config dirs that read it.
+struct SettingsFile {
+    /// The file a write lands in, symlinks followed.
+    path: PathBuf,
+    dirs: Vec<PathBuf>,
+    /// Empty when the file does not exist.
+    text: Result<String, String>,
+    /// The file's mode allows no write, as with one in a Nix store.
+    read_only: bool,
+}
+
+/// One per `settings.json`: dirs whose files are one file through symlinks share it.
+fn settings_files(dirs: &[ConfigDir]) -> Vec<SettingsFile> {
+    let mut files: Vec<(PathBuf, SettingsFile)> = Vec::new();
+    for config_dir in dirs {
         let file = config_dir.settings_file();
         let key = identity(&file);
-        if let Some((_, report)) = reports.iter_mut().find(|(seen, _)| *seen == key) {
-            report.dirs.push(config_dir.path().to_path_buf());
+        if let Some((_, known)) = files.iter_mut().find(|(seen, _)| *seen == key) {
+            known.dirs.push(config_dir.path().to_path_buf());
             continue;
         }
-        let settings = resolve_links(&file).unwrap_or(file);
-        let (state, entry) = match read_entry(&settings) {
-            Ok(entry) => (
-                status_line::state(entry.as_ref(), setup.home, setup.path_var, is_file),
-                entry,
-            ),
-            Err(reason) => (StatusLineState::Unreadable { reason }, None),
+        let path = resolve_links(&file).unwrap_or(file);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => Ok(text),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(err) => Err(err.to_string()),
         };
-        reports.push((
+        let read_only = fs::metadata(&path).is_ok_and(|meta| meta.permissions().readonly());
+        files.push((
             key,
-            StatusLineReport {
-                settings,
+            SettingsFile {
+                path,
                 dirs: vec![config_dir.path().to_path_buf()],
-                state,
-                entry,
+                text,
+                read_only,
             },
         ));
     }
-    reports.into_iter().map(|(_, report)| report).collect()
+    files.into_iter().map(|(_, file)| file).collect()
 }
 
-/// The `statusLine` entry of a settings file; none when the file does not exist.
-fn read_entry(settings: &Path) -> Result<Option<Value>, String> {
-    match fs::read_to_string(settings) {
-        Ok(text) => json_edit::member(&text, status_line::KEY),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.to_string()),
+impl SettingsFile {
+    fn member(&self, key: &str) -> Result<Option<Value>, String> {
+        json_edit::member(self.text.as_ref().map_err(Clone::clone)?, key)
     }
+}
+
+fn status_lines(
+    settings: &[SettingsFile],
+    setup: &Setup,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Vec<StatusLineReport> {
+    settings
+        .iter()
+        .map(|file| {
+            let (state, entry) = match file.member(status_line::KEY) {
+                Ok(entry) => (
+                    status_line::state(entry.as_ref(), setup.home, setup.path_var, is_file),
+                    entry,
+                ),
+                Err(reason) => (StatusLineState::Unreadable { reason }, None),
+            };
+            StatusLineReport {
+                settings: file.path.clone(),
+                dirs: file.dirs.clone(),
+                state,
+                entry,
+            }
+        })
+        .collect()
+}
+
+fn read_rules(settings: &[SettingsFile], attachments: &Path) -> Vec<ReadRuleReport> {
+    let rules = read_rule::rules(attachments, &real(attachments));
+    settings
+        .iter()
+        .map(|file| ReadRuleReport {
+            settings: file.path.clone(),
+            dirs: file.dirs.clone(),
+            state: match file.member(read_rule::KEY) {
+                Ok(permissions) => read_rule::state(permissions.as_ref(), &rules),
+                Err(reason) => ReadRuleState::Unreadable { reason },
+            },
+            read_only: file.read_only,
+            rules: rules.clone(),
+        })
+        .collect()
 }

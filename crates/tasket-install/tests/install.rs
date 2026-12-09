@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tasket_install::{
     Change, ClaudeCli, ConfigDir, FilesState, InstallError, InstallOptions, PLUGIN_ID, Plan,
-    PluginState, Report, Setup, Skip, StatusLineState, TasketBinary, check, codex_plan,
-    codex_removal, detect_config_dirs, plan, removal,
+    PluginState, ReadRuleState, Report, Setup, Skip, StatusLineState, TasketBinary, check,
+    codex_plan, codex_removal, detect_config_dirs, plan, removal,
 };
 
 const VERSION: &str = "0.1.0";
@@ -142,7 +142,8 @@ struct Machine {
 /// to the first one's, and an installed `tasket`.
 fn machine(settings: &str) -> Machine {
     let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().join("home");
+    // The temp dir as it is without links, so the data dir is reached through none.
+    let home = temp.path().canonicalize().unwrap().join("home");
     let data = home.join(".local/share/tasket");
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::create_dir_all(home.join(".claude-personal")).unwrap();
@@ -169,6 +170,7 @@ fn run_check(machine: &Machine, claude: &FakeClaude, version: &str) -> Report {
     check(&Setup {
         home: &machine.home,
         data_dir: &machine.data,
+        attachments: &machine.data.join("attachments"),
         version,
         tasket: &machine.tasket,
         dirs: &dirs,
@@ -229,6 +231,11 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
                 "~/.claude/settings.json (~/.claude, ~/.claude-personal): set the status line to \
                  `{home}/.cargo/bin/tasket statusline`"
             ),
+            format!(
+                "~/.claude/settings.json (~/.claude, ~/.claude-personal): let Claude Code read \
+                 attachments without asking: allow \
+                 `Read(/{home}/.local/share/tasket/attachments/**)`"
+            ),
         ]
     );
 
@@ -264,14 +271,23 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
     .unwrap();
     assert_eq!(settings["model"], "opus");
     assert_eq!(settings["statusLine"]["refreshInterval"], 5);
+    let rule = format!("Read(/{home}/.local/share/tasket/attachments/**)");
+    assert_eq!(settings["permissions"], json!({"allow": [rule]}));
     assert!(
         fs::read_to_string(&link)
             .unwrap()
-            .starts_with("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\"")
+            .starts_with("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\": {")
     );
 
     let after = run_check(&machine, &claude, VERSION);
     assert!(after.claude_code.is_set_up(VERSION), "{:#?}", after.lines());
+    assert!(
+        after.lines().contains(
+            &"~/.claude/settings.json (~/.claude, ~/.claude-personal): attachments: Claude Code \
+          reads them without asking"
+                .to_owned()
+        )
+    );
     let again = plan(&after, InstallOptions::default());
     assert!(again.is_empty(), "{:?}", again.changes);
     assert!(again.skipped.is_empty());
@@ -366,7 +382,11 @@ fn another_tools_status_line_is_replaced_only_when_asked() {
             replace_taken_status_line: true,
         },
     );
-    let set = replacing.changes.last().unwrap();
+    let set = replacing
+        .changes
+        .iter()
+        .find(|change| matches!(change, Change::SetStatusLine { .. }))
+        .unwrap();
     assert!(
         set.describe(&machine.home)
             .ends_with(", replacing `npx ccstatusline`")
@@ -399,7 +419,11 @@ fn a_status_line_changed_after_the_check_is_not_overwritten() {
 
     let failed = planned.apply(Some(&claude)).unwrap_err();
 
-    assert_eq!(failed.done, planned.changes.len() - 1);
+    let status_line = planned
+        .changes
+        .iter()
+        .position(|change| matches!(change, Change::SetStatusLine { .. }));
+    assert_eq!(Some(failed.done), status_line);
     assert!(
         failed.to_string().contains("changed since the check"),
         "{failed}"
@@ -614,6 +638,10 @@ fn removal_takes_back_what_install_did() {
                 .to_owned(),
             "remove the Claude Code plugin's files in ~/.local/share/tasket/integrations/claude-code"
                 .to_owned(),
+            format!(
+                "~/.claude/settings.json (~/.claude, ~/.claude-personal): remove the rule for \
+                 reading attachments, `Read(/{home}/.local/share/tasket/attachments/**)`"
+            ),
         ]
     );
 
@@ -641,6 +669,184 @@ fn removal_takes_back_what_install_did() {
             .all(|dir| dir.plugin == PluginState::Missing)
     );
     assert!(removal(&after).is_empty());
+}
+
+#[test]
+fn the_rule_for_the_attachments_joins_the_users_own_rules_and_leaves_again() {
+    let own = "{\n  \"permissions\": {\n    \"defaultMode\": \"plan\",\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ],\n    \"deny\": [\"Read(./.env)\"]\n  },\n  \"model\": \"opus\"\n}\n";
+    let machine = machine(own);
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    let rule = format!(
+        "Read(/{}/.local/share/tasket/attachments/**)",
+        machine.home.display()
+    );
+    assert!(matches!(
+        &report.claude_code.read_rules[..],
+        [found] if found.state == ReadRuleState::Missing && found.rules == [rule.clone()]
+    ));
+    assert!(
+        report.lines().contains(
+            &"~/.claude/settings.json (~/.claude, ~/.claude-personal): attachments: Claude Code \
+          asks before it reads one"
+                .to_owned()
+        )
+    );
+
+    plan(&report, InstallOptions::default())
+        .apply(Some(&claude))
+        .unwrap();
+
+    let settings = machine.home.join(".claude/settings.json");
+    assert!(fs::read_to_string(&settings).unwrap().starts_with(&format!(
+        "{{\n  \"permissions\": {{\n    \"defaultMode\": \"plan\",\n    \"allow\": [\n      \"Bash(ls:*)\",\n      \"{rule}\"\n    ],\n    \"deny\": [\"Read(./.env)\"]\n  }},\n  \"model\": \"opus\",\n"
+    )));
+    let after = run_check(&machine, &claude, VERSION);
+    assert_eq!(after.claude_code.read_rules[0].state, ReadRuleState::SetUp);
+
+    removal(&after).apply(Some(&claude)).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), own);
+}
+
+#[test]
+fn a_data_dir_behind_a_link_gets_a_rule_for_each_of_its_paths() {
+    let machine = machine(SETTINGS);
+    let real = machine.home.join("disk/tasket");
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir_all(machine.data.parent().unwrap()).unwrap();
+    symlink(&real, &machine.data).unwrap();
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    let home = machine.home.display();
+    let rules = [
+        format!("Read(/{home}/.local/share/tasket/attachments/**)"),
+        format!("Read(/{home}/disk/tasket/attachments/**)"),
+    ];
+    assert_eq!(report.claude_code.read_rules[0].rules, rules);
+
+    // One of the two is not enough, and install adds the other.
+    let settings = machine.home.join(".claude/settings.json");
+    fs::write(
+        &settings,
+        json!({"permissions": {"allow": [rules[0]]}}).to_string(),
+    )
+    .unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(matches!(
+        &report.claude_code.read_rules[0].state,
+        ReadRuleState::Partly { there, missing } if *there == rules[0] && *missing == rules[1]
+    ));
+    let planned = plan(&report, InstallOptions::default());
+    // The change names what it adds, not the rule that is there.
+    let adding = planned.changes.last().unwrap().describe(&machine.home);
+    assert!(adding.ends_with(&format!(
+        "let Claude Code read attachments without asking: allow `{}`",
+        rules[1]
+    )));
+    planned.apply(Some(&claude)).unwrap();
+    let written: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(written["permissions"]["allow"], json!(rules));
+    let after = run_check(&machine, &claude, VERSION);
+    assert_eq!(after.claude_code.read_rules[0].state, ReadRuleState::SetUp);
+
+    removal(&after).apply(Some(&claude)).unwrap();
+    let left: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(left.get("permissions"), None);
+}
+
+#[test]
+fn permissions_of_another_shape_are_left_alone_and_hold_nothing_else_up() {
+    let machine = machine("{\n  \"permissions\": {\"allow\": \"everything\"}\n}\n");
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+
+    let planned = plan(&report, InstallOptions::default());
+
+    assert!(matches!(
+        &planned.skipped[..],
+        [Skip::ReadRuleLeft { reason, .. }] if reason == "`permissions.allow` is not a list"
+    ));
+    assert!(!planned.skipped[0].is_blocking());
+    assert_eq!(
+        planned.skipped[0].describe(&machine.home),
+        "~/.claude/settings.json: rule for reading attachments left alone: \
+         `permissions.allow` is not a list"
+    );
+    assert_eq!(planned.shortfall(&report), None);
+    planned.apply(Some(&claude)).unwrap();
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION));
+    assert!(removal(&after).skipped.is_empty());
+}
+
+#[test]
+fn read_only_settings_are_told_of_the_rule_and_not_written() {
+    // As a configuration manager keeps them, with Tasket's status line in them.
+    let machine = machine("{}");
+    let home = machine.home.display().to_string();
+    let settings = machine.home.join(".claude/settings.json");
+    let kept = json!({"statusLine": {
+        "type": "command",
+        "command": format!("{home}/.cargo/bin/tasket statusline"),
+        "refreshInterval": 5,
+    }})
+    .to_string();
+    fs::write(&settings, &kept).unwrap();
+    let mut mode = fs::metadata(&settings).unwrap().permissions();
+    mode.set_readonly(true);
+    fs::set_permissions(&settings, mode).unwrap();
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    let found = &report.claude_code.read_rules[0];
+    assert!(found.read_only && found.state == ReadRuleState::Missing);
+    assert_eq!(
+        found.describe(),
+        "attachments: Claude Code asks before it reads one, and settings.json is read-only"
+    );
+
+    let planned = plan(&report, InstallOptions::default());
+
+    assert_eq!(
+        planned.skipped[0].describe(&machine.home),
+        format!(
+            "~/.claude/settings.json: rule for reading attachments left alone: the file is \
+             read-only; allow `Read(/{home}/.local/share/tasket/attachments/**)` where it is made"
+        )
+    );
+    assert!(!planned.skipped[0].is_blocking());
+    planned.apply(Some(&claude)).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), kept);
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION));
+    assert!(plan(&after, InstallOptions::default()).is_empty());
+
+    // With the rule added where the file is made, Uninstall leaves it to that place too.
+    let rule = format!("Read(/{home}/.local/share/tasket/attachments/**)");
+    let with_rule = json!({
+        "statusLine": {"type": "command", "command": "ccline"},
+        "permissions": {"allow": [rule]},
+    })
+    .to_string();
+    fs::remove_file(&settings).unwrap();
+    fs::write(&settings, &with_rule).unwrap();
+    let mut mode = fs::metadata(&settings).unwrap().permissions();
+    mode.set_readonly(true);
+    fs::set_permissions(&settings, mode).unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+    let removing = removal(&report);
+    assert!(
+        removing
+            .skipped
+            .iter()
+            .any(|skip| skip.describe(&machine.home)
+                == format!(
+                    "~/.claude/settings.json: rule for reading attachments left alone: the \
+                     file is read-only; take `{rule}` out where it is made"
+                ))
+    );
+    assert_eq!(removing.shortfall(&report), None);
+    removing.apply(Some(&claude)).unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), with_rule);
 }
 
 #[test]

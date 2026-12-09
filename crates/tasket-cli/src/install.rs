@@ -66,8 +66,8 @@ pub(crate) struct Uninstall {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Target {
-    /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
-    /// config dir.
+    /// The plugin (MCP server, hooks, skill), the status line and the rule that lets it
+    /// read attachments without asking, in each Claude Code config dir.
     ClaudeCode,
     /// The MCP server and the hooks in Codex's config.toml, in $CODEX_HOME or ~/.codex.
     Codex,
@@ -75,8 +75,8 @@ enum Target {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum UninstallTarget {
-    /// The plugin (MCP server, hooks, skill) and the status line, in each Claude Code
-    /// config dir.
+    /// The plugin (MCP server, hooks, skill), the status line and the rule that lets it
+    /// read attachments without asking, in each Claude Code config dir.
     ClaudeCode,
     /// The MCP server and the hooks in Codex's config.toml.
     Codex,
@@ -89,6 +89,7 @@ enum UninstallTarget {
 struct Machine {
     home: PathBuf,
     data: DataDir,
+    attachments: PathBuf,
     exe: Option<PathBuf>,
     tasket: TasketBinary,
     claude: Option<SystemClaude>,
@@ -131,6 +132,7 @@ impl Machine {
             path_var: std::env::var_os("PATH"),
             codex_home: std::env::var_os(CODEX_HOME_ENV),
             home,
+            attachments: data.attachments(),
             data,
             exe,
             dirs,
@@ -145,6 +147,7 @@ impl Machine {
         Setup {
             home: &self.home,
             data_dir: self.data.path(),
+            attachments: &self.attachments,
             version: VERSION,
             tasket: &self.tasket,
             dirs: &self.dirs,

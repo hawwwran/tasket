@@ -1,8 +1,9 @@
 //! Checks and installs Tasket's integrations with coding agents (plan section 10).
 //!
 //! For Claude Code that is the `tasket` plugin, a one-plugin marketplace written to
-//! the data dir from the files embedded from `integrations/claude-code`, and the
-//! `statusLine` entry in each config dir's `settings.json`. The CLI
+//! the data dir from the files embedded from `integrations/claude-code`, and in each
+//! config dir's `settings.json` the `statusLine` entry and the rule that lets an agent
+//! read attachments. The CLI
 //! (`tasket install claude-code`, `tasket install --check`) and the desktop app share
 //! this code:
 //!
@@ -25,6 +26,7 @@ mod files;
 mod json_edit;
 mod plan;
 mod plugin;
+mod read_rule;
 mod report;
 mod shell;
 mod status_line;
@@ -45,9 +47,10 @@ pub use plan::{
     removal,
 };
 pub use plugin::{FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
+pub use read_rule::ReadRuleState;
 pub use report::{
-    ClaudeCodeReport, DirReport, InstalledPlugin, MarketplaceState, PluginState, Report, Setup,
-    StatusLineReport, check,
+    ClaudeCodeReport, DirReport, InstalledPlugin, MarketplaceState, PluginState, ReadRuleReport,
+    Report, Setup, StatusLineReport, check,
 };
 pub use status_line::StatusLineState;
 pub use summary::{

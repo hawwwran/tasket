@@ -1,5 +1,5 @@
-//! Sets or removes one top-level member of a JSON object, leaving the rest of the text as
-//! it is.
+//! Sets or removes one top-level member of a JSON object, or one member of such a member,
+//! leaving the rest of the text as it is.
 //!
 //! The user edits `settings.json` by hand and Claude Code keeps its key order.
 //! serde_json without its `preserve_order` feature sorts keys on output, and that
@@ -21,9 +21,63 @@ pub(crate) fn set_member(text: &str, key: &str, value: &Value) -> Result<String,
             pretty(value, "  ", "  ", "\n")
         )
     } else {
-        edit(text, key, value)?
+        edit(text, key, value, None)?
     };
 
+    match serde_json::from_str(&edited) {
+        Ok(Value::Object(map)) if map == expected => Ok(edited),
+        _ => Err("could not edit the file without changing other members".into()),
+    }
+}
+
+/// `text` (a JSON object, or empty) with member `key` of its member `outer` set to
+/// `value`, or taken out for `None`. The other members of `outer` keep their text. An
+/// `outer` that is missing, null or empty is written whole, and one the removal leaves
+/// empty goes with it.
+pub(crate) fn set_nested(
+    text: &str,
+    outer: &str,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<String, String> {
+    let mut inner = match member(text, outer)? {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(inner)) => inner,
+        Some(_) => return Err(format!("`{outer}` is not an object")),
+    };
+    let was_empty = inner.is_empty();
+    match value {
+        Some(value) => {
+            inner.insert(key.to_owned(), value.clone());
+        }
+        None if inner.remove(key).is_none() => return Ok(text.to_owned()),
+        None => {}
+    }
+    if inner.is_empty() {
+        return remove_member(text, outer);
+    }
+    if was_empty {
+        return set_member(text, outer, &Value::Object(inner));
+    }
+
+    let layout = scan(text, outer).ok_or("could not find the members of the object")?;
+    let (start, end) = layout.found.ok_or("could not find the member")?;
+    let mut within = text[start..end].to_owned();
+    match value {
+        Some(value) => {
+            // One step of indentation is the top level's.
+            let unit = layout.indent.as_deref().filter(|unit| !unit.is_empty());
+            within = edit(&within, key, value, Some(unit.unwrap_or("  ")))?;
+        }
+        None => {
+            while let Some(found) = scan(&within, key).filter(|inner| inner.found.is_some()) {
+                within = without(&within, &found, key);
+            }
+        }
+    }
+    let edited = format!("{}{within}{}", &text[..start], &text[end..]);
+    let mut expected = object(text)?.unwrap_or_default();
+    expected.insert(outer.to_owned(), Value::Object(inner));
     match serde_json::from_str(&edited) {
         Ok(Value::Object(map)) if map == expected => Ok(edited),
         _ => Err("could not edit the file without changing other members".into()),
@@ -87,7 +141,9 @@ pub(crate) fn member(text: &str, key: &str) -> Result<Option<Value>, String> {
     Ok(object(text)?.and_then(|mut map| map.remove(key)))
 }
 
-fn edit(text: &str, key: &str, value: &Value) -> Result<String, String> {
+/// `unit` is one step of indentation, for an object that is not the top one: there the
+/// keys' own indentation is that step.
+fn edit(text: &str, key: &str, value: &Value, unit: Option<&str>) -> Result<String, String> {
     let layout = scan(text, key).ok_or("could not find the members of the object")?;
     // A file with Windows line endings keeps them in the lines added to it.
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -95,7 +151,7 @@ fn edit(text: &str, key: &str, value: &Value) -> Result<String, String> {
     let new_value = match indent {
         // Keys at the start of the line say nothing about the step of nested levels.
         Some("") => pretty(value, "  ", "", newline),
-        Some(indent) => pretty(value, indent, indent, newline),
+        Some(indent) => pretty(value, unit.unwrap_or(indent), indent, newline),
         None => value.to_string(),
     };
     let mut out = String::with_capacity(text.len() + new_value.len() + 32);
@@ -409,6 +465,73 @@ mod tests {
         assert_eq!(
             remove_member("{\"a\": 1, \"statusLine\": 2}", "statusLine").unwrap(),
             "{\"a\": 1}"
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_member_is_set_where_it_is() {
+        let list = json!(["Bash(ls:*)", "Read(//d/**)"]);
+        let text = "{\n  \"permissions\": {\n    \"deny\": [\"Read(./.env)\"],\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ],\n    \"defaultMode\": \"plan\"\n  },\n  \"model\": \"opus\"\n}\n";
+        assert_eq!(
+            set_nested(text, "permissions", "allow", Some(&list)).unwrap(),
+            "{\n  \"permissions\": {\n    \"deny\": [\"Read(./.env)\"],\n    \"allow\": [\n      \"Bash(ls:*)\",\n      \"Read(//d/**)\"\n    ],\n    \"defaultMode\": \"plan\"\n  },\n  \"model\": \"opus\"\n}\n"
+        );
+        // A member the inner object lacks goes last in it.
+        let text = "{\n\t\"permissions\": {\n\t\t\"deny\": []\n\t},\n\t\"model\": \"opus\"\n}";
+        assert_eq!(
+            set_nested(text, "permissions", "allow", Some(&json!(["a"]))).unwrap(),
+            "{\n\t\"permissions\": {\n\t\t\"deny\": [],\n\t\t\"allow\": [\n\t\t\t\"a\"\n\t\t]\n\t},\n\t\"model\": \"opus\"\n}"
+        );
+        let one_line = "{\n  \"permissions\": {\"deny\": []},\n  \"a\": 1\n}";
+        assert_eq!(
+            set_nested(one_line, "permissions", "allow", Some(&json!(["a"]))).unwrap(),
+            "{\n  \"permissions\": {\"deny\": [], \"allow\": [\"a\"]},\n  \"a\": 1\n}"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_empty_outer_member_is_written_whole() {
+        let written =
+            "{\n  \"a\": 1,\n  \"permissions\": {\n    \"allow\": [\n      \"a\"\n    ]\n  }\n}\n";
+        let list = json!(["a"]);
+        assert_eq!(
+            set_nested("{\n  \"a\": 1\n}\n", "permissions", "allow", Some(&list)).unwrap(),
+            written
+        );
+        assert_eq!(
+            set_nested(
+                "{\n  \"a\": 1,\n  \"permissions\": {}\n}\n",
+                "permissions",
+                "allow",
+                Some(&list)
+            )
+            .unwrap(),
+            written
+        );
+        assert_eq!(
+            set_nested("", "permissions", "allow", Some(&list)).unwrap(),
+            "{\n  \"permissions\": {\n    \"allow\": [\n      \"a\"\n    ]\n  }\n}\n"
+        );
+        assert_eq!(
+            set_nested("{\"permissions\": []}", "permissions", "allow", Some(&list)),
+            Err("`permissions` is not an object".into())
+        );
+    }
+
+    #[test]
+    fn a_member_of_a_member_is_removed_and_an_emptied_outer_one_with_it() {
+        let text = "{\n  \"a\": 1,\n  \"permissions\": {\n    \"allow\": [\n      \"a\"\n    ],\n    \"deny\": []\n  }\n}\n";
+        assert_eq!(
+            set_nested(text, "permissions", "allow", None).unwrap(),
+            "{\n  \"a\": 1,\n  \"permissions\": {\n    \"deny\": []\n  }\n}\n"
+        );
+        assert_eq!(set_nested(text, "permissions", "ask", None).unwrap(), text);
+        assert_eq!(set_nested(text, "hooks", "Stop", None).unwrap(), text);
+        let only =
+            "{\n  \"a\": 1,\n  \"permissions\": {\n    \"allow\": [\n      \"a\"\n    ]\n  }\n}\n";
+        assert_eq!(
+            set_nested(only, "permissions", "allow", None).unwrap(),
+            "{\n  \"a\": 1\n}\n"
         );
     }
 

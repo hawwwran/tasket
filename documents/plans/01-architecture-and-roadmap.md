@@ -748,6 +748,24 @@ and follows `/events` in a subscription, so every view updates live.
   - **Status line:** set up when its command runs `tasket statusline` from a path that
     exists. Other changes the user made to that entry are kept. A status line of another
     tool shows as taken, and Install asks before replacing it.
+  - **Attachments:** Install adds `Read(//<data dir>/attachments/**)` to the
+    `permissions.allow` of the same `settings.json`, among the user's own rules, so an
+    agent opens an attachment without being asked: a plugin cannot ship permission rules,
+    and the folder lies outside every working directory. Two slashes make the path
+    absolute. A data dir reached through a symlink gets a second rule, for the path the
+    link leads to: Claude Code wants both allowed. The check says whether the rules are
+    there, Uninstall takes them out again, and with them a list or a `permissions` they
+    were alone in. Uninstall knows the rules of the data dir it runs for, not those an
+    install for another data dir wrote. Tasket counts as set up without the rules, since
+    Claude Code then only asks. They are written last, so all else is done before a write
+    of theirs can fail; such a failure still ends Install with an error. Adding a rule
+    writes the `allow` list anew, an entry a line. `permissions` of another shape are left
+    alone. So is a `settings.json` whose mode allows no write, as one a configuration
+    manager keeps: Install and Uninstall then name the rule to add or take out where the
+    file is made. The docs do not say whether the rule holds outside the working
+    directories and for pictures and PDFs; if the trial finds it does not, the folder goes
+    under `permissions.additionalDirectories` instead, which also covers a session with
+    `blockReadsOutsideWorkingDirectories`.
   - **Binaries.** The `tasket` the written files call: the CLI's own path. The app installs
     through the host `tasket` in `~/.local/share/tasket/bin` (Phase 3b), so that is the
     path, never one inside the Flatpak. A path that does not last (inside an AppImage
@@ -1802,8 +1820,8 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
   opens it with its own file tools; Claude Code's Read takes images, PDFs and text. So a
   PDF or a log reaches the agent, and so does a fifth image. The agents run on the server's
   machine, as they do in every phase so far. The data dir lies outside the agent's
-  working directories, so Read may ask for permission each time: step 2 tries a rule the
-  setup writes that allows reading the attachments folder.
+  working directories, so Read may ask for permission each time: Install writes a rule
+  that allows reading the attachments folder (section 10).
 
 **Data and interfaces** (sections 7 and 8 change as this is built)
 
@@ -1915,13 +1933,14 @@ So:
 2. Server, store and types: comment attachments, any file, names and limits; `done`
    comments; the brief, the `task` tool and the news with the paths; `comment` and
    `complete` with `attachments` for agents; the CLI's `--attach`. Built on 2026-12-09,
-   but for the setup's rule that lets Claude Code read the attachments folder without
-   asking, which is still to be tried. Until steps 3 and 4 the chat names a message's
-   attachments, a line each, and shows the task's own images as before. Opening them was
-   taken ahead of those steps (the user, 2026-12-09: "the attachments should be
-   openable"): in the app a click on a line or a picture opens the file in the desktop's
-   app for it, and in the side panel it downloads a file and opens a picture in a new
-   tab. Built on 2026-12-09.
+   and so is the rule Install writes for Claude Code to read the attachments folder
+   without asking. Whether a session then opens a text file, a picture and a PDF there
+   unasked is still to be tried, with `claude -p` on the dev config dir. Until steps 3 and
+   4 the chat names a message's attachments, a line each, and shows the task's own images
+   as before. Opening them was taken ahead of those steps (the user, 2026-12-09: "the
+   attachments should be openable"): in the app a click on a line or a picture opens the
+   file in the desktop's app for it, and in the side panel it downloads a file and opens a
+   picture in a new tab. Built on 2026-12-09.
 3. The extension: the side panel's box, then the picker's; attachments in the chat.
 4. The app: first a spike of paste and drop, on which nothing in steps 1 to 3 depends. A
    second data device beside the clipboard's has to get an image pasted and a file dropped

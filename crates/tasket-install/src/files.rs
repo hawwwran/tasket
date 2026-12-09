@@ -49,6 +49,25 @@ pub(crate) fn identity(path: &Path) -> PathBuf {
     }
 }
 
+/// `path` with its symlinks followed as far as it exists; what is not created yet keeps
+/// its names.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let mut later = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            return later.iter().rev().fold(real, |path, name| path.join(name));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                later.push(name);
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// Replaces the file `path` leads to with `contents`: through symlinks, by a rename
 /// from a temp file in the target's own dir, keeping the target's permissions.
 pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
@@ -107,6 +126,24 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
+
+    #[test]
+    fn the_real_path_follows_links_also_above_what_is_not_there_yet() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("disk/share")).unwrap();
+        symlink(root.join("disk/share"), root.join("share")).unwrap();
+        assert_eq!(
+            real(&root.join("share/tasket/attachments")),
+            root.join("disk/share/tasket/attachments")
+        );
+        fs::create_dir_all(root.join("disk/share/tasket/attachments")).unwrap();
+        assert_eq!(
+            real(&root.join("share/tasket/attachments")),
+            root.join("disk/share/tasket/attachments")
+        );
+        assert_eq!(real(Path::new("data/x")), Path::new("data/x"));
+    }
 
     #[test]
     fn writes_through_a_symlink_and_keeps_it() {

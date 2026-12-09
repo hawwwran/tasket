@@ -13,6 +13,7 @@ use crate::codex::{self, ConfigState, Part, ServerState};
 use crate::config_dirs::ConfigDir;
 use crate::files::write_atomic;
 use crate::plugin::{self, FilesState, MARKETPLACE_NAME, PLUGIN_ID};
+use crate::read_rule::{self, ReadRuleState};
 use crate::report::{DirReport, MarketplaceState, PluginState, Report};
 use crate::status_line::{self, StatusLineState};
 use crate::{InstallError, Result, json_edit, tilde};
@@ -89,6 +90,19 @@ pub enum Change {
         dirs: Vec<PathBuf>,
         old: Value,
     },
+    /// Adds `rules` to the `permissions.allow` of a `settings.json`, so Claude Code reads
+    /// attachments without asking.
+    AllowReading {
+        settings: PathBuf,
+        dirs: Vec<PathBuf>,
+        rules: Vec<String>,
+    },
+    /// Takes `rules` out of the `permissions.allow` again.
+    RemoveReadRule {
+        settings: PathBuf,
+        dirs: Vec<PathBuf>,
+        rules: Vec<String>,
+    },
     /// Removes the marketplace dir with the plugin's files.
     RemovePluginFiles {
         dir: PathBuf,
@@ -132,6 +146,13 @@ pub enum Skip {
         command: String,
     },
     SettingsUnreadable {
+        settings: PathBuf,
+        reason: String,
+    },
+    /// The rule for the attachments is not added to a `settings.json`, or not taken out
+    /// of it: its `permissions` are not what Claude Code reads there, or the file is
+    /// read-only.
+    ReadRuleLeft {
         settings: PathBuf,
         reason: String,
     },
@@ -209,12 +230,48 @@ pub fn plan(report: &Report, options: InstallOptions) -> Plan {
             });
         }
     }
+    // After the status lines: Tasket works without the rules, so all else is done
+    // before a write of theirs can fail.
+    for rule in &cc.read_rules {
+        let missing = match &rule.state {
+            ReadRuleState::Missing => rule.rules.clone(),
+            ReadRuleState::Partly { missing, .. } => vec![missing.clone()],
+            ReadRuleState::Malformed { reason } => {
+                plan.skipped.push(Skip::ReadRuleLeft {
+                    settings: rule.settings.clone(),
+                    reason: reason.clone(),
+                });
+                continue;
+            }
+            // A file that cannot be read is listed above, for its status line.
+            ReadRuleState::SetUp | ReadRuleState::Unnamed | ReadRuleState::Unreadable { .. } => {
+                continue;
+            }
+        };
+        if rule.read_only {
+            // A write would fail at every install, with all else set up.
+            plan.skipped.push(Skip::ReadRuleLeft {
+                settings: rule.settings.clone(),
+                reason: format!(
+                    "the file is read-only; allow `{}` where it is made",
+                    missing.join("`, `")
+                ),
+            });
+            continue;
+        }
+        plan.changes.push(Change::AllowReading {
+            settings: rule.settings.clone(),
+            dirs: rule.dirs.clone(),
+            rules: missing,
+        });
+    }
     plan
 }
 
 /// What takes Tasket out of Claude Code: the plugin and its marketplace from each config
-/// dir, Tasket's status line, and the plugin's files. Another tool's status line and a
-/// marketplace named `tasket` from elsewhere are not Tasket's and stay.
+/// dir, Tasket's status line, the rule for the attachments, and the plugin's files.
+/// Another tool's status line and a marketplace named `tasket` from elsewhere are not
+/// Tasket's and stay.
 ///
 /// The report covers every config dir: they share the plugin's files, and may share a
 /// `settings.json` through a symlink. The files stay while a dir is left alone.
@@ -281,6 +338,29 @@ pub fn removal(report: &Report) -> Plan {
     if !dir_left && cc.plugin_dir.exists() {
         plan.changes.push(Change::RemovePluginFiles {
             dir: cc.plugin_dir.clone(),
+        });
+    }
+    // Last, as in the install: a rule that stays behind keeps nothing of Tasket running.
+    for rule in &cc.read_rules {
+        let there = match &rule.state {
+            ReadRuleState::SetUp => rule.rules.clone(),
+            ReadRuleState::Partly { there, .. } => vec![there.clone()],
+            _ => continue,
+        };
+        if rule.read_only {
+            plan.skipped.push(Skip::ReadRuleLeft {
+                settings: rule.settings.clone(),
+                reason: format!(
+                    "the file is read-only; take `{}` out where it is made",
+                    there.join("`, `")
+                ),
+            });
+            continue;
+        }
+        plan.changes.push(Change::RemoveReadRule {
+            settings: rule.settings.clone(),
+            dirs: rule.dirs.clone(),
+            rules: there,
         });
     }
     plan
@@ -448,7 +528,7 @@ impl Plan {
         };
         if blocked {
             Some("Tasket is not set up for what is left alone")
-        } else if self.is_empty() && !set_up {
+        } else if self.changes.iter().all(Change::is_optional) && !set_up {
             // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
             Some("Tasket is not set up in a way Install does not mend; see tasket install --check")
         } else {
@@ -565,6 +645,32 @@ impl Change {
                     dirs.join(", ")
                 )
             }
+            Self::AllowReading {
+                settings,
+                dirs,
+                rules,
+            } => {
+                let dirs: Vec<String> = dirs.iter().map(|dir| tilde(dir, home)).collect();
+                format!(
+                    "{} ({}): let Claude Code read attachments without asking: allow `{}`",
+                    tilde(settings, home),
+                    dirs.join(", "),
+                    rules.join("`, `")
+                )
+            }
+            Self::RemoveReadRule {
+                settings,
+                dirs,
+                rules,
+            } => {
+                let dirs: Vec<String> = dirs.iter().map(|dir| tilde(dir, home)).collect();
+                format!(
+                    "{} ({}): remove the rule for reading attachments, `{}`",
+                    tilde(settings, home),
+                    dirs.join(", "),
+                    rules.join("`, `")
+                )
+            }
             Self::RemovePluginFiles { dir } => {
                 format!(
                     "remove the Claude Code plugin's files in {}",
@@ -603,6 +709,12 @@ impl Change {
             Self::RemoveStatusLine { settings, old, .. } => {
                 edit_status_line(settings, Some(old), None)
             }
+            Self::AllowReading {
+                settings, rules, ..
+            } => rewrite(settings, |text| read_rule::add(text, rules)),
+            Self::RemoveReadRule {
+                settings, rules, ..
+            } => rewrite(settings, |text| read_rule::remove(text, rules)),
             Self::RemovePluginFiles { dir } => match fs::remove_dir_all(dir) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => Err(crate::io_error(dir)(err)),
                 _ => Ok(()),
@@ -625,6 +737,11 @@ impl Change {
                 Ok(())
             }
         }
+    }
+
+    /// Tasket is set up without it, so a plan of nothing else mends nothing.
+    fn is_optional(&self) -> bool {
+        matches!(self, Self::AllowReading { .. })
     }
 
     /// The `claude` commands this change runs, without the program name. All target
@@ -658,6 +775,8 @@ impl Change {
             Self::WritePluginFiles { .. }
             | Self::SetStatusLine { .. }
             | Self::RemoveStatusLine { .. }
+            | Self::AllowReading { .. }
+            | Self::RemoveReadRule { .. }
             | Self::RemovePluginFiles { .. }
             | Self::EditCodexConfig { .. }
             | Self::RemoveFromCodexConfig { .. } => Vec::new(),
@@ -667,9 +786,13 @@ impl Change {
 
 impl Skip {
     /// Whether it leaves part of Tasket not set up. A status line kept as another tool's
-    /// is the user's choice, as in [`crate::ClaudeCodeReport::is_set_up`].
+    /// is the user's choice, and Tasket works without the rule for the attachments, as in
+    /// [`crate::ClaudeCodeReport::is_set_up`].
     pub fn is_blocking(&self) -> bool {
-        !matches!(self, Self::StatusLineTaken { .. })
+        !matches!(
+            self,
+            Self::StatusLineTaken { .. } | Self::ReadRuleLeft { .. }
+        )
     }
 
     pub fn describe(&self, home: &Path) -> String {
@@ -700,6 +823,10 @@ impl Skip {
                 "{}: status line left alone: {reason}",
                 tilde(settings, home)
             ),
+            Self::ReadRuleLeft { settings, reason } => format!(
+                "{}: rule for reading attachments left alone: {reason}",
+                tilde(settings, home)
+            ),
             Self::NoCodexHome { home: dir } => format!(
                 "Codex: no {}; run codex once, then install again",
                 tilde(dir, home)
@@ -718,6 +845,23 @@ impl Skip {
 
 /// Sets the entry to `new`, or removes it, if it is still `old`.
 fn edit_status_line(settings: &Path, old: Option<&Value>, new: Option<&Value>) -> Result<()> {
+    rewrite(settings, |text| {
+        if json_edit::member(text, status_line::KEY)?.as_ref() != old {
+            return Err("the status line changed since the check; check again".into());
+        }
+        match new {
+            Some(new) => json_edit::set_member(text, status_line::KEY, new),
+            None => json_edit::remove_member(text, status_line::KEY),
+        }
+    })
+}
+
+/// Writes the settings file as `edit` makes it from its text, which is empty when there
+/// is no file yet. A file `edit` leaves as it is, is not written.
+fn rewrite(
+    settings: &Path,
+    edit: impl FnOnce(&str) -> std::result::Result<String, String>,
+) -> Result<()> {
     let text = match fs::read_to_string(settings) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
@@ -728,20 +872,12 @@ fn edit_status_line(settings: &Path, old: Option<&Value>, new: Option<&Value>) -
             });
         }
     };
-    let settings_error = |reason: String| InstallError::Settings {
+    let edited = edit(&text).map_err(|reason| InstallError::Settings {
         path: settings.to_path_buf(),
         reason,
-    };
-    let current = json_edit::member(&text, status_line::KEY).map_err(settings_error)?;
-    if current.as_ref() != old {
-        return Err(settings_error(
-            "the status line changed since the check; check again".into(),
-        ));
+    })?;
+    if edited == text {
+        return Ok(());
     }
-    let edited = match new {
-        Some(new) => json_edit::set_member(&text, status_line::KEY, new),
-        None => json_edit::remove_member(&text, status_line::KEY),
-    }
-    .map_err(settings_error)?;
     write_atomic(settings, edited.as_bytes()).map_err(crate::io_error(settings))
 }
