@@ -13,7 +13,7 @@ use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, Tas
 use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Lane, Load, Model, Snapshot};
-use crate::theme::{self, Layout, T};
+use crate::theme::{self, Appearance, Layout, T};
 use crate::{agents, integrations, lanes, prefs, queue, roll, task, update};
 
 pub(crate) struct App {
@@ -22,7 +22,9 @@ pub(crate) struct App {
     /// Set while the window closes to open again: on Wayland that is the only way to
     /// bring it forward (plan section 10, One instance).
     reopening: bool,
-    dark: bool,
+    /// Whether the desktop is in its dark mode, which `appearance` may overrule.
+    system_dark: bool,
+    appearance: Appearance,
     layout: Layout,
     /// The window's size: a task shows beside its list only where both fit.
     size: Size,
@@ -63,6 +65,7 @@ pub(crate) enum Screen {
     Queue,
     Agents,
     Integrations,
+    Settings,
 }
 
 /// How the app stands with the server, for where a layout says it.
@@ -88,6 +91,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) queue: &'a queue::State,
     pub(crate) agents: &'a agents::State,
     pub(crate) integrations: &'a integrations::State,
+    pub(crate) appearance: Appearance,
     pub(crate) task: Option<&'a task::State>,
     pub(crate) drafts: &'a HashMap<TaskId, String>,
     /// The last request that failed.
@@ -112,6 +116,8 @@ pub(crate) enum Message {
     /// Redraws the view, so "seen 2 min ago" moves on with the clock.
     Tick,
     Mode(iced::theme::Mode),
+    /// The user chose the light or the dark colours, or the desktop's again.
+    Appearance(Appearance),
     Layout(Layout),
     Stream(Signal),
     Loaded(Load, Result<Snapshot, String>),
@@ -193,7 +199,8 @@ impl App {
         let mut app = Self {
             window: Some(id),
             reopening: false,
-            dark: false,
+            system_dark: false,
+            appearance: prefs::theme(&data),
             layout,
             size: WINDOW,
             model: Model::default(),
@@ -237,7 +244,8 @@ impl App {
     }
 
     fn tokens(&self) -> T {
-        self.layout.tokens(self.dark)
+        self.layout
+            .tokens(self.appearance.is_dark(self.system_dark))
     }
 
     #[cfg(test)]
@@ -303,7 +311,14 @@ impl App {
                 Task::none()
             }
             Message::Mode(mode) => {
-                self.dark = mode == iced::theme::Mode::Dark;
+                self.system_dark = mode == iced::theme::Mode::Dark;
+                Task::none()
+            }
+            Message::Appearance(appearance) => {
+                if appearance != self.appearance {
+                    self.appearance = appearance;
+                    prefs::keep_theme(&self.data, appearance);
+                }
                 Task::none()
             }
             Message::Key(Shortcut::Layout) => self.arrange(self.layout.other()),
@@ -569,7 +584,7 @@ impl App {
         }
         let beside = self.task_is_beside();
         match (&mut self.task, self.screen) {
-            (_, Screen::Integrations) => Task::none(),
+            (_, Screen::Integrations | Screen::Settings) => Task::none(),
             (Some(_), _) if key == Shortcut::Escape => {
                 if beside {
                     let _ = self.queue.key(key, &self.model);
@@ -675,6 +690,7 @@ impl App {
             queue: &self.queue,
             agents: &self.agents,
             integrations: &self.integrations,
+            appearance: self.appearance,
             task: self.task.as_ref(),
             drafts: &self.drafts,
             problem: self.problem.as_deref(),
@@ -761,6 +777,7 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         Key::Character("1") => Shortcut::Screen(Screen::Queue),
         Key::Character("2") => Shortcut::Screen(Screen::Agents),
         Key::Character("3") => Shortcut::Screen(Screen::Integrations),
+        Key::Character("4") => Shortcut::Screen(Screen::Settings),
         _ => return None,
     };
     Some(Message::Key(key))

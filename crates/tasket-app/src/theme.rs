@@ -46,6 +46,37 @@ impl Layout {
     }
 }
 
+/// Whose word decides between the light and the dark colours: the desktop's, or the
+/// user's whatever the desktop says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub(crate) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    /// Whether the app draws dark, on a desktop that is `system_dark`.
+    pub(crate) fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
 pub(crate) type T = &'static Tokens;
 
 #[derive(Debug)]

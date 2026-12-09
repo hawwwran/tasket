@@ -697,6 +697,10 @@ and follows `/events` in a subscription, so every view updates live.
   its list when the task it shows is no more, and has no Delete of its own so far.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
+- **Settings.** A page for the app's own settings, at the rail's foot in Lanes and a tab
+  in Roll call (key 4). Its first group is how the app looks: the theme, which is System
+  (the default: the desktop's light or dark mode), Light or Dark, kept in `app.json`,
+  and the layout. The extension follows the browser's colour scheme and has no switch.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
   (the plugin and the status line) and in Codex (the MCP entry with its tools approved, and
   the hooks, in `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, each table

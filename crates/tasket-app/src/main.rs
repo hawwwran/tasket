@@ -14,6 +14,7 @@ mod model;
 mod prefs;
 mod queue;
 mod roll;
+mod settings;
 mod target;
 mod task;
 mod theme;

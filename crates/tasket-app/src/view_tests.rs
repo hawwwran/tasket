@@ -1657,3 +1657,49 @@ fn a_task_is_deleted_only_once_the_user_means_it() {
     assert!(screen(&app).find(ASKS).is_err());
     assert!(screen(&app).find("Mark done").is_err());
 }
+
+#[test]
+fn the_settings_page_sets_the_theme() {
+    let click = |app: &mut App, on: &str| {
+        let mut ui = screen(app);
+        ui.click(on).unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    let desktop = |app: &mut App, mode| {
+        let _ = app.update(Message::Mode(mode));
+    };
+    for (layout, name) in [(Layout::Lanes, "lanes"), (Layout::RollCall, "roll-call")] {
+        let draws = |app: &App, dark: bool| {
+            assert_eq!(
+                app.theme(window::Id::unique()),
+                layout.tokens(dark).theme(),
+                "dark: {dark}"
+            );
+        };
+        let mut app = loaded();
+        let _ = app.update(Message::Layout(layout));
+        click(&mut app, "Settings");
+        assert!(screen(&app).find("Theme").is_ok());
+        assert!(screen(&app).find("Appearance").is_ok());
+        draws(&app, false);
+        keep(&app, &format!("{name}-settings-light"));
+
+        // The choice holds whatever the desktop says.
+        click(&mut app, "Dark");
+        draws(&app, true);
+        keep(&app, &format!("{name}-settings-dark"));
+        desktop(&mut app, iced::theme::Mode::Light);
+        draws(&app, true);
+        click(&mut app, "Light");
+        desktop(&mut app, iced::theme::Mode::Dark);
+        draws(&app, false);
+        // System follows the desktop again, which is dark by now.
+        click(&mut app, "System");
+        draws(&app, true);
+        desktop(&mut app, iced::theme::Mode::Light);
+        draws(&app, false);
+    }
+}

@@ -16,6 +16,7 @@ use crate::app::{Frame, Link, Message, Screen};
 use crate::integrations::Standing;
 use crate::model::{Flag, Group, Lane, Model, Owner, Show};
 use crate::queue::{self, QUICK_ADD};
+use crate::settings;
 use crate::target::{self, Target};
 use crate::theme::{self, BOLD, Layout, MEDIUM, T};
 use crate::ui::{self, Chip, Icon, Lamp, SPACING, ago, muted};
@@ -46,6 +47,13 @@ pub(crate) fn view<'a>(
             container(ui::heading(t, "Integrations"))
                 .padding(Padding::from([14.0, ui::gutter(t)]).bottom(8)),
             frame.integrations.view(t)
+        ]
+        .into()
+    } else if frame.screen == Screen::Settings {
+        column![
+            container(ui::heading(t, "Settings"))
+                .padding(Padding::from([14.0, ui::gutter(t)]).bottom(8)),
+            settings::view(t, frame.appearance)
         ]
         .into()
     } else if let Some(waiting) = frame.waiting() {
@@ -180,7 +188,12 @@ fn rail<'a>(frame: Frame<'a>) -> Element<'a, Message> {
     .padding([7.0, 8.0])
     .style(t.nav(frame.screen == Screen::Integrations))
     .on_press(Message::Show(Screen::Integrations));
-    let mut foot = column![integrations].spacing(8);
+    let settings = button(ui::body(t, "Settings"))
+        .width(Length::Fill)
+        .padding([7.0, 8.0])
+        .style(t.nav(frame.screen == Screen::Settings))
+        .on_press(Message::Show(Screen::Settings));
+    let mut foot = column![column![integrations, settings].spacing(2)].spacing(8);
     foot = foot.push(
         row![layout_switch(t), space::horizontal()]
             .push(match frame.link {
