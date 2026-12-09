@@ -86,12 +86,15 @@ function render(tab: Tab, status: Status, inbox: Inbox, site: Site | null, tasks
     ),
     section("On this page", ...tasks.map((task) => taskRow(task, open))),
     section("New comments", ...elsewhere.map((task) => taskRow(task, open))),
-    h(
-      "section",
-      { className: "section stack" },
-      site && pinSwitch(tab.url!, site, fail),
-      hideSwitch(status, fail),
-    ),
+    // Both switches are about what pages show: on a tab Tasket cannot work on, neither has
+    // a page to show it on, and the hide switch would read as hiding nothing.
+    site &&
+      h(
+        "section",
+        { className: "section stack" },
+        pinSwitch(tab.url!, site, fail),
+        hideSwitch(status, fail),
+      ),
   );
 }
 
