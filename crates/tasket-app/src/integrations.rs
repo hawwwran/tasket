@@ -63,9 +63,17 @@ pub(crate) struct State {
     delete_data: bool,
     /// The parts the user closed in the banner.
     hidden: Vec<Part>,
-    /// The toast after a band was closed, until the latest one's time is up.
-    toast: Option<Run>,
+    /// The toast, until the latest one's time is up.
+    toast: Option<(Run, Toast)>,
     runs: Run,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Toast {
+    /// A band of the banner was closed.
+    Hidden,
+    /// The pairing code went to the clipboard.
+    Copied,
 }
 
 pub(crate) type Run = u64;
@@ -384,6 +392,8 @@ pub(crate) enum Message {
     /// Asks the server for a code that pairs the extension.
     Pair,
     Paired(Run, Result<PairCode, String>),
+    /// Puts the code shown into the clipboard.
+    CopyCode,
     /// The extensions the server holds as paired.
     Pairings(Result<Vec<PairedExtension>, String>),
 }
@@ -788,17 +798,10 @@ impl State {
                     self.hidden.push(part);
                     self.keep_hidden();
                 }
-                let run = self.next_run();
-                self.toast = Some(run);
-                // In a block, so that the timer is made where the task runs, on Iced's
-                // runtime.
-                let wait = async { tokio::time::sleep(TOAST_FOR).await };
-                return Task::perform(wait, move |()| {
-                    AppMessage::Integrations(Message::ToastGone(run))
-                });
+                return self.show(Toast::Hidden);
             }
             Message::ToastGone(run) => {
-                if self.toast == Some(run) {
+                if matches!(self.toast, Some((shown, _)) if shown == run) {
                     self.toast = None;
                 }
             }
@@ -845,6 +848,15 @@ impl State {
                         Ok(code) => Pairing::Code(code, Instant::now(), now()),
                         Err(err) => Pairing::Failed(err),
                     };
+                }
+            }
+            Message::CopyCode => {
+                // The view shows an expired code as gone only at its next second.
+                if self.code_live()
+                    && let Pairing::Code(code, ..) = &self.pairing
+                {
+                    let copy = iced::clipboard::write(code.code.clone());
+                    return Task::batch([copy, self.show(Toast::Copied)]);
                 }
             }
             Message::Pairings(paired) => {
@@ -924,6 +936,17 @@ impl State {
     fn next_run(&mut self) -> Run {
         self.runs += 1;
         self.runs
+    }
+
+    /// Shows the toast in place of the one shown, for its time.
+    fn show(&mut self, toast: Toast) -> Task<AppMessage> {
+        let run = self.next_run();
+        self.toast = Some((run, toast));
+        // In a block, so that the timer is made where the task runs, on Iced's runtime.
+        let wait = async { tokio::time::sleep(TOAST_FOR).await };
+        Task::perform(wait, move |()| {
+            AppMessage::Integrations(Message::ToastGone(run))
+        })
     }
 
     fn plan(&mut self, part: Part) -> Task<AppMessage> {
@@ -1053,15 +1076,16 @@ impl State {
         any.then(|| banner.into())
     }
 
-    /// Said for a moment after a band of the banner was closed. Roll call names this view
-    /// Setup.
+    /// Said for a moment after a band of the banner was closed or the code was copied.
+    /// Roll call names this view Setup.
     pub(crate) fn toast(&self, t: T) -> Option<Element<'_, AppMessage>> {
-        self.toast?;
+        let (_, toast) = self.toast?;
         Some(ui::toast(
             t,
-            match t.layout {
-                Layout::Lanes => "Hidden. You can still find it in Integrations.",
-                Layout::RollCall => "Hidden. You can still find it in Setup.",
+            match (toast, t.layout) {
+                (Toast::Hidden, Layout::Lanes) => "Hidden. You can still find it in Integrations.",
+                (Toast::Hidden, Layout::RollCall) => "Hidden. You can still find it in Setup.",
+                (Toast::Copied, _) => "Code copied to the clipboard.",
             },
         ))
     }
@@ -1425,26 +1449,30 @@ impl State {
                 column = column.push(muted(t, "The code has expired: Pair gives a new one."));
             }
             Pairing::Code(code, ..) => {
+                let copy = button(text(&code.code).size(t.size.lead).font(MONO).color(t.ink))
+                    .padding([2.0, 8.0])
+                    .style(t.quiet())
+                    .on_press(AppMessage::Integrations(Message::CopyCode));
+                let told = text(format!(
+                    "In the Tasket extension's options, enter port {} and this code:",
+                    code.port
+                ))
+                .size(t.size.lead)
+                .font(MEDIUM)
+                .color(t.ink);
                 column = column
                     .push(
-                        container(
-                            text(format!(
-                                "In the Tasket extension's options, enter port {} and code {}.",
-                                code.port, code.code
-                            ))
-                            .size(t.size.lead)
-                            .font(MEDIUM)
-                            .color(t.ink),
-                        )
-                        .padding([9.0, 12.0])
-                        .style(move |_| theme::fill(t.paper, t.panel_radius)),
+                        container(Column::new().push(told).push(copy).spacing(6))
+                            .padding([9.0, 12.0])
+                            .style(move |_| theme::fill(t.paper, t.panel_radius)),
                     )
                     .push(muted(
                         t,
                         format!(
-                            "The options open when the extension is installed; later, right-click \
-                             Tasket's icon and choose Options. Each profile pairs with its own \
-                             code: Pair gives a new one, which works once, within {} minutes.",
+                            "Click the code to copy it. The options open when the extension is \
+                             installed; later, right-click Tasket's icon and choose Options. Each \
+                             profile pairs with its own code: Pair gives a new one, which works \
+                             once, within {} minutes.",
                             code.expires_in.div_ceil(60)
                         ),
                     ));

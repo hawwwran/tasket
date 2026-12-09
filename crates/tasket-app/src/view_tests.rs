@@ -1001,18 +1001,36 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     )));
     let mut ui = screen(&app);
     assert!(
-        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
+        ui.find("In the Tasket extension's options, enter port 7787 and this code:")
             .is_ok()
     );
     assert!(
         ui.find(
-            "The options open when the extension is installed; later, right-click Tasket's \
-             icon and choose Options. Each profile pairs with its own code: Pair gives a new \
-             one, which works once, within 5 minutes."
+            "Click the code to copy it. The options open when the extension is installed; \
+             later, right-click Tasket's icon and choose Options. Each profile pairs with its \
+             own code: Pair gives a new one, which works once, within 5 minutes."
         )
         .is_ok()
     );
     keep(&app, "pairing");
+    ui.click("1234-5678").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::CopyCode)]
+        ),
+        "{messages:?}"
+    );
+    let _ = app.update(integrations(integrations::Message::CopyCode));
+    let mut ui = screen(&app);
+    assert!(ui.find("Code copied to the clipboard.").is_ok());
+    drop(ui);
+    // The toast's timer is the ninth run, after the two codes asked for.
+    let _ = app.update(integrations(integrations::Message::ToastGone(9)));
+    let mut ui = screen(&app);
+    assert!(ui.find("Code copied to the clipboard.").is_err());
+    assert!(ui.find("1234-5678").is_ok(), "the code stays up");
 }
 
 #[test]
@@ -1096,8 +1114,7 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
     let _ = app.update(paired(Ok(vec![unpacked.clone()])));
     let mut ui = screen(&app);
     assert!(
-        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
-            .is_ok(),
+        ui.find("1234-5678").is_ok(),
         "a pairing from before the code leaves it up"
     );
     assert!(
@@ -1120,11 +1137,7 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
         ui.find("Paired just now: the extension the browsers install")
             .is_ok()
     );
-    assert!(
-        ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
-            .is_err(),
-        "the code works once"
-    );
+    assert!(ui.find("1234-5678").is_err(), "the code works once");
     keep(&app, "paired");
     drop(ui);
 
