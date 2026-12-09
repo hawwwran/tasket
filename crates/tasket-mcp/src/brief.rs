@@ -371,11 +371,13 @@ pub fn welcome(view: &AgentView, hooked: bool) -> String {
         "Tasks queued for you arrive by themselves when your turn ends; work on each as it \
          comes, whoever queued it, without asking first. Call `next` to take one now. You \
          may hold several at once, for example to hand each to a worker: `next` takes \
-         another while you hold some, and a turn's end brings one only while you hold none."
+         another while you hold some, and a turn's end brings one only while you hold none. \
+         With `task`, `next` takes the one you choose rather than the first."
     } else {
         "Call `next` to take the next task queued for you, and work on it, whoever queued \
          it, without asking first. You may hold several at once, for example to hand each \
-         to a worker: `next` takes another while you hold some."
+         to a worker: `next` takes another while you hold some. With `task`, `next` takes \
+         the one you choose rather than the first."
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {

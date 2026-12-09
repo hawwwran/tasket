@@ -92,7 +92,9 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     take them with `next` (with Tasket's hooks they also reach you when a turn ends). Finish \
     each with `complete` and a one-line summary. You may hold several tasks at once, for \
     example to hand each to a worker: `next` takes another while you hold some, and a turn's \
-    end brings one only while you hold none. \
+    end brings one only while you hold none. Which of your queued tasks you take is yours \
+    to choose: `tasks` lists your tasks, and `next` with `task` takes that queued one rather \
+    than the first, as when the first would collide with a task you hold. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
     instead of waiting: the answer brings the task back to you. A question that belongs to no \
     task goes through `create` with question: true. The user's comments on the task you work \
@@ -207,9 +209,10 @@ impl<A: TasketApi> TasketTools<A> {
 
     #[tool(
         description = "Take your next task: answered questions first, then your queue in \
-                       order. Works while you hold other tasks too, as when you hand each to \
-                       a worker. News from the user comes first, with or without a task. Says \
-                       when there is none, or when your queue is paused."
+                       order, or with `task` the queued one you choose. Works while you hold \
+                       other tasks too, as when you hand each to a worker. News from the user \
+                       comes first, with or without a task. Says when there is none, or when \
+                       your queue is paused."
     )]
     async fn next(
         &self,
@@ -390,8 +393,9 @@ impl<A: TasketApi> TasketTools<A> {
             return Ok(match claim? {
                 Claim::Claimed { task } => brief::claimed(&task),
                 Claim::Empty => "No task for you right now.".into(),
-                Claim::Paused => "Your queue is paused. When the user asks you for a task, \
-                                  call `next` with user_asked: true."
+                Claim::Paused => "Your queue is paused: you take no task by your own choice. \
+                                  When the user asks you for a task, call `next` with \
+                                  user_asked: true."
                     .into(),
                 Claim::Holding { task } => format!(
                     "You still hold #{} {}: finish it with `complete`, or ask on it with \

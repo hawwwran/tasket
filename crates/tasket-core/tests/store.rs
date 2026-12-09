@@ -91,6 +91,30 @@ fn claims_follow_queue_order_and_never_repeat() {
 }
 
 #[test]
+fn an_agent_holding_a_task_passes_over_one_and_takes_a_later_one() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", Some("/w/shop")).agent;
+    let first = add(&mut store, "first", Some(&paul.name), None);
+    // The second would collide with the first, so the agent leaves it queued.
+    let second = add(&mut store, "second", Some(&paul.name), None);
+    let third = add(&mut store, "third", Some(&paul.name), None);
+
+    assert_eq!(
+        claimed_id(store.claim(paul.id, false, None).unwrap()),
+        first
+    );
+    assert_eq!(
+        claimed_id(store.claim(paul.id, false, Some(third)).unwrap()),
+        third
+    );
+    assert_eq!(store.task(second).unwrap().task.status, TaskStatus::Queued);
+    assert_eq!(
+        claimed_id(store.claim(paul.id, false, None).unwrap()),
+        second
+    );
+}
+
+#[test]
 fn stop_chains_the_next_task() {
     let mut store = store();
     let paul = register(&mut store, "s1", None).agent;

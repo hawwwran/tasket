@@ -15,8 +15,10 @@ pub(crate) struct NextParams {
     /// The user asked you for a task: take one even though your queue is paused.
     #[serde(default)]
     pub user_asked: bool,
-    /// Take this task rather than the next one in your queue, such as when the user
-    /// says "do #17".
+    /// Take this queued task rather than the next one in your queue: your choice among
+    /// the tasks queued for you, such as one that does not collide with a task you hold,
+    /// or the one the user names ("do #17"), which may also be in your project's pool.
+    /// A paused queue gives it only when the user asked for it.
     #[serde(default)]
     pub task: Option<TaskId>,
 }

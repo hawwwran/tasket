@@ -53,6 +53,7 @@ Made by the user on 2026-12-09:
 |---|---|
 | `tasket-probe` is **MIT OR Apache-2.0** | The crate that Rust desktop apps build in to pick widgets (Phase 8) is licensed apart from the rest of Tasket, which stays AGPL-3.0-only, so that any app can take it. It is for dev builds only: a release build holds nothing of it. |
 | Agents may hold several tasks | An agent that hands tasks to workers takes one for each with `next` and completes each on its own. The end of a turn still hands a task only to an agent that holds none (section 6). |
+| Agents choose which task they take | The queue's order is the default. An agent may take another of the tasks queued for it with `next` and `task`, such as one that does not collide with a task it holds (section 6). |
 
 ## 3. Stack
 
@@ -321,7 +322,12 @@ built-in `thread-name` item, if Tasket can name the thread.
   `named_and_project` scope, the project pool by position follows once that queue is empty.
   An answered question moves its task to the front of the agent's queue (section 7).
 - `next` with `task` claims that one task, from the agent's own queue or its project's
-  pool, whatever the scope. Another agent's task has to be reassigned first.
+  pool, whatever the scope. Another agent's task has to be reassigned first. Among the
+  tasks queued for it the choice is the agent's as much as the user's, as the user
+  decided on 2026-12-09: the queue's order is the default, and an agent that holds a task
+  passes over one that would collide with it and takes a later one. The MCP instructions,
+  `next`, the welcome and the workflow skill tell it so. A pool task outside its scope it
+  takes only when the user names it; the server does not tell the two apart.
 - **Several at once.** An agent may hold several tasks in progress, as the user decided on
   2026-12-09 for an agent that hands each to a worker of its own: `next` claims another
   while it holds some. The Stop hook and the wake hand a task only to an agent that holds
