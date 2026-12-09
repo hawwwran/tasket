@@ -312,7 +312,6 @@ kbd {
   border: 1px solid var(--line);
   border-radius: var(--panel-radius);
   background: var(--paper);
-  box-shadow: var(--lift);
   font-weight: 400;
   text-align: left;
 }

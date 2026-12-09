@@ -434,7 +434,8 @@ impl Tokens {
     }
 
     /// A task in a list: a card of its own also while the pointer is elsewhere, so that
-    /// the list reads as one.
+    /// the list reads as one. No shadow: tiny-skia redraws a changed quad and 1 px around
+    /// it, so a shadow past that is left behind as lines when the pointer moves over.
     pub(crate) fn task_row(
         &'static self,
         selected: bool,
@@ -459,14 +460,6 @@ impl Tokens {
                     },
                     width: 1.0,
                     radius: self.corner(false).min(8.0).into(),
-                },
-                shadow: Shadow {
-                    color: Color {
-                        a: if self.dark { 0.25 } else { 0.05 },
-                        ..color!(0x141828)
-                    },
-                    offset: Vector::new(0.0, 1.0),
-                    blur_radius: 2.0,
                 },
                 ..button::Style::default()
             }
