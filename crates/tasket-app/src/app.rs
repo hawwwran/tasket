@@ -648,17 +648,23 @@ impl App {
                 Layout::RollCall => roll::view(frame, notices),
             },
         );
-        match self.queue.assign_menu(t, &self.model) {
-            Some(menu) => stack![
-                page,
-                opaque(center(menu).style(move |_| container::Style {
-                    background: Some(Color { a: 0.55, ..t.paper }.into()),
-                    ..container::Style::default()
-                }))
-            ]
-            .into(),
-            None => page.into(),
+        // The toast lets the pointer through to the page under it.
+        let mut layers = stack![page];
+        if let Some(toast) = self.integrations.toast(t) {
+            layers = layers.push(
+                container(toast)
+                    .padding(24)
+                    .center_x(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
         }
+        if let Some(menu) = self.queue.assign_menu(t, &self.model) {
+            layers = layers.push(opaque(center(menu).style(move |_| container::Style {
+                background: Some(Color { a: 0.55, ..t.paper }.into()),
+                ..container::Style::default()
+            })));
+        }
+        layers.into()
     }
 }
 

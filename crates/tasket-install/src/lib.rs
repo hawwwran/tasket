@@ -51,7 +51,8 @@ pub use report::{
 };
 pub use status_line::StatusLineState;
 pub use summary::{
-    CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary, SkippedSummary,
+    BrowserSummary, CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceState,
+    ServiceSummary, SkippedSummary,
 };
 
 #[derive(Debug, thiserror::Error)]

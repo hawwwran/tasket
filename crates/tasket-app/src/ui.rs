@@ -314,6 +314,20 @@ pub(crate) fn alert<'a>(t: T, content: impl text::IntoFragment<'a>, color: Color
     text(content).size(t.size.body).color(color)
 }
 
+/// A short note that floats over the window and goes by itself.
+pub(crate) fn toast<'a, Message: 'a>(
+    t: T,
+    content: impl text::IntoFragment<'a>,
+) -> Element<'a, Message> {
+    container(text(content).size(t.size.body).color(t.paper))
+        .padding([10.0, 16.0])
+        .style(move |_| container::Style {
+            shadow: t.shadow(),
+            ..theme::fill(t.ink, t.panel_radius)
+        })
+        .into()
+}
+
 /// The clock's time, as the server stamps what it stores.
 pub(crate) fn now() -> Millis {
     SystemTime::now()

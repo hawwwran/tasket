@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use tasket_client::Client;
-use tasket_install::{PlanSummary, ServiceSummary, TasketBinary, tilde};
+use tasket_install::{PlanSummary, ServiceState, ServiceSummary, TasketBinary, tilde};
 use tasket_types::APP_ID;
 use tasket_types::paths::{DATA_DIR_ENV, DataDir};
 
@@ -337,27 +337,48 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     let path = unit_path()?;
     let current = Current::read(&path)?;
     // What install would write now, or why it would refuse.
-    let wanted = lasting_tasket().and_then(|tasket| unit(&tasket, &absolute(&data)?));
+    let resolved = absolute(&data);
+    let wanted = lasting_tasket().and_then(|tasket| {
+        let resolved = resolved
+            .as_ref()
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        unit(&tasket, resolved)
+    });
+    let server = crate::runtime()?.block_on(server(&data));
+    // A data dir that cannot be resolved is compared as given: the report still prints.
+    let state = state(
+        &current,
+        wanted.as_deref().ok(),
+        resolved.as_deref().unwrap_or(data.path()),
+        server.as_ref(),
+    );
     let mut set_up = current.enabled;
     let mut outdated = false;
     let mut lines = Vec::new();
-    match (&current.unit, &wanted) {
+    match (&current.unit, &wanted, &state) {
         _ if current.masked => {
             lines.push(format!("Unit: {}", masked()));
             set_up = false;
         }
-        (None, _) => {
+        (None, ..) => {
             lines.push("Unit: not installed".to_owned());
             set_up = false;
         }
-        (Some(unit), Ok(wanted)) if unit == wanted => {
+        (Some(_), _, ServiceState::Elsewhere { tasket, data, .. }) => {
+            lines.push(format!(
+                "Unit: {}, of another install: it runs {tasket} on the data in {data}",
+                path.display()
+            ));
+            set_up = false;
+        }
+        (Some(unit), Ok(wanted), _) if unit == wanted => {
             lines.push(format!("Unit: {}", path.display()));
         }
-        (Some(_), Err(err)) => lines.push(format!(
+        (Some(_), Err(err), _) => lines.push(format!(
             "Unit: {}; not compared with what install writes, as {err:#}",
             path.display()
         )),
-        (Some(_), Ok(_)) => {
+        (Some(_), Ok(_), _) => {
             lines.push(format!(
                 "Unit: {}, which differs from what tasket service install writes now; \
                  install updates it",
@@ -370,36 +391,36 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
         "Starts at login: {}",
         if current.enabled { "yes" } else { "no" }
     ));
-    lines.push(
-        match (crate::runtime()?.block_on(server(&data)), current.main_pid) {
-            (Some(Server { pid, version }), Some(main)) if pid == main && version != VERSION => {
-                outdated = set_up;
-                set_up = false;
-                format!(
-                    "Server: run by the service, pid {pid}, of version {version}; tasket \
+    lines.push(match (server, current.main_pid) {
+        (Some(Server { pid, version }), Some(main)) if pid == main && version != VERSION => {
+            outdated = set_up;
+            set_up = false;
+            format!(
+                "Server: run by the service, pid {pid}, of version {version}; tasket \
                      service install restarts it at {VERSION}"
-                )
-            }
-            (Some(Server { pid, .. }), Some(main)) if pid == main => {
-                format!("Server: run by the service, pid {pid}")
-            }
-            (Some(Server { pid, .. }), _) => {
-                set_up = false;
-                format!("Server: started by a client, pid {pid}")
-            }
-            (None, _) => {
-                set_up = false;
-                "Server: not running".to_owned()
-            }
-        },
-    );
+            )
+        }
+        (Some(Server { pid, .. }), Some(main)) if pid == main => {
+            format!("Server: run by the service, pid {pid}")
+        }
+        (Some(Server { pid, .. }), _) => {
+            set_up = false;
+            format!("Server: started by a client, pid {pid}")
+        }
+        (None, _) => {
+            set_up = false;
+            "Server: not running".to_owned()
+        }
+    });
     if json {
         say!(
             "{}",
             serde_json::to_string(&ServiceSummary {
                 set_up,
                 outdated,
-                lines
+                lines,
+                state: Some(state),
+                blocked: wanted.as_ref().err().map(|err| format!("{err:#}")),
             })?
         );
     } else {
@@ -412,6 +433,84 @@ pub(super) fn status(json: bool) -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// Where the service stands. `wanted`: the unit install would write, when this `tasket`
+/// can install it; `data`: the data dir it would serve.
+fn state(
+    current: &Current,
+    wanted: Option<&str>,
+    data: &Path,
+    server: Option<&Server>,
+) -> ServiceState {
+    if current.masked {
+        return ServiceState::Masked;
+    }
+    let Some(unit) = &current.unit else {
+        return ServiceState::NotInstalled;
+    };
+    if let Some((tasket, served)) = runs(unit) {
+        let other_tasket = wanted
+            .and_then(runs)
+            .is_some_and(|(wanted, _)| wanted != tasket);
+        let other_data = Path::new(&served) != data;
+        if other_tasket || other_data {
+            let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned());
+            let shown = |path: String| match &home {
+                Some(home) => tilde(Path::new(&path), home),
+                None => path,
+            };
+            return ServiceState::Elsewhere {
+                tasket: shown(tasket),
+                data: shown(served),
+                other_data,
+                active: current.active,
+            };
+        }
+    }
+    if wanted.is_some_and(|wanted| wanted != unit) {
+        return ServiceState::Changed;
+    }
+    if !current.enabled {
+        return ServiceState::NotAtLogin;
+    }
+    match (server, current.main_pid) {
+        (Some(server), Some(main)) if server.pid == main && server.version != VERSION => {
+            ServiceState::Outdated {
+                version: server.version.clone(),
+            }
+        }
+        (Some(server), Some(main)) if server.pid == main => ServiceState::Active,
+        (server, _) => ServiceState::NotRunning {
+            server: server.is_some(),
+        },
+    }
+}
+
+/// The `tasket` a unit of Tasket's runs and the data dir it serves, as [`unit`] writes
+/// them. None for a unit written otherwise.
+fn runs(unit: &str) -> Option<(String, String)> {
+    let line = |key: &str| unit.lines().find_map(|line| line.strip_prefix(key));
+    let tasket = unquoted(line("ExecStart=")?.strip_suffix(" serve")?, true)?;
+    let assignment = unquoted(line("Environment=")?, false)?;
+    let data = assignment.strip_prefix(DATA_DIR_ENV)?.strip_prefix('=')?;
+    Some((tasket, data.to_owned()))
+}
+
+/// The word [`quoted`] wrote.
+fn unquoted(word: &str, command_line: bool) -> Option<String> {
+    let inner = word.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.push(chars.next()?),
+            '%' => out.push(chars.next().filter(|next| *next == '%')?),
+            '$' if command_line => out.push(chars.next().filter(|next| *next == '$')?),
+            c => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 fn plan(current: &Current, unit: &str, server: Option<&Server>) -> Vec<Step> {
@@ -804,6 +903,112 @@ mod tests {
             fragment: None,
             masked: false,
         }
+    }
+
+    #[test]
+    fn a_unit_tells_what_it_runs_whatever_its_paths_hold() {
+        let tasket = Path::new("/opt/my \"tools\"/100% $HOME/tasket");
+        let data = Path::new("/data/50% $off");
+        let written = unit(tasket, data).unwrap();
+        assert_eq!(
+            runs(&written),
+            Some((
+                tasket.to_str().unwrap().to_owned(),
+                data.to_str().unwrap().to_owned()
+            ))
+        );
+        assert_eq!(runs("[Service]\nExecStart=/usr/bin/other\n"), None);
+    }
+
+    #[test]
+    fn the_state_names_what_keeps_the_service_from_running_the_server() {
+        let data = Path::new("/home/u/.local/share/tasket");
+        let wanted = unit(Path::new("/home/u/bin/tasket"), data).unwrap();
+        let served = |version: &str| Server {
+            pid: 7,
+            version: version.to_owned(),
+        };
+        let state_of = |current: &Current, server: Option<&Server>| {
+            state(current, Some(&wanted), data, server)
+        };
+        assert_eq!(
+            state_of(&current(None, false, false), None),
+            ServiceState::NotInstalled
+        );
+        let ours = current(Some(&wanted), true, true);
+        assert_eq!(
+            state_of(&ours, Some(&served(VERSION))),
+            ServiceState::Active
+        );
+        assert_eq!(
+            state_of(&ours, Some(&served("0.0.1"))),
+            ServiceState::Outdated {
+                version: "0.0.1".into()
+            }
+        );
+        // A server a client started is not the service's.
+        let other = Server {
+            pid: 8,
+            version: VERSION.to_owned(),
+        };
+        assert_eq!(
+            state_of(&ours, Some(&other)),
+            ServiceState::NotRunning { server: true }
+        );
+        assert_eq!(
+            state_of(&ours, None),
+            ServiceState::NotRunning { server: false }
+        );
+        assert_eq!(
+            state_of(&current(Some(&wanted), false, false), None),
+            ServiceState::NotAtLogin
+        );
+        let older = wanted.replace("RestartSec=2", "RestartSec=5");
+        assert_eq!(
+            state_of(&current(Some(&older), true, true), Some(&served(VERSION))),
+            ServiceState::Changed
+        );
+        let mut masked = current(None, false, false);
+        masked.masked = true;
+        assert_eq!(state_of(&masked, None), ServiceState::Masked);
+    }
+
+    #[test]
+    fn a_unit_of_another_install_is_told_apart() {
+        let data = Path::new("/srv/tasket-data");
+        let wanted = unit(Path::new("/srv/bin/tasket"), data).unwrap();
+        // Another data dir: seen even when this tasket cannot say what it would write.
+        let theirs = unit(Path::new("/srv/bin/tasket"), Path::new("/srv/other-data")).unwrap();
+        assert_eq!(
+            state(&current(Some(&theirs), true, true), None, data, None),
+            ServiceState::Elsewhere {
+                tasket: "/srv/bin/tasket".into(),
+                data: "/srv/other-data".into(),
+                other_data: true,
+                active: true,
+            }
+        );
+        // Another tasket on the same data.
+        let theirs = unit(Path::new("/srv/appimage/tasket"), data).unwrap();
+        assert_eq!(
+            state(
+                &current(Some(&theirs), true, false),
+                Some(&wanted),
+                data,
+                None
+            ),
+            ServiceState::Elsewhere {
+                tasket: "/srv/appimage/tasket".into(),
+                data: "/srv/tasket-data".into(),
+                other_data: false,
+                active: false,
+            }
+        );
+        // Which tasket it would be is not known: the same data dir is enough.
+        assert_eq!(
+            state(&current(Some(&theirs), true, false), None, data, None),
+            ServiceState::NotRunning { server: false }
+        );
     }
 
     #[test]

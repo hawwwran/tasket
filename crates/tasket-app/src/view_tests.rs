@@ -7,7 +7,8 @@ use iced::{Size, window};
 use iced_test::Simulator;
 use tasket_client::StreamItem;
 use tasket_install::{
-    CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary, SkippedSummary,
+    BrowserSummary, CheckSummary, ClientSummary, PlanSummary, ServiceState, ServiceSummary,
+    SkippedSummary,
 };
 use tasket_types::paths::DataDir;
 use tasket_types::{
@@ -583,6 +584,8 @@ fn service_set_up() -> ServiceSummary {
             "Starts at login: yes".into(),
             "Server: run by the service, pid 4242".into(),
         ],
+        state: Some(ServiceState::Active),
+        blocked: None,
     }
 }
 
@@ -611,16 +614,23 @@ fn a_banner_offers_to_set_up_what_is_not() {
     let mut app = loaded();
     let mut stopped = service_set_up();
     stopped.set_up = false;
+    stopped.state = Some(ServiceState::NotInstalled);
     checked(&mut app, stopped, not_set_up());
     let mut ui = screen(&app);
-    assert!(ui.find("The server at login is not set up yet.").is_ok());
+    assert!(
+        ui.find("The background server service is not set up yet.")
+            .is_ok()
+    );
     assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
     keep(&app, "banner");
 
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
     let mut ui = screen(&app);
-    assert!(ui.find("The server at login is not set up yet.").is_err());
+    assert!(
+        ui.find("The background server service is not set up yet.")
+            .is_err()
+    );
     ui.click("Set up").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
@@ -632,6 +642,75 @@ fn a_banner_offers_to_set_up_what_is_not() {
         ),
         "{messages:?}"
     );
+}
+
+#[test]
+fn a_band_closed_in_the_banner_stays_on_the_integrations_view() {
+    let mut app = loaded();
+    checked(&mut app, service_set_up(), not_set_up());
+    let mut ui = screen(&app);
+    ui.click("\u{e005}").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::Hide(
+                Part::ClaudeCode
+            ))]
+        ),
+        "{messages:?}"
+    );
+    let _ = app.update(integrations(integrations::Message::Hide(Part::ClaudeCode)));
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Tasket is not set up for Claude Code yet.")
+            .is_err()
+    );
+    assert!(
+        ui.find("Hidden. You can still find it in Integrations.")
+            .is_ok()
+    );
+    assert!(ui.find("Needs setup").is_ok(), "the rail still says so");
+    keep(&app, "banner-hidden");
+    drop(ui);
+
+    // Boot's three checks took the first runs, so the toast is the fourth.
+    let _ = app.update(integrations(integrations::Message::ToastGone(4)));
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Hidden. You can still find it in Integrations.")
+            .is_err()
+    );
+    drop(ui);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = screen(&app);
+    assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
+    drop(ui);
+
+    // Coming to the view checked again, in the fifth to seventh runs: the clients' run
+    // finds it set up. A check after that, the eighth to tenth, finds it not set up any
+    // more, and the band is back.
+    let claude_code = |app: &mut App, run, set_up| {
+        let mut clients = not_set_up();
+        clients.claude_code.set_up = set_up;
+        let _ = app.update(integrations(integrations::Message::Checked(
+            Part::ClaudeCode,
+            run,
+            Ok(clients.claude_code.into()),
+        )));
+    };
+    claude_code(&mut app, 6, true);
+    let _ = app.update(Message::Show(Screen::Queue));
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Tasket is not set up for Claude Code yet.")
+            .is_err()
+    );
+    drop(ui);
+    let _ = app.update(integrations(integrations::Message::Check));
+    claude_code(&mut app, 9, false);
+    let mut ui = screen(&app);
+    assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
 }
 
 #[test]
@@ -655,8 +734,93 @@ fn codex_is_offered_from_the_same_check_as_claude_code() {
     drop(ui);
     let _ = app.update(Message::Show(Screen::Integrations));
     let mut ui = screen(&app);
+    assert!(
+        ui.find("  MCP server tasket: not added").is_err(),
+        "what the check printed waits behind Details"
+    );
+    drop(ui);
+    let _ = app.update(integrations(integrations::Message::Details(Part::Codex)));
+    let mut ui = screen(&app);
     assert!(ui.find("  MCP server tasket: not added").is_ok());
     keep(&app, "integrations-codex");
+}
+
+fn service_elsewhere() -> ServiceSummary {
+    ServiceSummary {
+        set_up: false,
+        state: Some(ServiceState::Elsewhere {
+            tasket: "~/.local/share/tasket/bin/tasket".into(),
+            data: "~/.local/share/tasket".into(),
+            other_data: false,
+            active: true,
+        }),
+        ..service_set_up()
+    }
+}
+
+#[test]
+fn a_service_of_another_install_is_not_taken_over_in_passing() {
+    let mut app = loaded();
+    checked(&mut app, service_elsewhere(), not_set_up());
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("The background server service belongs to another install of Tasket.")
+            .is_ok()
+    );
+    // The banner's one Set up is Claude Code's: the service's leads to the view instead.
+    ui.click("Details").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Show(Screen::Integrations)]),
+        "{messages:?}"
+    );
+    keep(&app, "banner-service-elsewhere");
+
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = screen(&app);
+    for text in [
+        "another install",
+        "active",
+        "Using this install turns the service over to it.",
+        "Use this install",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    assert!(
+        ui.find("Starts at login: yes").is_err(),
+        "what the check printed waits behind Details"
+    );
+    ui.click("Details").unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() {
+        let _ = app.update(message);
+    }
+    let mut ui = screen(&app);
+    assert!(ui.find("Starts at login: yes").is_ok());
+    assert!(ui.find("Hide details").is_ok());
+    keep(&app, "integrations-service-elsewhere");
+}
+
+#[test]
+fn a_tasket_that_cannot_install_the_service_offers_no_button() {
+    let mut app = loaded();
+    let mut blocked = service_elsewhere();
+    blocked.blocked = Some(
+        "/home/user/git/tasket/target/release/tasket does not last (it is in a cargo target \
+         dir or an AppImage mount), and no tasket is on PATH; install tasket first"
+            .into(),
+    );
+    let mut set_up = not_set_up();
+    set_up.claude_code.set_up = true;
+    checked(&mut app, blocked, set_up);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = screen(&app);
+    assert!(ui.find("Use this install").is_err());
+    assert!(
+        ui.find("Using this install turns the service over to it.")
+            .is_err(),
+        "nothing to warn of without the button"
+    );
+    keep(&app, "integrations-service-blocked");
 }
 
 #[test]
@@ -665,6 +829,9 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
     let outdated_service = || ServiceSummary {
         set_up: false,
         outdated: true,
+        state: Some(ServiceState::Outdated {
+            version: "0.1.0".into(),
+        }),
         ..service_set_up()
     };
     let mut older_plugin = not_set_up();
@@ -699,7 +866,9 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
         Err("the service did not start the server".into()),
     )));
     let mut still = outdated_service();
-    still.lines[2] = "Server: run by the service, pid 4343, of version 0.0.9".into();
+    still.state = Some(ServiceState::Outdated {
+        version: "0.0.9".into(),
+    });
     let _ = app.update(integrations(integrations::Message::Checked(
         Part::Service,
         4,
@@ -714,20 +883,25 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
     let _ = app.update(Message::Show(Screen::Integrations));
     let mut ui = screen(&app);
     for text in [
-        "Set up by another version",
-        "Server: run by the service, pid 4343, of version 0.0.9",
+        "other version",
         "The service did not start the server.",
         "Try again",
     ] {
         assert!(ui.find(text).is_ok(), "{text} is not on the view");
     }
+    let version = env!("CARGO_PKG_VERSION");
+    let says = format!("The service runs the server of Tasket 0.0.9, and this app is {version}.");
+    assert!(ui.find(says.as_str()).is_ok(), "{says} is not on the view");
 }
 
-fn extension(set_up: bool) -> ExtensionSummary {
+/// Chrome on this computer, told to install the extension or not, and Brave not found.
+fn browsers(app: &mut App, run: integrations::Run, set_up: bool, profiles: &[&str]) {
     let file = "File: /usr/share/google-chrome/extensions/fkhengkdpbohahkncljcfggaegpphmbe.json";
-    ExtensionSummary {
+    let chrome = BrowserSummary {
+        id: "chrome".into(),
         present: true,
         set_up,
+        profiles: profiles.iter().map(|&profile| profile.into()).collect(),
         lines: vec![
             "Chrome: /opt/google/chrome/chrome".into(),
             if set_up {
@@ -736,6 +910,20 @@ fn extension(set_up: bool) -> ExtensionSummary {
                 format!("{file}, not written")
             },
         ],
+    };
+    let brave = BrowserSummary {
+        id: "brave".into(),
+        present: false,
+        set_up: false,
+        profiles: Vec::new(),
+        lines: vec!["Brave: not found".into()],
+    };
+    for (part, browser) in [(Part::Chrome, chrome), (Part::Brave, brave)] {
+        let _ = app.update(integrations(integrations::Message::Checked(
+            part,
+            run,
+            Ok(browser.into()),
+        )));
     }
 }
 
@@ -745,32 +933,41 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
     let mut clients = not_set_up();
     clients.claude_code.set_up = true;
     checked(&mut app, service_set_up(), clients);
-    let _ = app.update(integrations(integrations::Message::Checked(
-        Part::Extension,
-        3,
-        Ok(extension(false).into()),
-    )));
+    browsers(&mut app, 3, false, &[]);
     let mut ui = screen(&app);
     assert!(
         ui.find("Set up").is_err(),
         "the extension is offered on the Integrations view only, not in the banner"
     );
     drop(ui);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Chrome has not been told to install Tasket's extension.")
+            .is_ok()
+    );
+    ui.click("Set up").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::SetUp(
+                Part::Chrome
+            ))]
+        ),
+        "{messages:?}"
+    );
 
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
-    let _ = app.update(integrations(integrations::Message::Checked(
-        Part::Extension,
-        3,
-        Ok(extension(true).into()),
-    )));
+    browsers(&mut app, 3, true, &[]);
     let _ = app.update(Message::Show(Screen::Integrations));
     let mut ui = screen(&app);
-    assert!(ui.find("Browser extension").is_ok());
+    assert!(ui.find("Chrome extension").is_ok());
     assert!(
         ui.find(
-            "Chrome and Brave install it in every profile at their next start, and keep it up \
-             to date."
+            "Chrome installs the extension at its next start, in every profile, and keeps it \
+             up to date. Only its default user data dir is checked."
         )
         .is_ok()
     );
@@ -819,6 +1016,45 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
 }
 
 #[test]
+fn what_is_not_on_this_computer_is_listed_last_and_looked_for_again() {
+    let mut app = loaded();
+    let mut clients = not_set_up();
+    clients.claude_code.set_up = true;
+    checked(&mut app, service_set_up(), clients);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    // Coming to the screen checks every part again: the fifth and the sixth run.
+    let _ = app.update(integrations(integrations::Message::Checked(
+        Part::Codex,
+        5,
+        Ok(ClientSummary::default().into()),
+    )));
+    browsers(&mut app, 6, true, &["Default", "Profile 1"]);
+    let mut ui = screen(&app);
+    for text in [
+        "Chrome has the extension in the profiles Default, Profile 1, and keeps it up to date.",
+        "Not on this computer",
+        "Codex was not found on this computer.",
+        "Brave was not found on this computer.",
+        "Firefox extension",
+        "not available yet",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    keep(&app, "integrations-lacking");
+    ui.click("Look again").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::Look(
+                Part::Codex
+            ))]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
@@ -826,6 +1062,15 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
     let paired = |paired| integrations(integrations::Message::Pairings(paired));
     let _ = app.update(paired(Ok(Vec::new())));
     let mut ui = screen(&app);
+    assert!(
+        ui.find("Pair browser extension").is_ok(),
+        "an extension loaded unpacked pairs with no browser told to install it"
+    );
+    drop(ui);
+    // The screen's check of the browsers, the sixth run.
+    browsers(&mut app, 6, true, &[]);
+    let mut ui = screen(&app);
+    assert!(ui.find("Pair browser extension").is_ok());
     assert!(ui.find("No extension is paired yet.").is_ok());
     assert!(
         ui.find("Pair the extension with this computer's Tasket:")
@@ -917,10 +1162,11 @@ fn setting_up_shows_the_changes_before_making_them() {
     )));
     let mut ui = screen(&app);
     for text in [
-        "Server at login",
-        "Starts at login: yes",
-        "Not set up",
-        "  plugin: not installed",
+        "Background server service",
+        "active",
+        "Tasket's server starts when you log in, and it is running.",
+        "not set up",
+        "Tasket is not set up for Claude Code yet.",
         "Changes:",
         "2. ~/.claude: claude plugin install tasket@tasket",
         "- ~/.claude/settings.json: the status line runs another tool",
@@ -931,9 +1177,9 @@ fn setting_up_shows_the_changes_before_making_them() {
             "{text} is not on the integrations view"
         );
     }
+    // The section offers no Set up while its changes are shown, so one would be the banner's.
     assert!(
-        ui.find("Tasket is not set up for Claude Code yet.")
-            .is_err(),
+        ui.find("Set up").is_err(),
         "the banner leads here and is not shown here"
     );
     keep(&app, "integrations");
@@ -1095,6 +1341,11 @@ fn a_question_of_its_own_is_dismissed_not_done() {
     let mut app = loaded();
     let mut asked = detail();
     asked.task.kind = tasket_types::TaskKind::Question;
+    asked.task.status = TaskStatus::Blocked;
+    asked.task.created_by = tasket_types::Author::Agent {
+        id: asked.task.assignee,
+        name: "Paul".into(),
+    };
     asked.task.body = "May I update the lock file while I am at it?".into();
     asked.comments.clear();
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
@@ -1104,6 +1355,18 @@ fn a_question_of_its_own_is_dismissed_not_done() {
             task: Box::new(asked.task.clone()),
         },
     }))));
+    // It waits with the question on a task, each in a row of its own.
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Paul asks: Euro or the shop's own currency?")
+            .is_ok()
+    );
+    assert!(
+        ui.find("Paul asks: May I update the lock file while I am at it?")
+            .is_ok()
+    );
+    keep(&app, "lanes-questions");
+    drop(ui);
     open_with(&mut app, 14, asked);
     let mut ui = screen(&app);
     assert!(ui.find("Dismiss").is_ok());

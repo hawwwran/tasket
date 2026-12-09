@@ -648,7 +648,10 @@ and follows `/events` in a subscription, so every view updates live.
   (the plugin and the status line) and in Codex (the MCP entry with its tools approved, and
   the hooks, in `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, each table
   Install adds marked with a comment). When a part is missing, broken or written by an older
-  `tasket`, a banner says so and offers to install it. Install shows the changes first and
+  `tasket`, a banner says so and offers to install it. Each band of the banner can be
+  closed, for a part the user does not want: `app.json` keeps it closed until the part is
+  set up, so a later problem with it shows again, and a toast says that the view still has
+  it. Install shows the changes first and
   applies them with the same code as `tasket install`; after a Codex install it says to
   restart the Codex daemon, which reads its config only at start. The app runs the host's
   `tasket` for all of it: `tasket install --check --json` for the report,

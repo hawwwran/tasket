@@ -2,43 +2,52 @@
 //! login, whether Tasket is set up for Claude Code and for Codex, and whether Chrome and
 //! Brave install the extension, and setting each up. The host's `tasket` checks and installs,
 //! so the app does exactly what `tasket service install`, `tasket install` and `tasket
-//! extension install` do in a terminal; the app shows the JSON they print. The extension
-//! is then paired with a code from the server, as `tasket pair` shows it, and the view
-//! lists the extensions the server holds as paired: the check reads files, and a browser
-//! run with a user data dir of its own keeps the extension where no check looks. Below
-//! them, *Remove Tasket from this computer* runs `tasket uninstall everything` the same
-//! way.
+//! extension install` do in a terminal; the app words the JSON they print, and keeps what
+//! a terminal would show behind Details. What is on this computer comes first; what Tasket
+//! could work with and did not find is listed under it. The extension is then paired with
+//! a code from the server, as `tasket pair` shows it, and the view lists the extensions
+//! the server holds as paired: the check reads files, and a browser run with a user data
+//! dir of its own keeps the extension where no check looks. Below them, *Remove Tasket
+//! from this computer* runs `tasket uninstall everything` the same way.
 //!
 //! After an update of the app the host's `tasket` is the new one while the service's
 //! server still runs the old: the app restarts it once by itself (plan, Phase 3b,
 //! Updates). A Claude Code plugin of the old version, or Codex entries not as this app
 //! writes them, wait for the user, in the banner.
+//!
+//! The user can close a band of the banner, for a part they do not want: the app remembers
+//! it until the part is set up, so a later problem with it shows again, and a toast says
+//! that this view still has it.
 
 use std::process::Output;
 use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, checkbox, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Padding, Task};
-use tasket_install::{CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary};
+use tasket_install::{
+    BrowserSummary, CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceState,
+    ServiceSummary,
+};
 use tasket_types::paths::{DataDir, in_flatpak};
 use tasket_types::{APP_ID, EXTENSION_ID, Millis, PairCode, Pairing as PairedExtension};
 
 use crate::app::{Message as AppMessage, Screen};
 use crate::host::{self, Host};
-use crate::link;
-use crate::theme::{self, MEDIUM, MONO, T};
-use crate::ui::{self, Chip, SPACING, ago, heading, muted, now};
+use crate::theme::{self, Layout, MEDIUM, MONO, T};
+use crate::ui::{self, Chip, Icon, SPACING, ago, heading, muted, now};
+use crate::{link, prefs};
 
 #[derive(Debug)]
 pub(crate) struct State {
     /// The host's `tasket`, or why there is none.
     host: Result<Host, String>,
-    /// Where the server that gives pairing codes is found.
+    /// Where the server that gives pairing codes is found, and the app's prefs.
     data: DataDir,
     service: Section,
     claude_code: Section,
     codex: Section,
-    extension: Section,
+    chrome: Section,
+    brave: Section,
     pairing: Pairing,
     /// The extensions the server holds as paired, once it said.
     paired: Option<Result<Vec<PairedExtension>, String>>,
@@ -52,6 +61,10 @@ pub(crate) struct State {
     removal: Setup,
     /// The removal deletes the data dir too.
     delete_data: bool,
+    /// The parts the user closed in the banner.
+    hidden: Vec<Part>,
+    /// The toast after a band was closed, until the latest one's time is up.
+    toast: Option<Run>,
     runs: Run,
 }
 
@@ -75,17 +88,21 @@ pub(crate) enum Part {
     Service,
     ClaudeCode,
     Codex,
-    Extension,
+    Chrome,
+    Brave,
 }
 
-const PARTS: [Part; 4] = [
+const PARTS: [Part; 5] = [
     Part::Service,
     Part::ClaudeCode,
     Part::Codex,
-    Part::Extension,
+    Part::Chrome,
+    Part::Brave,
 ];
 /// The parts one `tasket install --check` reports on, so one run checks them all.
 const CLIENTS: [Part; 2] = [Part::ClaudeCode, Part::Codex];
+/// The same of `tasket extension status`.
+const BROWSERS: [Part; 2] = [Part::Chrome, Part::Brave];
 
 #[derive(Debug)]
 struct Section {
@@ -93,10 +110,12 @@ struct Section {
     /// The latest check under way. A result of an earlier one is dropped.
     checking: Option<Run>,
     setup: Setup,
+    /// What the check printed is shown.
+    details: bool,
 }
 
 /// A check's outcome, whichever part it is of.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Status {
     /// On this machine at all: Claude Code may not be.
     present: bool,
@@ -105,7 +124,214 @@ pub(crate) struct Status {
     outdated: bool,
     /// What the check prints in a terminal.
     lines: Vec<String>,
+    /// How the service stands, for its section: from a `tasket` that tells the states
+    /// apart.
+    service: Option<Service>,
+    /// A browser's profiles that hold the extension.
+    profiles: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Service {
+    state: ServiceState,
+    /// Why the host's `tasket` cannot install the service.
+    blocked: Option<String>,
+}
+
+/// A part's state in words.
+struct Told {
+    /// By the title, the first for the part as a whole.
+    pills: Vec<(&'static str, Chip)>,
+    says: String,
+    /// What the user should know before pressing the button.
+    warns: Option<&'static str>,
+    /// The button that sets the part right.
+    offer: Option<&'static str>,
+}
+
+impl Service {
+    fn told(&self) -> Told {
+        let told = |pill, says: &str, offer| Told {
+            pills: vec![pill],
+            says: says.to_owned(),
+            warns: None,
+            offer,
+        };
+        match &self.state {
+            ServiceState::Active => told(
+                ("active", Chip::Done),
+                "Tasket's server starts when you log in, and it is running.",
+                None,
+            ),
+            ServiceState::Outdated { version } => told(
+                ("other version", Chip::Ask),
+                &format!(
+                    "The service runs the server of Tasket {version}, and this app is {}.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                Some("Update"),
+            ),
+            ServiceState::NotInstalled => told(
+                ("not set up", Chip::Ask),
+                "Tasket's server does not start when you log in. It runs only once the app \
+                 or an agent starts it.",
+                Some("Set up"),
+            ),
+            ServiceState::Masked => told(
+                ("switched off", Chip::Plain),
+                "The service is masked in systemd, so nothing starts it. Details say how to \
+                 unmask it.",
+                None,
+            ),
+            ServiceState::Elsewhere {
+                tasket,
+                data,
+                other_data,
+                active,
+            } => {
+                let on = if *other_data {
+                    format!("on the data in {data}, which is not this app's")
+                } else {
+                    "on the data this app uses too".to_owned()
+                };
+                Told {
+                    pills: vec![
+                        ("another install", Chip::Ask),
+                        if *active {
+                            ("active", Chip::Done)
+                        } else {
+                            ("not running", Chip::Plain)
+                        },
+                    ],
+                    says: format!(
+                        "The service belongs to another install of Tasket: it runs {tasket} {on}."
+                    ),
+                    warns: Some("Using this install turns the service over to it."),
+                    offer: Some("Use this install"),
+                }
+            }
+            ServiceState::Changed => told(
+                ("needs update", Chip::Ask),
+                "The service's file is not as this version of Tasket writes it.",
+                Some("Update"),
+            ),
+            ServiceState::NotAtLogin => told(
+                ("not at login", Chip::Ask),
+                "The service is installed, but it does not start when you log in.",
+                Some("Set up"),
+            ),
+            ServiceState::NotRunning { server: true } => told(
+                ("not running", Chip::Ask),
+                "The service is installed, but the server that runs now was started by the \
+                 app or an agent. The service takes over at the next login, or now with Set \
+                 up.",
+                Some("Set up"),
+            ),
+            ServiceState::NotRunning { server: false } => told(
+                ("not running", Chip::Ask),
+                "The service is installed, but no server is running.",
+                Some("Set up"),
+            ),
+        }
+    }
+
+    /// What the banner says of it, and the button that sets it right there, as the view
+    /// labels it: none for a service of another install, which the user reads about first,
+    /// nor when the host's `tasket` cannot install it.
+    fn banner(&self) -> (&'static str, Option<&'static str>) {
+        let says = match &self.state {
+            ServiceState::Elsewhere { .. } => {
+                "The background server service belongs to another install of Tasket."
+            }
+            ServiceState::Outdated { .. } => OUTDATED_SERVER,
+            ServiceState::Changed => {
+                "The background server service is not as this version of Tasket writes it."
+            }
+            ServiceState::Masked => "The background server service is switched off in systemd.",
+            ServiceState::NotAtLogin => {
+                "The background server service does not start when you log in."
+            }
+            ServiceState::NotRunning { .. } => "The background server service is not running.",
+            ServiceState::NotInstalled | ServiceState::Active => SERVICE_NOT_SET_UP,
+        };
+        let offer = self.told().offer.filter(|_| {
+            self.blocked.is_none() && !matches!(self.state, ServiceState::Elsewhere { .. })
+        });
+        (says, offer)
+    }
+}
+
+impl Status {
+    /// A part on this computer, in words.
+    fn told(&self, part: Part) -> Told {
+        if let Some(service) = &self.service {
+            return service.told();
+        }
+        let (pill, says, offer) = match (self.set_up, self.outdated) {
+            (true, _) => (self.set_up_pill(part), self.set_up_text(part), None),
+            // Codex's entries carry no version: only how they are written differs.
+            (false, true) if part == Part::Codex => (
+                ("set up differently", Chip::Ask),
+                part.lacks(true).to_owned(),
+                Some("Update"),
+            ),
+            (false, true) => (
+                ("other version", Chip::Ask),
+                part.lacks(true).to_owned(),
+                Some("Update"),
+            ),
+            (false, false) => (
+                ("not set up", Chip::Ask),
+                part.lacks(false).to_owned(),
+                Some("Set up"),
+            ),
+        };
+        Told {
+            pills: vec![pill],
+            says,
+            warns: None,
+            offer,
+        }
+    }
+
+    fn set_up_pill(&self, part: Part) -> (&'static str, Chip) {
+        match part {
+            // A browser told to install the extension has it from its next start on.
+            Part::Chrome | Part::Brave if self.profiles.is_empty() => {
+                ("at its next start", Chip::Work)
+            }
+            Part::Chrome | Part::Brave => ("installed", Chip::Done),
+            // From a `tasket` that does not tell the service's states apart.
+            Part::Service => ("active", Chip::Done),
+            Part::ClaudeCode | Part::Codex => ("set up", Chip::Done),
+        }
+    }
+
+    fn set_up_text(&self, part: Part) -> String {
+        let name = part.target();
+        match (part, &self.profiles[..]) {
+            (Part::Service, _) => {
+                "Tasket's server starts when you log in, and it is running.".to_owned()
+            }
+            (Part::ClaudeCode | Part::Codex, _) => format!("Tasket is set up for {name}."),
+            // A browser run with a user data dir of its own keeps the extension there.
+            (Part::Chrome | Part::Brave, []) => format!(
+                "{name} installs the extension at its next start, in every profile, and \
+                 keeps it up to date. Only its default user data dir is checked."
+            ),
+            (Part::Chrome | Part::Brave, [profile]) => format!(
+                "{name} has the extension in the profile {profile}, and keeps it up to date."
+            ),
+            (Part::Chrome | Part::Brave, profiles) => format!(
+                "{name} has the extension in the profiles {}, and keeps it up to date.",
+                profiles.join(", ")
+            ),
+        }
+    }
+}
+
+const SERVICE_NOT_SET_UP: &str = "The background server service is not set up yet.";
+const OUTDATED_SERVER: &str = "The server runs another version of Tasket than this app.";
 
 /// All the parts in a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +360,10 @@ pub(crate) enum Message {
     /// Checks every part.
     Check,
     Checked(Part, Run, Result<Status, String>),
+    /// Shows or hides what the check printed.
+    Details(Part),
+    /// Looks again for a part that was not found.
+    Look(Part),
     /// Works out the changes and shows them, which Apply then makes.
     SetUp(Part),
     Planned(Part, Run, Result<PlanSummary, String>),
@@ -141,6 +371,9 @@ pub(crate) enum Message {
     Apply(Part),
     Applied(Part, Result<String, String>),
     Close(Part),
+    /// Takes the part's band out of the banner.
+    Hide(Part),
+    ToastGone(Run),
     /// Works out what removing Tasket from this computer changes, and shows it.
     Remove,
     RemovalPlanned(Run, Result<PlanSummary, String>),
@@ -162,13 +395,72 @@ const APPLY_LIMIT: Duration = Duration::from_secs(300);
 
 const REMOVAL: [&str; 2] = ["uninstall", "everything"];
 
+const TOAST_FOR: Duration = Duration::from_secs(6);
+
 impl Part {
+    /// The name the app's prefs keep it under.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Service => "service",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Chrome => "chrome",
+            Self::Brave => "brave",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
-            Self::Service => "Server at login",
+            Self::Service => "Background server service",
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
-            Self::Extension => "Browser extension",
+            Self::Chrome => "Chrome extension",
+            Self::Brave => "Brave extension",
+        }
+    }
+
+    /// What is looked for on this computer.
+    fn target(self) -> &'static str {
+        match self {
+            Self::Service => "systemd",
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::Chrome => "Chrome",
+            Self::Brave => "Brave",
+        }
+    }
+
+    /// As `tasket extension` names a browser.
+    fn browser(self) -> Option<&'static str> {
+        match self {
+            Self::Chrome => Some("chrome"),
+            Self::Brave => Some("brave"),
+            Self::Service | Self::ClaudeCode | Self::Codex => None,
+        }
+    }
+
+    /// The parts one run of its check reports on.
+    fn checked_with(self) -> &'static [Part] {
+        match self {
+            Self::Service => &[Part::Service],
+            Self::ClaudeCode | Self::Codex => &CLIENTS,
+            Self::Chrome | Self::Brave => &BROWSERS,
+        }
+    }
+
+    /// What is said of the part while it is not set up.
+    fn lacks(self, outdated: bool) -> &'static str {
+        match (self, outdated) {
+            (Self::Service, false) => SERVICE_NOT_SET_UP,
+            (Self::Service, true) => OUTDATED_SERVER,
+            (Self::ClaudeCode, false) => "Tasket is not set up for Claude Code yet.",
+            (Self::ClaudeCode, true) => {
+                "Claude Code has Tasket's plugin of another version than this app."
+            }
+            (Self::Codex, false) => "Tasket is not set up for Codex yet.",
+            (Self::Codex, true) => "Codex has Tasket's entries, but not as this app writes them.",
+            (Self::Chrome, _) => "Chrome has not been told to install Tasket's extension.",
+            (Self::Brave, _) => "Brave has not been told to install Tasket's extension.",
         }
     }
 
@@ -176,24 +468,14 @@ impl Part {
     /// needs. The extension is for those who file tasks from a page, so the Integrations
     /// view offers it and the banner does not.
     fn banner_text(self, outdated: bool) -> Option<&'static str> {
-        Some(match (self, outdated) {
-            (Self::Service, false) => "The server at login is not set up yet.",
-            (Self::Service, true) => "The server runs another version of Tasket than this app.",
-            (Self::ClaudeCode, false) => "Tasket is not set up for Claude Code yet.",
-            (Self::ClaudeCode, true) => {
-                "Claude Code has Tasket's plugin of another version than this app."
-            }
-            (Self::Codex, false) => "Tasket is not set up for Codex yet.",
-            (Self::Codex, true) => "Codex has Tasket's entries, but not as this app writes them.",
-            (Self::Extension, _) => return None,
-        })
+        self.browser().is_none().then(|| self.lacks(outdated))
     }
 
     fn check_args(self) -> Vec<&'static str> {
         match self {
             Self::Service => vec!["service", "status", "--json"],
             Self::ClaudeCode | Self::Codex => vec!["install", "--check", "--json"],
-            Self::Extension => vec!["extension", "status", "--json"],
+            Self::Chrome | Self::Brave => vec!["extension", "status", "--json"],
         }
     }
 
@@ -202,7 +484,8 @@ impl Part {
             Self::Service => vec!["service", "install"],
             Self::ClaudeCode => vec!["install", "claude-code"],
             Self::Codex => vec!["install", "codex"],
-            Self::Extension => vec!["extension", "install"],
+            Self::Chrome => vec!["extension", "install", "chrome"],
+            Self::Brave => vec!["extension", "install", "brave"],
         };
         args.extend_from_slice(extra);
         if self == Self::ClaudeCode && replace_status_line {
@@ -219,7 +502,14 @@ impl Part {
                 .claude_code
                 .into(),
             Self::Codex => serde_json::from_slice::<CheckSummary>(json)?.codex.into(),
-            Self::Extension => serde_json::from_slice::<ExtensionSummary>(json)?.into(),
+            Self::Chrome | Self::Brave => {
+                let browsers = serde_json::from_slice::<ExtensionSummary>(json)?.browsers;
+                let found = browsers
+                    .into_iter()
+                    .find(|browser| Some(browser.id.as_str()) == self.browser());
+                // One the host's `tasket` does not know is not one it finds.
+                found.map_or_else(Status::default, Into::into)
+            }
         })
     }
 }
@@ -231,17 +521,23 @@ impl From<ServiceSummary> for Status {
             set_up: service.set_up,
             outdated: service.outdated,
             lines: service.lines,
+            service: service.state.map(|state| Service {
+                state,
+                blocked: service.blocked,
+            }),
+            profiles: Vec::new(),
         }
     }
 }
 
-impl From<ExtensionSummary> for Status {
-    fn from(extension: ExtensionSummary) -> Self {
+impl From<BrowserSummary> for Status {
+    fn from(browser: BrowserSummary) -> Self {
         Self {
-            present: extension.present,
-            set_up: extension.set_up,
-            outdated: false,
-            lines: extension.lines,
+            present: browser.present,
+            set_up: browser.set_up,
+            lines: browser.lines,
+            profiles: browser.profiles,
+            ..Self::default()
         }
     }
 }
@@ -253,6 +549,7 @@ impl From<ClientSummary> for Status {
             set_up: client.set_up,
             outdated: client.outdated,
             lines: client.lines,
+            ..Self::default()
         }
     }
 }
@@ -263,6 +560,7 @@ impl Section {
             check: None,
             checking: None,
             setup: Setup::Closed,
+            details: false,
         }
     }
 
@@ -273,6 +571,11 @@ impl Section {
     /// On this machine and not set up, as far as the last check could tell.
     fn wants_setup(&self) -> bool {
         matches!(&self.check, Some(Ok(status)) if status.present && !status.set_up)
+    }
+
+    /// Checked, and not on this computer.
+    fn is_lacking(&self) -> bool {
+        matches!(&self.check, Some(Ok(status)) if !status.present)
     }
 
     fn is_outdated(&self) -> bool {
@@ -291,13 +594,20 @@ impl Section {
 
 impl State {
     pub(crate) fn new(host: Result<Host, String>, data: DataDir) -> Self {
+        let hidden = prefs::hidden_banners(&data);
         Self {
+            hidden: PARTS
+                .into_iter()
+                .filter(|part| hidden.iter().any(|name| name == part.key()))
+                .collect(),
+            toast: None,
             host,
             data,
             service: Section::new(),
             claude_code: Section::new(),
             codex: Section::new(),
-            extension: Section::new(),
+            chrome: Section::new(),
+            brave: Section::new(),
             pairing: Pairing::None,
             paired: None,
             reading_paired: false,
@@ -314,7 +624,8 @@ impl State {
             Part::Service => &self.service,
             Part::ClaudeCode => &self.claude_code,
             Part::Codex => &self.codex,
-            Part::Extension => &self.extension,
+            Part::Chrome => &self.chrome,
+            Part::Brave => &self.brave,
         }
     }
 
@@ -323,14 +634,15 @@ impl State {
             Part::Service => &mut self.service,
             Part::ClaudeCode => &mut self.claude_code,
             Part::Codex => &mut self.codex,
-            Part::Extension => &mut self.extension,
+            Part::Chrome => &mut self.chrome,
+            Part::Brave => &mut self.brave,
         }
     }
 
     /// Checks every part, the clients in one run, and asks which extensions are paired.
     pub(crate) fn check(&mut self) -> Task<AppMessage> {
-        let parts = PARTS.into_iter().filter(|part| *part != Part::Codex);
-        let mut checks: Vec<_> = parts.map(|part| self.check_part(part)).collect();
+        let runs = [Part::Service, CLIENTS[0], BROWSERS[0]];
+        let mut checks: Vec<_> = runs.map(|part| self.check_part(part)).into();
         checks.push(self.read_paired());
         Task::batch(checks)
     }
@@ -355,15 +667,11 @@ impl State {
         }
     }
 
-    /// Starts a check: of a client, of both, which one run of `tasket install --check`
-    /// reports on. One started earlier still runs, and its result is dropped. None starts
-    /// during an install, which would show it half done; the install checks after.
+    /// Starts a check: of a client or a browser, of both, which one run reports on. One
+    /// started earlier still runs, and its result is dropped. None starts during an
+    /// install, which would show it half done; the install checks after.
     fn check_part(&mut self, part: Part) -> Task<AppMessage> {
-        let parts: &[Part] = if CLIENTS.contains(&part) {
-            &CLIENTS
-        } else {
-            &[part]
-        };
+        let parts = part.checked_with();
         if parts.iter().any(|&part| self.section(part).is_applying()) {
             return Task::none();
         }
@@ -415,12 +723,21 @@ impl State {
                 let section = self.section_mut(part);
                 if section.checking == Some(run) {
                     section.checking = None;
+                    let set_up = matches!(&checked, Ok(status) if status.set_up);
                     section.check = Some(checked);
+                    if set_up {
+                        self.unhide(part);
+                    }
                     if part == Part::Service {
                         return self.restart_outdated();
                     }
                 }
             }
+            Message::Details(part) => {
+                let section = self.section_mut(part);
+                section.details = !section.details;
+            }
+            Message::Look(part) => return self.check_part(part),
             Message::SetUp(part) => {
                 return Task::batch([
                     Task::done(AppMessage::Show(Screen::Integrations)),
@@ -465,6 +782,25 @@ impl State {
                     section.setup = Setup::Closed;
                 }
                 return self.restart_outdated();
+            }
+            Message::Hide(part) => {
+                if !self.hidden.contains(&part) {
+                    self.hidden.push(part);
+                    self.keep_hidden();
+                }
+                let run = self.next_run();
+                self.toast = Some(run);
+                // In a block, so that the timer is made where the task runs, on Iced's
+                // runtime.
+                let wait = async { tokio::time::sleep(TOAST_FOR).await };
+                return Task::perform(wait, move |()| {
+                    AppMessage::Integrations(Message::ToastGone(run))
+                });
+            }
+            Message::ToastGone(run) => {
+                if self.toast == Some(run) {
+                    self.toast = None;
+                }
             }
             Message::Remove => return self.plan_removal(),
             Message::RemovalPlanned(run, planned) => {
@@ -524,6 +860,20 @@ impl State {
             }
         }
         Task::none()
+    }
+
+    /// A part the user closed in the banner while it waited to be set up: set up now, it
+    /// has its band again the next time it is not.
+    fn unhide(&mut self, part: Part) {
+        if self.hidden.contains(&part) {
+            self.hidden.retain(|&hidden| hidden != part);
+            self.keep_hidden();
+        }
+    }
+
+    fn keep_hidden(&self) {
+        let keys: Vec<&str> = self.hidden.iter().map(|part| part.key()).collect();
+        prefs::keep_hidden_banners(&self.data, &keys);
     }
 
     fn removal_args(&self, extra: &[&'static str]) -> Vec<&'static str> {
@@ -642,41 +992,78 @@ impl State {
             if issued.elapsed() < Duration::from_secs(code.expires_in))
     }
 
-    /// Shown above the other screens while a part is not set up.
+    /// Shown above the other screens while a part is not set up: a band for each part the
+    /// user did not close, with a line between two, so that each reads with its own button.
     pub(crate) fn banner(&self, t: T) -> Option<Element<'_, AppMessage>> {
-        let mut banner = Column::new().spacing(6);
+        let mut banner = Column::new();
         let mut any = false;
         for part in PARTS {
             let section = self.section(part);
-            if !section.wants_setup() || section.is_applying() {
+            if !section.wants_setup() || section.is_applying() || self.hidden.contains(&part) {
                 continue;
             }
             let Some(says) = part.banner_text(section.is_outdated()) else {
                 continue;
             };
-            any = true;
+            let told = match &section.check {
+                Some(Ok(Status {
+                    service: Some(service),
+                    ..
+                })) => service.banner(),
+                _ => (says, Some(section.set_up_label())),
+            };
+            let (says, press) = match told {
+                (says, Some(label)) => (
+                    says,
+                    action(t, label, Weight::Small, Some(Message::SetUp(part))),
+                ),
+                // Nothing to press here: the view says why.
+                (says, None) => (
+                    says,
+                    button(ui::small_label(t, "Details"))
+                        .padding(ui::button_padding(t, true))
+                        .style(t.quiet())
+                        .on_press(AppMessage::Show(Screen::Integrations))
+                        .into(),
+                ),
+            };
+            if std::mem::replace(&mut any, true) {
+                banner = banner.push(
+                    container(space())
+                        .height(1)
+                        .width(Length::Fill)
+                        .style(move |_| theme::fill(t.ask_line, 0.0)),
+                );
+            }
+            let hide = button(ui::icon(Icon::Close, 15.0))
+                .padding([4.0, 7.0])
+                .style(t.ghost())
+                .on_press(AppMessage::Integrations(Message::Hide(part)));
             banner = banner.push(
-                row![
-                    ui::alert(t, says, t.ask),
-                    space::horizontal(),
-                    action(
-                        t,
-                        section.set_up_label(),
-                        Weight::Small,
-                        Some(Message::SetUp(part))
-                    ),
-                ]
-                .spacing(SPACING)
-                .align_y(Alignment::Center),
+                container(
+                    row![ui::alert(t, says, t.ask), space::horizontal(), press, hide]
+                        .spacing(SPACING)
+                        .align_y(Alignment::Center),
+                )
+                .padding([6.0, ui::gutter(t)])
+                .width(Length::Fill)
+                .style(move |_| theme::fill(t.ask_tint, 0.0)),
             );
         }
-        any.then(|| {
-            container(banner)
-                .padding([8.0, ui::gutter(t)])
-                .width(Length::Fill)
-                .style(move |_| theme::fill(t.ask_tint, 0.0))
-                .into()
-        })
+        any.then(|| banner.into())
+    }
+
+    /// Said for a moment after a band of the banner was closed. Roll call names this view
+    /// Setup.
+    pub(crate) fn toast(&self, t: T) -> Option<Element<'_, AppMessage>> {
+        self.toast?;
+        Some(ui::toast(
+            t,
+            match t.layout {
+                Layout::Lanes => "Hidden. You can still find it in Integrations.",
+                Layout::RollCall => "Hidden. You can still find it in Setup.",
+            },
+        ))
     }
 
     /// All parts in a word, for where the view is only named.
@@ -700,7 +1087,7 @@ impl State {
         let checking = PARTS
             .iter()
             .any(|&part| self.section(part).checking.is_some());
-        let mut page = Column::new().spacing(SPACING * 2.5).push(
+        let mut page = Column::new().spacing(SPACING * 1.5).push(
             row![
                 ui::body(t, "What Tasket is connected to on this computer.").color(t.muted),
                 space::horizontal(),
@@ -713,10 +1100,23 @@ impl State {
             ]
             .align_y(Alignment::Center),
         );
-        for part in PARTS {
-            page = page.push(self.section_view(t, part)).push(ui::hrule(t));
+        // Tasket's own two come first, on a tint: the server everything talks to, and the
+        // pairing that lets an extension talk to it. What Tasket works with follows.
+        // Pairing is there also with no browser set up: an extension loaded unpacked, in
+        // any browser, pairs the same way.
+        page = page
+            .push(boxed(t, Ground::Own, self.section_view(t, Part::Service)))
+            .push(boxed(t, Ground::Own, self.pairing_view(t)));
+        let (lacking, here): (Vec<Part>, Vec<Part>) = PARTS
+            .into_iter()
+            .filter(|&part| part != Part::Service)
+            .partition(|&part| self.section(part).is_lacking());
+        for part in here {
+            page = page.push(boxed(t, Ground::Plain, self.section_view(t, part)));
         }
-        page = page.push(self.removal_view(t));
+        page = page
+            .push(boxed(t, Ground::Plain, self.lacking_view(t, &lacking)))
+            .push(boxed(t, Ground::Danger, self.removal_view(t)));
         scrollable(
             container(container(page).max_width(780))
                 .padding(Padding::from([4.0, ui::gutter(t)]).bottom(24))
@@ -833,55 +1233,101 @@ impl State {
         match &section.check {
             None => column = column.push(title).push(muted(t, "Checking...")),
             Some(Err(err)) => {
+                title = title.push(ui::chip(t, "check failed", Chip::Flag));
                 column = column.push(title).push(ui::alert(
                     t,
-                    format!("The check failed: {err}"),
+                    format!("The check failed: {}", sentence(err)),
                     t.danger,
                 ));
             }
             Some(Ok(status)) => {
-                title = title.push(match (status.present, status.set_up) {
-                    (_, true) => ui::chip(t, "Set up", Chip::Done),
-                    // Codex's entries carry no version: only how they are written differs.
-                    (true, false) if status.outdated && part == Part::Codex => {
-                        ui::chip(t, "Set up differently", Chip::Ask)
-                    }
-                    (true, false) if status.outdated => {
-                        ui::chip(t, "Set up by another version", Chip::Ask)
-                    }
-                    (true, false) => ui::chip(t, "Not set up", Chip::Ask),
-                    (false, false) => ui::chip(t, "Not on this machine", Chip::Plain),
-                });
-                column = column.push(title);
-                if !status.lines.is_empty() {
-                    column = column.push(printed(t, status.lines.iter().map(String::as_str)));
+                let told = status.told(part);
+                for (label, kind) in told.pills {
+                    title = title.push(ui::chip(t, label, kind));
                 }
-                if section.wants_setup() && matches!(section.setup, Setup::Closed) {
-                    column = column.push(action(
-                        t,
-                        section.set_up_label(),
-                        Weight::Main,
-                        Some(Message::SetUp(part)),
-                    ));
+                if !status.lines.is_empty() {
+                    let label = if section.details {
+                        "Hide details"
+                    } else {
+                        "Details"
+                    };
+                    title = title.push(space::horizontal()).push(
+                        button(ui::small_label(t, label))
+                            .padding(ui::button_padding(t, true))
+                            .style(t.ghost())
+                            .on_press(AppMessage::Integrations(Message::Details(part))),
+                    );
+                }
+                column = column.push(title).push(ui::body(t, told.says));
+                if section.details {
+                    column = column.push(details(t, &status.lines));
+                }
+                let blocked = status
+                    .service
+                    .as_ref()
+                    .and_then(|service| service.blocked.as_deref());
+                match (told.offer, blocked) {
+                    (Some(label), None) if matches!(section.setup, Setup::Closed) => {
+                        if let Some(warns) = told.warns {
+                            column = column.push(
+                                container(ui::alert(t, warns, t.ask))
+                                    .padding([8.0, 12.0])
+                                    .width(Length::Fill)
+                                    .style(move |_| theme::fill(t.ask_tint, t.panel_radius)),
+                            );
+                        }
+                        column =
+                            column.push(action(t, label, Weight::Main, Some(Message::SetUp(part))));
+                    }
+                    (Some(_), Some(why)) => {
+                        column = column.push(muted(
+                            t,
+                            format!("This Tasket cannot set it up: {}", sentence(why)),
+                        ));
+                    }
+                    _ => {}
                 }
             }
-        }
-        if part == Part::Extension {
-            column = column.push(muted(
-                t,
-                "Chrome and Brave install it in every profile at their next start, and keep it \
-                 up to date.",
-            ));
         }
         if !matches!(section.setup, Setup::Closed) {
             column = column.push(self.setup_view(t, part));
         }
-        // Pairing needs only the server: also for a development build loaded unpacked, in
-        // any browser, and when the check failed.
-        if part == Part::Extension {
-            column = column.push(self.pairing_view(t));
-        }
         column.into()
+    }
+
+    /// What Tasket could work with and did not find here, each with a way to look again:
+    /// a check is a moment's work, and the user may have just installed one.
+    fn lacking_view(&self, t: T, lacking: &[Part]) -> Element<'_, AppMessage> {
+        let mut column = Column::new()
+            .spacing(SPACING * 1.5)
+            .push(heading(t, "Not on this computer"));
+        for &part in lacking {
+            let looking = self.section(part).checking.is_some();
+            let look = action(
+                t,
+                if looking { "Looking..." } else { "Look again" },
+                Weight::Small,
+                (!looking).then_some(Message::Look(part)),
+            );
+            column = column.push(lacking_row(
+                t,
+                part.title(),
+                "not found",
+                format!("{} was not found on this computer.", part.target()),
+                Some(look),
+            ));
+        }
+        // No part yet: a release Firefox installs only an extension Mozilla signed.
+        column
+            .push(lacking_row(
+                t,
+                "Firefox extension",
+                "not available yet",
+                "Tasket's extension is built for Firefox too, but not released for it yet."
+                    .to_owned(),
+                None,
+            ))
+            .into()
     }
 
     fn setup_view(&self, t: T, part: Part) -> Element<'_, AppMessage> {
@@ -940,7 +1386,9 @@ impl State {
     fn pairing_view(&self, t: T) -> Element<'_, AppMessage> {
         let asking = matches!(self.pairing, Pairing::Asking(_));
         let pair = action(t, "Pair", Weight::Small, (!asking).then_some(Message::Pair));
-        let mut column = Column::new().spacing(SPACING);
+        let mut column = Column::new()
+            .spacing(SPACING)
+            .push(heading(t, "Pair browser extension"));
         let mut offer = "Pair the extension with this computer's Tasket:";
         match &self.paired {
             None => {}
@@ -958,7 +1406,9 @@ impl State {
             }
             Some(Ok(paired)) => {
                 offer = "Pair another profile or browser:";
-                column = column.push(printed(t, paired.iter().map(paired_line)));
+                for extension in paired {
+                    column = column.push(ui::body(t, paired_line(extension)));
+                }
             }
         }
         column = column.push(
@@ -987,7 +1437,7 @@ impl State {
                             .color(t.ink),
                         )
                         .padding([9.0, 12.0])
-                        .style(move |_| theme::fill(t.accent_tint, t.panel_radius)),
+                        .style(move |_| theme::fill(t.paper, t.panel_radius)),
                     )
                     .push(muted(
                         t,
@@ -1043,19 +1493,69 @@ fn action<'a>(
     .into()
 }
 
-/// Lines as a terminal prints them.
-fn printed<'a>(
-    t: T,
-    lines: impl IntoIterator<Item = impl text::IntoFragment<'a>>,
-) -> Element<'a, AppMessage> {
+/// What the check printed, for when the words above it do not say enough.
+fn details<'a>(t: T, lines: &'a [String]) -> Element<'a, AppMessage> {
     let mut column = Column::new().spacing(2);
     for line in lines {
-        column = column.push(text(line).size(t.size.small).font(MONO).color(t.ink));
+        column = column.push(
+            text(line.as_str())
+                .size(t.size.small)
+                .font(MONO)
+                .color(t.muted),
+        );
     }
-    container(column)
-        .padding([8.0, 12.0])
+    column.into()
+}
+
+/// What a box of the page stands on.
+#[derive(Clone, Copy)]
+enum Ground {
+    /// Tasket's own parts, told apart from what it works with.
+    Own,
+    Plain,
+    /// The removal, which is not one to press in passing.
+    Danger,
+}
+
+fn boxed<'a>(t: T, ground: Ground, content: Element<'a, AppMessage>) -> Element<'a, AppMessage> {
+    let (fill, line) = match ground {
+        Ground::Own => (t.accent_tint, t.accent_line),
+        Ground::Plain => (t.paper, t.line),
+        Ground::Danger => (
+            theme::mix(t.danger, t.paper, 0.92),
+            theme::mix(t.danger, t.paper, 0.7),
+        ),
+    };
+    container(content)
+        .padding(16)
         .width(Length::Fill)
-        .style(move |_| theme::fill(t.soft, t.panel_radius))
+        .style(move |_| theme::outline(fill, line, 1.0, t.panel_radius))
+        .into()
+}
+
+/// One of what was not found: quieter than a section, as there is nothing to do with it
+/// but look again.
+fn lacking_row<'a>(
+    t: T,
+    title: &'a str,
+    pill: &'a str,
+    says: String,
+    look: Option<Element<'a, AppMessage>>,
+) -> Element<'a, AppMessage> {
+    let mut line = row![
+        ui::body(t, title).font(MEDIUM),
+        ui::chip(t, pill, Chip::Plain),
+        space::horizontal(),
+    ]
+    .spacing(SPACING)
+    .align_y(Alignment::Center);
+    if let Some(look) = look {
+        line = line.push(look);
+    }
+    Column::new()
+        .spacing(2)
+        .push(line)
+        .push(muted(t, says))
         .into()
 }
 

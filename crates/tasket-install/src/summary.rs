@@ -64,6 +64,22 @@ pub struct ExtensionSummary {
     pub set_up: bool,
     /// What `tasket extension status` prints.
     pub lines: Vec<String>,
+    /// Every browser Tasket knows, the ones not on this machine too.
+    pub browsers: Vec<BrowserSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSummary {
+    /// As `tasket extension install <browser>` takes it.
+    pub id: String,
+    /// On this machine.
+    pub present: bool,
+    /// The file that tells it to install the extension is in place.
+    pub set_up: bool,
+    /// The profiles of its default user data dir that hold the extension.
+    pub profiles: Vec<String>,
+    /// Its lines of what `tasket extension status` prints.
+    pub lines: Vec<String>,
 }
 
 /// Whether the server starts at login.
@@ -78,6 +94,47 @@ pub struct ServiceSummary {
     pub outdated: bool,
     /// What `tasket service status` prints.
     pub lines: Vec<String>,
+    /// Where the service stands, for the app to word: the lines are a terminal's. None
+    /// from a `tasket` from before the states were told apart.
+    #[serde(default)]
+    pub state: Option<ServiceState>,
+    /// Why this `tasket` cannot install the service, when it cannot: it does not last,
+    /// or the one that lasts is of another version.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ServiceState {
+    /// The service starts the server at login and runs the one of this version.
+    Active,
+    /// It runs a server of another version, as an update of the app leaves it.
+    Outdated {
+        version: String,
+    },
+    NotInstalled,
+    /// Masked in systemd by the user, so nothing starts it.
+    Masked,
+    /// The unit is another install's: it runs another `tasket`, or serves another data
+    /// dir. Installing here turns it over to this one.
+    Elsewhere {
+        tasket: String,
+        data: String,
+        /// It serves another data dir than this `tasket`.
+        other_data: bool,
+        /// That install's service runs now.
+        active: bool,
+    },
+    /// The unit is this install's, but not as this version writes it.
+    Changed,
+    /// In place, but not enabled: nothing starts it at login.
+    NotAtLogin,
+    /// In place and enabled, but the service does not run the server: a client started
+    /// the one that runs (`server`), or none runs.
+    NotRunning {
+        server: bool,
+    },
 }
 
 impl Report {

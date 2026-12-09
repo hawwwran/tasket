@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
-use tasket_install::{ExtensionSummary, PlanSummary};
+use tasket_install::{BrowserSummary, ExtensionSummary, PlanSummary};
 use tasket_types::{EXTENSION_ID, EXTENSION_UPDATE_URL};
 
 use crate::install::dry_run_status;
@@ -69,6 +69,21 @@ impl Browser {
             .find(|candidate| candidate.is_file())
     }
 
+    fn id(&self) -> String {
+        self.name.to_lowercase()
+    }
+
+    /// The one `tasket extension install <browser>` names.
+    fn named(id: &str) -> anyhow::Result<&'static Self> {
+        BROWSERS
+            .iter()
+            .find(|browser| browser.id() == id)
+            .with_context(|| {
+                let known: Vec<String> = BROWSERS.iter().map(Self::id).collect();
+                format!("no browser {id:?}: {}", known.join(" or "))
+            })
+    }
+
     fn file(&self) -> PathBuf {
         Path::new(self.folder).join(format!("{EXTENSION_ID}.json"))
     }
@@ -99,6 +114,8 @@ enum Action {
     /// Have Chrome and Brave install the extension at their next start and keep it up to
     /// date. Asks for your password, as the files they read are root's to write.
     Install {
+        /// Only this one: chrome or brave.
+        browser: Option<String>,
         /// Apply the change without asking first; the password is still asked for.
         #[arg(long)]
         yes: bool,
@@ -133,7 +150,12 @@ pub(crate) fn run(extension: Extension) -> anyhow::Result<ExitCode> {
         );
     }
     match extension.action {
-        Action::Install { yes, dry_run, json } => install(yes, dry_run, json),
+        Action::Install {
+            browser,
+            yes,
+            dry_run,
+            json,
+        } => install(browser.as_deref(), yes, dry_run, json),
         Action::Uninstall { yes } => uninstall(yes),
         Action::Status { json } => status(json),
     }
@@ -309,9 +331,11 @@ fn root<'a>(
 
 const NO_BROWSER: &str = "neither Chrome nor Brave is on this machine";
 
-fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
+fn install(only: Option<&str>, yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
+    let only = only.map(Browser::named).transpose()?;
     let found: Vec<&Browser> = BROWSERS
         .iter()
+        .filter(|browser| only.is_none_or(|only| std::ptr::eq(only, *browser)))
         .filter(|browser| browser.find().is_some())
         .collect();
     let mut stale = Vec::new();
@@ -325,7 +349,10 @@ fn install(yes: bool, dry_run: bool, json: bool) -> anyhow::Result<ExitCode> {
     } else {
         vec![write_change(&stale)]
     };
-    let shortfall = found.is_empty().then(|| NO_BROWSER.to_owned());
+    let shortfall = found.is_empty().then(|| match only {
+        Some(browser) => format!("{} is not on this machine", browser.name),
+        None => NO_BROWSER.to_owned(),
+    });
     if dry_run {
         let falls_short = shortfall.is_some();
         if json {
@@ -387,14 +414,23 @@ fn uninstall(yes: bool) -> anyhow::Result<ExitCode> {
 
 fn status(json: bool) -> anyhow::Result<ExitCode> {
     let config = directories::BaseDirs::new().map(|dirs| dirs.config_dir().to_owned());
-    let mut lines = Vec::new();
-    let (mut found, mut told) = (0, 0);
+    let mut browsers = Vec::new();
     for browser in &BROWSERS {
+        let name = browser.name;
+        let mut summary = BrowserSummary {
+            id: browser.id(),
+            present: false,
+            set_up: false,
+            profiles: Vec::new(),
+            lines: Vec::new(),
+        };
         let Some(binary) = browser.find() else {
+            summary.lines.push(format!("{name}: not found"));
+            browsers.push(summary);
             continue;
         };
-        found += 1;
-        let name = browser.name;
+        summary.present = true;
+        let lines = &mut summary.lines;
         lines.push(format!("{name}: {}", binary.display()));
         let file = browser.file();
         let shown = file.display();
@@ -408,7 +444,7 @@ fn status(json: bool) -> anyhow::Result<ExitCode> {
             ),
         });
         if state == FileState::Current {
-            told += 1;
+            summary.set_up = true;
             let profiles = config
                 .as_deref()
                 .map_or_else(Vec::new, |config| browser.profiles_with_extension(config));
@@ -421,17 +457,23 @@ fn status(json: bool) -> anyhow::Result<ExitCode> {
                 1 => format!("In {name}: in the profile {}", profiles[0]),
                 _ => format!("In {name}: in the profiles {}", profiles.join(", ")),
             });
+            summary.profiles = profiles;
         }
+        browsers.push(summary);
     }
-    if found == 0 {
-        lines.push("Chrome or Brave: not found".to_owned());
-    }
-    let set_up = found > 0 && told == found;
+    let found = || browsers.iter().filter(|browser| browser.present);
+    let lines: Vec<String> = if found().next().is_none() {
+        vec!["Chrome or Brave: not found".to_owned()]
+    } else {
+        found().flat_map(|browser| browser.lines.clone()).collect()
+    };
+    let set_up = found().next().is_some() && found().all(|browser| browser.set_up);
     if json {
         let summary = ExtensionSummary {
-            present: found > 0,
+            present: found().next().is_some(),
             set_up,
             lines,
+            browsers,
         };
         say!("{}", serde_json::to_string(&summary)?);
     } else {
@@ -558,10 +600,21 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_is_named_by_its_id() {
+        assert_eq!(Browser::named("brave").unwrap().name, "Brave");
+        let err = Browser::named("firefox").err().unwrap();
+        assert_eq!(
+            format!("{err:#}"),
+            "no browser \"firefox\": chrome or brave"
+        );
+    }
+
+    #[test]
     fn json_goes_with_a_dry_run_or_the_status() {
         let parses =
             |args: &[&str]| Cli::try_parse_from(["tasket", "extension"].iter().chain(args)).is_ok();
         assert!(parses(&["install"]));
+        assert!(parses(&["install", "brave", "--dry-run", "--json"]));
         assert!(parses(&["install", "--dry-run", "--json"]));
         assert!(parses(&["status", "--json"]));
         assert!(parses(&["uninstall", "--yes"]));
