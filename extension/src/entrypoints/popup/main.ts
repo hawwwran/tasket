@@ -1,41 +1,107 @@
-// The toolbar panel: who the next task is for, the project of the site, the button that
-// starts the picker, and the tasks filed from this page.
+// The toolbar panel: the button that starts the picker and who the task is for, the
+// questions agents wait on the user for, the tasks of this page, and the switches that
+// show them on pages. A question or a task opens in the side panel.
 
 import { browser } from "#imports";
+import type { Inbox } from "@/api/Inbox";
 import type { Task } from "@/api/Task";
 import { h, show } from "@/lib/dom";
-import { ask, errorText, type Site } from "@/lib/messages";
+import { icon } from "@/lib/icons";
+import { questionRow, section, taskRow } from "@/lib/lists";
+import { ask, errorText, type Site, type Status } from "@/lib/messages";
+import { openPanel } from "@/lib/panel";
 import { sitePattern } from "@/lib/pins";
-import { STATUS } from "@/lib/status";
 import { choices, sameTarget } from "@/lib/targets";
 
 const app = document.getElementById("app")!;
 
+interface Tab {
+  id?: number;
+  url?: string;
+  windowId?: number;
+}
+
 void main().catch((error: unknown) =>
-  show(app, title(), h("p", { className: "error" }, errorText(error))),
+  show(app, bar(), h("p", { className: "section error" }, errorText(error))),
 );
 
 async function main(): Promise<void> {
   const tab = await pageTab();
-  if (!(await ask({ type: "status" })).paired) {
-    const open = h("button", { className: "primary", textContent: "Pair with Tasket" });
+  const status = await ask({ type: "status" });
+  if (!status.paired) {
+    const open = h("button", { className: "primary wide", textContent: "Pair with Tasket" });
     open.addEventListener("click", () => void browser.runtime.openOptionsPage());
-    show(app, title(), h("p", {}, "This browser is not paired with Tasket yet."), open);
+    show(
+      app,
+      bar(),
+      h(
+        "section",
+        { className: "section stack" },
+        h("p", {}, "This browser is not paired with Tasket yet."),
+        open,
+      ),
+    );
     return;
   }
   const url = tab.url ?? "";
-  if (!tab.id || !/^https?:/.test(url)) {
-    show(app, title(), h("p", { className: "muted" }, "Tasket picks elements on web pages only."));
-    return;
-  }
-  const [site, tasks] = await Promise.all([
-    ask({ type: "site", url }),
-    ask({ type: "tasks", url }),
+  const web = tab.id !== undefined && /^https?:/.test(url);
+  const [inbox, site, tasks] = await Promise.all([
+    ask({ type: "inbox" }),
+    web ? ask({ type: "site", url }) : null,
+    web ? ask({ type: "tasks", url }) : [],
   ]);
-  render(tab.id, url, site, tasks);
+  render(tab, status, inbox, site, tasks);
 }
 
-function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
+function render(tab: Tab, status: Status, inbox: Inbox, site: Site | null, tasks: Task[]): void {
+  const problem = h("p", { className: "section error", hidden: true });
+  const fail = (error: unknown) => {
+    problem.hidden = false;
+    problem.textContent = errorText(error);
+  };
+  // In the click itself: Chrome opens the side panel only for the user's own gesture.
+  const open = (task: number) => {
+    if (tab.windowId !== undefined) openPanel(tab.windowId);
+    ask({ type: "show-task", task }).then(() => {
+      // Opened as a page of its own, by the end-to-end test, the panel stays.
+      if (!new URLSearchParams(location.search).has("tab")) window.close();
+    }, fail);
+  };
+  const here = new Set(tasks.map((task) => task.id));
+  const elsewhere = inbox.unseen.filter((task) => !here.has(task.id));
+  show(
+    app,
+    bar(),
+    site && tab.id !== undefined
+      ? picking(tab.id, tab.url!, site, fail)
+      : h(
+          "p",
+          { className: "section muted" },
+          "Tasket picks elements on web pages. Open one to file a task from it.",
+        ),
+    problem,
+    section(
+      "Questions for you",
+      ...inbox.questions.map((question) => questionRow(question, open)),
+    ),
+    section("On this page", ...tasks.map((task) => taskRow(task, open))),
+    section("New comments", ...elsewhere.map((task) => taskRow(task, open))),
+    h(
+      "section",
+      { className: "section stack" },
+      site && pinSwitch(tab.url!, site, fail),
+      hideSwitch(status, fail),
+    ),
+  );
+}
+
+/** The site's project, who the next task is for, and the button that starts the picker. */
+function picking(
+  tabId: number,
+  url: string,
+  site: Site,
+  fail: (error: unknown) => void,
+): HTMLElement {
   const list = choices(site.agents, site.project);
   const target = h("select", { id: "target" });
   for (const [index, choice] of list.entries()) {
@@ -43,16 +109,11 @@ function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
     option.selected = sameTarget(choice.target, site.target);
     target.append(option);
   }
-  const problem = h("p", { className: "error", hidden: true });
-  const fail = (error: unknown) => {
-    problem.hidden = false;
-    problem.textContent = errorText(error);
-  };
   target.addEventListener("change", () => {
     const chosen = list[Number(target.value)];
     if (chosen) ask({ type: "choose", url, target: chosen.target }).catch(fail);
   });
-  const pick = h("button", { className: "primary", textContent: "Pick element" });
+  const pick = h("button", { className: "primary wide", textContent: "Pick element" });
   pick.addEventListener("click", async () => {
     pick.disabled = true;
     try {
@@ -63,19 +124,16 @@ function render(tabId: number, url: string, site: Site, tasks: Task[]): void {
       fail(error);
     }
   });
-  show(
-    app,
-    title(),
+  return h(
+    "section",
+    { className: "section stack" },
     site.project ? projectLine(url, site) : projectQuestion(url, site),
-    h("label", {}, h("h2", {}, "For"), target),
+    h("label", { className: "field" }, h("span", {}, "For"), target),
     pick,
-    pinSwitch(url, site, fail),
-    problem,
-    recent(tasks),
   );
 }
 
-/** Pins on this site: the open tasks filed from a page, as badges on it. */
+/** Pins and notes on this site: its open tasks and the questions about its elements. */
 function pinSwitch(url: string, site: Site, fail: (error: unknown) => void): HTMLElement {
   const box = h("input", { type: "checkbox", id: "pins", checked: site.pins });
   box.addEventListener("change", () => {
@@ -98,7 +156,31 @@ function pinSwitch(url: string, site: Site, fail: (error: unknown) => void): HTM
       refused,
     );
   });
-  return h("label", { className: "check" }, box, "Show open tasks on this site");
+  return h(
+    "label",
+    { className: "switch" },
+    h("span", {}, "Show tasks and questions on this site"),
+    box,
+  );
+}
+
+/** Every site's pins and notes hidden at once; the toolbar count stays. */
+function hideSwitch(status: Status, fail: (error: unknown) => void): HTMLElement {
+  const box = h("input", { type: "checkbox", id: "hidden", checked: status.hidden });
+  box.addEventListener("change", () => {
+    ask({ type: "hide", on: box.checked }).catch(fail);
+  });
+  const label = h("span", {}, "Hide them on every site ");
+  void shortcut().then((keys) => {
+    if (keys) label.append(h("kbd", {}, keys));
+  });
+  return h("label", { className: "switch" }, label, box);
+}
+
+/** The keys the user has for the hide switch, if any. */
+async function shortcut(): Promise<string | undefined> {
+  const commands = await browser.commands.getAll();
+  return commands.find((command) => command.name === "toggle-overlays")?.shortcut || undefined;
 }
 
 /** The site's project; Change asks again, and the answer moves the site there. */
@@ -148,43 +230,37 @@ function projectQuestion(url: string, site: Site): HTMLElement {
   });
   const question: HTMLElement = h(
     "div",
-    {},
+    { className: "stack tight" },
     h("h2", {}, `Which project is ${new URL(url).host}?`),
-    h("div", { className: "row" }, select, name, save),
+    h("div", { className: "line" }, select, name, save),
     problem,
   );
   if (site.project) {
     const cancel = h("button", { className: "link", textContent: "Cancel" });
     cancel.addEventListener("click", () => question.replaceWith(projectLine(url, site)));
-    question.append(cancel);
+    question.append(h("div", {}, cancel));
   }
   return question;
 }
 
-function recent(tasks: Task[]): HTMLElement | null {
-  if (tasks.length === 0) {
-    return null;
-  }
-  const items = tasks.map((task) =>
-    h(
-      "li",
-      {},
-      h("span", { title: task.title }, `#${task.id} ${task.title}`),
-      h("span", {}, STATUS[task.status]),
-    ),
+function bar(): HTMLElement {
+  const options = h("button", { className: "ghost", title: "Options" });
+  options.append(icon("options"));
+  options.addEventListener("click", () => void browser.runtime.openOptionsPage());
+  return h(
+    "header",
+    { className: "section bar line" },
+    h("img", { className: "logo", src: "/icon/48.png", alt: "" }),
+    h("h1", { className: "grow" }, "Tasket"),
+    options,
   );
-  return h("div", {}, h("h2", {}, "Filed from this page"), h("ul", {}, ...items));
-}
-
-function title(): HTMLElement {
-  return h("h1", {}, "Tasket");
 }
 
 /**
  * The tab the panel is about: the active one, or the one `?tab=` names, which lets the
  * end-to-end test open the panel as a page of its own.
  */
-async function pageTab(): Promise<{ id?: number; url?: string }> {
+async function pageTab(): Promise<Tab> {
   const named = new URLSearchParams(location.search).get("tab");
   if (named) {
     return browser.tabs.get(Number(named));

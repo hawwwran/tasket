@@ -5,6 +5,7 @@
 
 import { defineUnlistedScript } from "#imports";
 import type { Rect } from "@/api/Rect";
+import tokens from "@/assets/tokens.css?raw";
 import { capture, shortName } from "@/lib/capture";
 import { ask, errorText, type Site, type Target } from "@/lib/messages";
 import { screenshotting } from "@/lib/pins";
@@ -26,33 +27,39 @@ export default defineUnlistedScript(() => {
 });
 
 const STYLE = `
+${tokens}
 :host { all: initial; }
-* { box-sizing: border-box; font: 13px/1.4 system-ui, sans-serif; }
+* { box-sizing: border-box; font: 400 13px/1.4 var(--sans); }
+[hidden] { display: none !important; }
 .box { position: fixed; pointer-events: none; z-index: 2147483646;
-  border: 2px solid #e5484d; background: rgba(229, 72, 77, 0.12); border-radius: 2px; }
+  border: 2px solid #4750d4; background: rgba(71, 80, 212, 0.12); border-radius: 3px; }
 .area { border-style: dashed; }
 .number { position: absolute; top: -9px; left: -9px; min-width: 18px; height: 18px;
-  padding: 0 4px; border-radius: 9px; background: #e5484d; color: #fff; font-size: 11px;
-  line-height: 18px; text-align: center; }
-.label { position: fixed; pointer-events: none; z-index: 2147483647; padding: 2px 6px;
-  background: #e5484d; color: #fff; border-radius: 3px; font-size: 12px; white-space: nowrap; }
-.hint { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 2147483647;
-  padding: 6px 12px; background: #1c1c1f; color: #f0f0f3; border-radius: 6px;
-  pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
-form { position: fixed; z-index: 2147483647; width: 360px; padding: 10px; display: grid;
-  gap: 8px; background: #fff; color: #1c1c1f; border: 1px solid #d0d0d6; border-radius: 8px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
-select, textarea, button { width: 100%; border: 1px solid #c4c4cc; border-radius: 5px;
-  padding: 5px 7px; background: #fff; color: #1c1c1f; }
-textarea { min-height: 72px; resize: vertical; }
+  padding: 0 4px; border-radius: 9px; background: #4750d4; color: #fff; font-size: 11px;
+  font-weight: 500; line-height: 18px; text-align: center; }
+.label { position: fixed; pointer-events: none; z-index: 2147483647; padding: 2px 7px;
+  background: #4750d4; color: #fff; border-radius: 4px; font: 400 11px/1.5 var(--mono);
+  white-space: nowrap; }
+.hint, .toast { position: fixed; z-index: 2147483647; display: flex; gap: 14px;
+  padding: 7px 12px; background: #1b1e2b; color: #e6e8f0; border-radius: 8px;
+  pointer-events: none; box-shadow: var(--shadow); white-space: nowrap; }
+.hint { top: 10px; left: 50%; transform: translateX(-50%); }
+.hint b { font-weight: 500; color: #fff; }
+.toast { bottom: 16px; right: 16px; }
+form { position: fixed; z-index: 2147483647; width: 360px; padding: 12px; display: grid;
+  gap: 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: var(--shadow); }
+select, textarea { width: 100%; border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 6px 9px; background: var(--paper); color: var(--ink); }
+select:focus, textarea:focus { border-color: var(--accent); outline: 0; }
+textarea { min-height: 72px; resize: vertical; font-size: 14px; }
 .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-.keys { color: #6c6c75; font-size: 12px; }
-button { width: auto; background: #1c1c1f; color: #fff; border-color: #1c1c1f; cursor: pointer; }
-button:disabled { opacity: 0.6; cursor: default; }
-.error { color: #c4262e; }
-.toast { position: fixed; bottom: 16px; right: 16px; z-index: 2147483647; padding: 8px 14px;
-  background: #1c1c1f; color: #f0f0f3; border-radius: 6px; pointer-events: none;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+.keys { color: var(--muted); font-size: 12px; }
+button { padding: 6px 14px; border: 0; border-radius: var(--radius); background: var(--accent);
+  color: var(--on-accent); font-weight: 500; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: 0.55; cursor: default; }
+.error { color: var(--danger); }
 `;
 
 /**
@@ -109,7 +116,7 @@ class Picker {
     const style = document.createElement("style");
     style.textContent = STYLE;
     this.root.prepend(style);
-    this.hint.textContent = this.hintText();
+    this.showHint();
     this.area.hidden = true;
     document.documentElement.append(this.host);
     addEventListener("mousemove", this.onMove, true);
@@ -311,18 +318,40 @@ class Picker {
       this.picked.push(element);
     }
     this.mark();
-    this.hint.textContent = this.hintText();
+    this.showHint();
   }
 
-  private hintText(): string {
+  /** What the pointer and the keys do now, each as a key and what it does. */
+  private showHint(): void {
     const count = this.picked.length;
-    if (count === 0) {
-      return "Click an element · Shift+click several · Drag a region · Alt+↑ parent · Esc cancel";
-    }
-    if (count < PICKED) {
-      return `${count} picked · Shift+click more · Click the last or Enter to write · Esc cancel`;
-    }
-    return `${count} picked, the most · Enter to write · Esc cancel`;
+    const steps: [string, string][] =
+      count === 0
+        ? [
+            ["Click", "an element"],
+            ["Shift+click", "several"],
+            ["Drag", "a region"],
+            ["Alt+Up", "its parent"],
+          ]
+        : count < PICKED
+          ? [
+              [`${count} picked`, ""],
+              ["Shift+click", "more"],
+              ["Enter", "to write"],
+            ]
+          : [
+              [`${count} picked`, "the most"],
+              ["Enter", "to write"],
+            ];
+    steps.push(["Esc", "cancels"]);
+    this.hint.replaceChildren(
+      ...steps.map(([key, does]) => {
+        const step = document.createElement("span");
+        const name = document.createElement("b");
+        name.textContent = key;
+        step.append(name, does ? ` ${does}` : "");
+        return step;
+      }),
+    );
   }
 
   /** A box on each element picked, numbered once there are several. */
@@ -359,7 +388,7 @@ class Picker {
     comment.placeholder = "What should change?";
     const keys = document.createElement("span");
     keys.className = "keys";
-    keys.textContent = "Ctrl+Enter to file · Esc to cancel";
+    keys.textContent = "Ctrl+Enter files it, Esc cancels";
     const button = document.createElement("button");
     button.textContent = "File task";
     const row = document.createElement("div");

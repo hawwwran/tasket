@@ -1,7 +1,9 @@
-// Pins (plan section 9, Phase 5): the open tasks filed from a page, shown on it as badges
-// by the elements they are about while the page is open. The user switches them on per
-// site, which grants the extension that site.
+// Pins and notes (plan section 9, Phases 5 and 7): the open tasks filed from a page, shown
+// on it as badges by the elements they are about, and the agents' questions about its
+// elements, as cards beside them. The user switches them on per site, which grants the
+// extension that site.
 
+import type { Question } from "@/api/Question";
 import type { Task } from "@/api/Task";
 import type { TaskStatus } from "@/api/TaskStatus";
 
@@ -14,6 +16,29 @@ export interface Pin {
   who: string | null;
   /** The elements it is about, the first first. */
   selectors: string[];
+  /** Its agent wrote comments the user has not seen. */
+  fresh: boolean;
+}
+
+/**
+ * A question about an element of the page, and no more of it than its card shows: it goes
+ * into the page.
+ */
+export interface Note {
+  task: number;
+  /** The agent that asks. */
+  who: string | null;
+  text: string;
+  /** A CSS selector, or a source location a dev build marks its elements with. */
+  element: string;
+}
+
+/** What a page with pins switched on shows. */
+export interface Overlays {
+  pins: Pin[];
+  notes: Note[];
+  /** The user hid them on every site: the page keeps asking, and shows nothing. */
+  hidden: boolean;
 }
 
 /** The tasks about elements, as pins; one about a region alone has nowhere to sit. */
@@ -25,8 +50,46 @@ export function pinsOf(tasks: Task[]): Pin[] {
       .map((element) => element.selector);
     if (selectors.length === 0) return [];
     const who = task.assignee_name ?? null;
-    return [{ id: task.id, title: task.title, status: task.status, who, selectors }];
+    const fresh = task.new_comments > 0;
+    return [{ id: task.id, title: task.title, status: task.status, who, selectors, fresh }];
   });
+}
+
+/** The questions about elements, as notes. One about the page as a whole is the panel's. */
+export function notesOf(questions: Question[]): Note[] {
+  return questions.flatMap((question) => {
+    const element = question.anchor?.element;
+    if (!element) return [];
+    const who = question.task.assignee_name ?? null;
+    return [{ task: question.task.id, who, text: question.text, element }];
+  });
+}
+
+/** `src/orders/SaveButton.tsx:12`, as the Vite plugin writes it, maybe with a column. */
+const SOURCE_LOCATION = /^[^\s:]+\.[A-Za-z]+:\d+(:\d+)?$/;
+
+/**
+ * The element a note is about, if the page has it now. A source location names the
+ * element a dev build marked with it, else the string is a selector. It came from an
+ * agent or from the page.
+ */
+export function findAnchor(element: string): Element | null {
+  if (SOURCE_LOCATION.test(element)) {
+    for (const attribute of ["data-tasket-src", "data-tasket-call"]) {
+      const marked = [...document.querySelectorAll(`[${attribute}^="${CSS.escape(element)}"]`)];
+      // `Save.tsx:12` is not `Save.tsx:120`.
+      const exact = marked.find((candidate) => {
+        const rest = candidate.getAttribute(attribute)!.slice(element.length);
+        return rest === "" || rest.startsWith(":");
+      });
+      if (exact) return exact;
+    }
+  }
+  try {
+    return document.querySelector(element);
+  } catch {
+    return null;
+  }
 }
 
 /** The match pattern pins are switched on for: the page's host, on every port. */

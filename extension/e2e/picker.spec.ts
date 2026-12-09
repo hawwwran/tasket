@@ -3,106 +3,30 @@
 // throwaway Tasket server and the extension's e2e build (`pnpm e2e`); the tasket binary
 // comes from `cargo build`, or TASKET_BIN.
 
-import {
-  chromium,
-  expect,
-  test,
-  type BrowserContext,
-  type Page,
-  type Worker,
-} from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer as createViteServer } from "vite";
 import tasketSource from "../../integrations/vite-plugin/index.js";
+import { overlayParts, start, type Harness } from "./harness";
 
 const HERE = import.meta.dirname;
-const TASKET = process.env.TASKET_BIN ?? resolve(HERE, "../../target/debug/tasket");
-const EXTENSION = resolve(HERE, "../.output/chrome-mv3-e2e");
 const COMMENT = "Remove the ... in the button";
 
+let harness: Harness;
 let dataDir: string;
-let tasket: ChildProcess;
-let port: number;
-let token: string;
-let shop: Server;
 let shopUrl: string;
 let context: BrowserContext;
 
 test.beforeAll(async () => {
-  dataDir = mkdtempSync(join(tmpdir(), "tasket-e2e-"));
-  tasket = spawn(TASKET, ["serve", "--port", "0", "--no-notifications"], {
-    env: { ...process.env, TASKET_DATA_DIR: dataDir },
-    stdio: "ignore",
-  });
-  const info = join(dataDir, "server.json");
-  for (let tries = 0; !existsSync(info); tries++) {
-    if (tries > 100) throw new Error(`${TASKET} did not start`);
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  port = JSON.parse(readFileSync(info, "utf8")).port;
-  token = readFileSync(join(dataDir, "token"), "utf8").trim();
-
-  const page = readFileSync(join(HERE, "shop.html"));
-  shop = createServer((_, response) => {
-    response.writeHead(200, { "Content-Type": "text/html" }).end(page);
-  });
-  await new Promise<void>((done) => shop.listen(0, "127.0.0.1", done));
-  shopUrl = `http://localhost:${(shop.address() as AddressInfo).port}`;
-
-  context = await chromium.launchPersistentContext("", {
-    channel: "chromium",
-    headless: true,
-    args: [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`],
-  });
+  harness = await start();
+  ({ dataDir, shopUrl, context } = harness);
 });
 
-test.afterAll(async () => {
-  await context?.close();
-  shop?.close();
-  tasket?.kill();
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
-});
+test.afterAll(() => harness?.stop());
 
-async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!response.ok) {
-    throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
-  }
-  const type = response.headers.get("content-type") ?? "";
-  return (type.includes("json") ? response.json() : response.arrayBuffer()) as Promise<T>;
-}
-
-async function serviceWorker(): Promise<Worker> {
-  return context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
-}
-
-let paired = false;
-
-/** Pairing, as the user does it: `tasket pair` shows a code, the options page takes it. */
-async function pair(extension: string): Promise<void> {
-  if (paired) return;
-  const { code } = await api("POST", "/pair/codes");
-  const options = await context.newPage();
-  await options.goto(`${extension}/options.html`);
-  await options.fill("#port", String(port));
-  await options.fill("#code", code);
-  await options.click("button[type=submit]");
-  await expect(options.locator("#paired")).toHaveText(`Paired with Tasket on port ${port}.`);
-  await options.close();
-  paired = true;
-}
+const api = <T = any>(method: string, path: string, body?: unknown) =>
+  harness.api<T>(method, path, body);
 
 /**
  * The pickers in a page. A picker's host stays a few seconds after it files, for its toast,
@@ -112,18 +36,8 @@ function pickers(page: Page): Promise<number> {
   return page.evaluate(() => document.querySelectorAll("tasket-picker").length);
 }
 
-/** The open tab at this address, as the panel is opened for it. */
-async function tabOf(worker: Worker, url: string): Promise<number> {
-  return worker.evaluate(async (url) => {
-    const tabs: { id: number; url?: string }[] = await (globalThis as any).chrome.tabs.query({});
-    return tabs.find((tab) => tab.url?.startsWith(url))!.id;
-  }, url);
-}
-
 test("a picked element becomes a task with its context and a screenshot", async ({}, info) => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
-  await pair(extension);
+  const extension = await harness.paired();
 
   const agent = await api("POST", "/agents/register", {
     client: "claude-code",
@@ -135,7 +49,7 @@ test("a picked element becomes a task with its context and a screenshot", async 
 
   const page = await context.newPage();
   await page.goto(`${shopUrl}/orders?id=1042`);
-  const tabId = await tabOf(worker, shopUrl);
+  const tabId = await harness.tabOf(shopUrl);
 
   // The panel asks which project the new site is, then offers the agent.
   const popup = await context.newPage();
@@ -231,15 +145,13 @@ function at(file: string, needle: string): { file: string; line: number; column:
 }
 
 test("the panel moves a site to another project", async () => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
-  await pair(extension);
+  const extension = await harness.paired();
   // The shop under another origin, which no other test maps.
   const url = shopUrl.replace("localhost", "127.0.0.1");
   const page = await context.newPage();
   await page.goto(url);
   const popup = await context.newPage();
-  await popup.goto(`${extension}/popup.html?tab=${await tabOf(worker, url)}`);
+  await popup.goto(`${extension}/popup.html?tab=${await harness.tabOf(url)}`);
   const name = async (project: string) => {
     await popup.selectOption("#project", { label: "New project..." });
     await popup.getByPlaceholder("Project name").fill(project);
@@ -273,9 +185,7 @@ test("the panel moves a site to another project", async () => {
 });
 
 test("an element of a Vite dev build names its file and where it is used", async () => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
-  await pair(extension);
+  const extension = await harness.paired();
   const agent = await api("POST", "/agents/register", {
     client: "claude-code",
     session_key: "e2e-react",
@@ -307,7 +217,7 @@ test("an element of a Vite dev build names its file and where it is used", async
     );
 
     const popup = await context.newPage();
-    await popup.goto(`${extension}/popup.html?tab=${await tabOf(worker, url)}`);
+    await popup.goto(`${extension}/popup.html?tab=${await harness.tabOf(url)}`);
     await popup.selectOption("#project", "shop-web");
     await popup.getByRole("button", { name: "Save" }).click();
     const mine = popup.locator("#target option", { hasText: agent.name });
@@ -351,9 +261,7 @@ test("an element of a Vite dev build names its file and where it is used", async
 });
 
 test("Shift+click picks several elements, and a drag picks a region", async ({}, info) => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
-  await pair(extension);
+  const extension = await harness.paired();
   const agent = await api("POST", "/agents/register", {
     client: "claude-code",
     session_key: "e2e-several",
@@ -363,7 +271,7 @@ test("Shift+click picks several elements, and a drag picks a region", async ({},
   const url = `${shopUrl}/several`;
   const page = await context.newPage();
   await page.goto(url);
-  const tabId = await tabOf(worker, url);
+  const tabId = await harness.tabOf(url);
 
   const startPicking = async () => {
     await expect.poll(() => pickers(page), { timeout: 10_000 }).toBe(0);
@@ -436,62 +344,16 @@ test("Shift+click picks several elements, and a drag picks a region", async ({},
   expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
 });
 
-interface Badge {
-  text: string;
-  status: string;
-  x: number;
-  y: number;
-  width: number;
-}
-
-/** The pins' badges, read through their closed shadow root as DevTools reads it. */
-async function badges(page: Page): Promise<Badge[]> {
-  type Node = {
-    nodeId: number;
-    localName?: string;
-    nodeValue?: string;
-    attributes?: string[];
-    children?: Node[];
-    shadowRoots?: Node[];
-  };
-  const cdp = await context.newCDPSession(page);
-  try {
-    const { root } = (await cdp.send("DOM.getDocument", { depth: -1, pierce: true })) as {
-      root: Node;
-    };
-    const found: Badge[] = [];
-    const walk = async (node: Node, inPins: boolean): Promise<void> => {
-      const attributes = new Map<string, string>();
-      for (let i = 0; i + 1 < (node.attributes ?? []).length; i += 2) {
-        attributes.set(node.attributes![i]!, node.attributes![i + 1]!);
-      }
-      const [kind, status] = (attributes.get("class") ?? "").split(" ");
-      if (inPins && kind === "pin") {
-        // A badge that is not drawn has no box.
-        const box = (await cdp
-          .send("DOM.getBoxModel", { nodeId: node.nodeId })
-          .catch(() => null)) as { model: { border: number[] } } | null;
-        if (!box) return;
-        const [left, top, right] = box.model.border as [number, number, number];
-        const text = node.children?.[0]?.nodeValue ?? "";
-        found.push({ text, status: status ?? "", x: left, y: top, width: right - left });
-      }
-      const inside = inPins || node.localName === "tasket-pins";
-      for (const child of [...(node.shadowRoots ?? []), ...(node.children ?? [])]) {
-        await walk(child, inside);
-      }
-    };
-    await walk(root, false);
-    return found;
-  } finally {
-    await cdp.detach();
-  }
+/** The pins' badges: `#14` and its task's status. */
+async function badges(page: Page) {
+  const parts = await overlayParts(context, page);
+  return parts
+    .filter((part) => part.classes[0] === "pin")
+    .map((part) => ({ ...part, status: part.classes[1] ?? "" }));
 }
 
 test("pins show a page's open tasks on it and follow them", async () => {
-  const worker = await serviceWorker();
-  const extension = `chrome-extension://${new URL(worker.url()).host}`;
-  await pair(extension);
+  const extension = await harness.paired();
   const agent = await api("POST", "/agents/register", {
     client: "claude-code",
     session_key: "e2e-pins",
@@ -510,7 +372,7 @@ test("pins show a page's open tasks on it and follow them", async () => {
   });
   const page = await context.newPage();
   await page.goto(url);
-  const tabId = await tabOf(worker, url);
+  const tabId = await harness.tabOf(url);
   const save = (await page.getByRole("button", { name: "Save..." }).boundingBox())!;
   const pinned = async (status: string) => {
     await expect

@@ -4,36 +4,50 @@
 import { browser, defineBackground, type Browser } from "#imports";
 import type { AgentView } from "@/api/AgentView";
 import type { Attachment } from "@/api/Attachment";
+import type { Inbox } from "@/api/Inbox";
+import type { NewComment } from "@/api/NewComment";
 import type { NewProject } from "@/api/NewProject";
 import type { NewTask } from "@/api/NewTask";
 import type { Project } from "@/api/Project";
 import type { ProjectPatch } from "@/api/ProjectPatch";
 import type { Task } from "@/api/Task";
+import type { TaskDetail } from "@/api/TaskDetail";
 import { installComponentReader, READER_ARGS } from "@/lib/components";
 import { errorText, type Filed, type Replies, type Request, type Site } from "@/lib/messages";
 import {
   grantedNow,
+  notesOf,
   pinsOf,
   sitePattern,
   switchedOff,
   switchedOn,
   withoutRevoked,
-  type Pin,
+  type Overlays,
 } from "@/lib/pins";
+import { openPanel } from "@/lib/panel";
 import { crop } from "@/lib/screenshot";
-import { call, pair, type Connection } from "@/lib/server";
+import { call, image, inbox, pair, type Connection } from "@/lib/server";
 import {
   connection,
+  hidden,
   lastTarget,
   pinSites,
   setConnection,
+  setHidden,
   setLastTarget,
   setPinSites,
+  setShownTask,
 } from "@/lib/settings";
 import { addressing, choices, preferred } from "@/lib/targets";
 
 /** All a page's picker and pins may ask: the rest is for the extension's own pages. */
-const FROM_PAGES: Request["type"][] = ["site", "file", "pins"];
+const FROM_PAGES: Request["type"][] = ["site", "file", "overlays", "show-task"];
+/** The alarm that refreshes the toolbar count. */
+const COUNT = "tasket-count";
+/** Half a minute, Chrome's shortest. */
+const COUNT_EVERY_MINUTES = 0.5;
+/** The command that hides the pins and notes on every site, and shows them again. */
+const TOGGLE_OVERLAYS = "toggle-overlays";
 /** The id the pins script is registered under. */
 const PINS = "tasket-pins";
 let pinning = Promise.resolve();
@@ -60,6 +74,15 @@ export default defineBackground(() => {
   });
   // A cheap re-sync at each start, of the registration with the sites still granted.
   browser.runtime.onStartup.addListener(() => void registerPins().catch(() => undefined));
+  // Alarms outlive the worker but not always an update: asked for at every start of it.
+  void browser.alarms.create(COUNT, { periodInMinutes: COUNT_EVERY_MINUTES });
+  browser.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === COUNT) void count();
+  });
+  void count();
+  browser.commands.onCommand.addListener((command) => {
+    if (command === TOGGLE_OVERLAYS) void hidden().then((on) => hide(!on));
+  });
   // The user grants a site from the panel's switch, or takes it back in Chrome's settings.
   // A grant may be broader than a site, `<all_urls>` from Chrome's site access menu.
   browser.permissions.onAdded.addListener(async ({ origins = [] }) => {
@@ -81,6 +104,11 @@ export default defineBackground(() => {
     await registerPins().catch(() => undefined);
   });
   browser.runtime.onMessage.addListener((request: Request, sender, sendResponse) => {
+    // Before anything is awaited: Chrome opens the side panel only while it still counts
+    // the click the message came from.
+    if (request.type === "show-task" && sender.tab?.windowId !== undefined) {
+      openPanel(sender.tab.windowId);
+    }
     answer(request, sender).then(
       (value) => sendResponse({ ok: true, value }),
       (error: unknown) => sendResponse({ ok: false, error: errorText(error) }),
@@ -102,9 +130,11 @@ async function answer(
       return status();
     case "pair":
       await setConnection(await pair(request.port, request.code));
+      void count();
       return status();
     case "forget":
       await setConnection(null);
+      void count();
       return status();
     case "site":
       return site(await paired(), request.url);
@@ -137,20 +167,88 @@ async function answer(
       }
       return file(await paired(), sender.tab, request);
     }
-    case "pins":
+    case "overlays":
       if (!sender.url) {
         throw new Error("only a page has pins");
       }
-      return pins(sender.url);
+      return overlays(sender.url);
     case "pin-site":
       await serially(() => pinSite(request.url, request.on));
+      return null;
+    case "hide":
+      await hide(request.on);
+      return null;
+    case "inbox": {
+      const waiting = await inbox(await paired());
+      await showCount(waiting);
+      return waiting;
+    }
+    case "task":
+      return call<TaskDetail>(await paired(), "GET", `/tasks/${request.id}`);
+    case "comment": {
+      const comment: NewComment = {
+        body: request.body,
+        question: false,
+        answer: false,
+        ...(request.replyTo === null ? {} : { reply_to: request.replyTo }),
+      };
+      const path = `/tasks/${request.task}/comments`;
+      const detail = await call<TaskDetail>(await paired(), "POST", path, comment);
+      void count();
+      return detail;
+    }
+    case "seen":
+      await call<Task>(await paired(), "POST", `/tasks/${request.task}/seen`);
+      void count();
+      return null;
+    case "image":
+      return image(await paired(), request.id);
+    case "show-task":
+      await setShownTask(request.task);
       return null;
   }
 }
 
 async function status(): Promise<Replies["status"]> {
   const known = await connection();
-  return { paired: known !== null, port: known?.port ?? null };
+  return { paired: known !== null, port: known?.port ?? null, hidden: await hidden() };
+}
+
+/** The toolbar count: the questions for the user and the tasks with comments not seen. */
+async function showCount(inbox: Inbox | null): Promise<void> {
+  const waiting = inbox ? inbox.questions.length + inbox.unseen.length : 0;
+  await browser.action.setBadgeText({ text: waiting > 0 ? String(waiting) : "" });
+  // The app's colour for what waits for the user.
+  await browser.action.setBadgeBackgroundColor({ color: "#b4530a" });
+  await browser.action.setBadgeTextColor?.({ color: "#ffffff" });
+}
+
+/** A page that sees news asks for a count; a few seconds apart is often enough. */
+const COUNT_GAP = 5000;
+let counted = 0;
+
+async function count(): Promise<void> {
+  counted = Date.now();
+  const server = await connection();
+  const waiting = server ? await inbox(server).catch(() => null) : null;
+  // Unpaired while it asked: nothing to count.
+  await showCount((await connection()) ? waiting : null).catch(() => undefined);
+}
+
+function countSoon(): void {
+  if (Date.now() - counted > COUNT_GAP) void count();
+}
+
+/** Hides the pins and notes on every site, or shows them again; the count stays. */
+async function hide(on: boolean): Promise<void> {
+  await setHidden(on);
+  for (const site of await grantedSites()) {
+    for (const tab of await browser.tabs.query({ url: site })) {
+      if (tab.id === undefined) continue;
+      const message = { type: "overlays-hidden", hidden: on };
+      await browser.tabs.sendMessage(tab.id, message).catch(() => undefined);
+    }
+  }
 }
 
 async function paired(): Promise<Connection> {
@@ -173,20 +271,31 @@ async function site(server: Connection, url: string): Promise<Site> {
   return { project, projects, agents, target, pins };
 }
 
-/** The tasks filed from this page, newest first. */
+/** The page's tasks the panel lists: the open ones, then the last closed, newest first. */
+const PAGE_TASKS = 8;
+
 async function pageTasks(server: Connection, url: string): Promise<Task[]> {
   const tasks = await call<Task[]>(server, "GET", `/tasks?page=${encodeURIComponent(url)}`);
-  return tasks.sort((a, b) => b.created_at - a.created_at).slice(0, 5);
+  const open = (task: Task) => ["queued", "in_progress", "blocked"].includes(task.status);
+  return tasks
+    .sort((a, b) => Number(open(b)) - Number(open(a)) || b.created_at - a.created_at)
+    .slice(0, PAGE_TASKS);
 }
 
 /** None, which stops the page's pins, when the site is off or nothing is paired. */
-async function pins(url: string): Promise<Pin[] | null> {
+async function overlays(url: string): Promise<Overlays | null> {
   const server = await connection();
   if (!server || !(await grantedSites()).includes(sitePattern(url))) {
     return null;
   }
-  const query = `page=${encodeURIComponent(url)}&open=true`;
-  return pinsOf(await call<Task[]>(server, "GET", `/tasks?${query}`));
+  const [tasks, waiting] = await Promise.all([
+    call<Task[]>(server, "GET", `/tasks?page=${encodeURIComponent(url)}&open=true`),
+    inbox(server, url),
+  ]);
+  const notes = notesOf(waiting.questions);
+  const shown = { pins: pinsOf(tasks), notes, hidden: await hidden() };
+  if (notes.length > 0 || shown.pins.some((pin) => pin.fresh)) countSoon();
+  return shown;
 }
 
 /**
@@ -326,6 +435,7 @@ async function file(
     source: "browser",
     context: capture,
     attachments,
+    question: false,
     ...addressing(target, agents, project),
   };
   const filed = await call<Task>(server, "POST", "/tasks", task);

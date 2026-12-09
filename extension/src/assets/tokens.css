@@ -1,0 +1,51 @@
+/* The app's Lanes tokens (crates/tasket-app/src/theme.rs), so that the extension and the
+   app read as one product. The pages take them from :root, the overlays on web pages from
+   the shadow host. */
+:root,
+:host {
+  --paper: #ffffff;
+  --soft: #f1f2f6;
+  --ink: #1b1e2b;
+  --muted: #687086;
+  --line: #e1e4ec;
+  --accent: #4750d4;
+  --on-accent: #ffffff;
+  --accent-ink: #4750d4;
+  --accent-tint: #ecedfc;
+  --accent-line: #c9ccf5;
+  --ask: #b4530a;
+  --ask-tint: #fff3dc;
+  --ask-line: #e9c58f;
+  --done: #1e7f4f;
+  --done-tint: #e4f4ea;
+  --danger: #c4314b;
+  --idle: #9aa1b4;
+  --shadow: 0 6px 24px rgba(27, 30, 43, 0.18), 0 1px 3px rgba(27, 30, 43, 0.12);
+  --radius: 7px;
+  --panel-radius: 8px;
+  --sans: Roboto, system-ui, sans-serif;
+  --mono: "Roboto Mono", ui-monospace, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  :host {
+    --paper: #171a23;
+    --soft: #1f2330;
+    --ink: #e6e8f0;
+    --muted: #969db3;
+    --line: #2e3345;
+    --accent: #5560e0;
+    --accent-ink: #aab0ff;
+    --accent-tint: #262a4d;
+    --accent-line: #3d4380;
+    --ask: #f0b44c;
+    --ask-tint: #3a2c12;
+    --ask-line: #6b4f1e;
+    --done: #5cc88f;
+    --done-tint: #16301f;
+    --danger: #f0718a;
+    --idle: #5d6480;
+    --shadow: 0 6px 24px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
+  }
+}

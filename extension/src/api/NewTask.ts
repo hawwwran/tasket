@@ -18,4 +18,17 @@ attachments?: Array<number>,
 /**
  * The agent filing it; the user when left out.
  */
-by?: number, };
+by?: number, 
+/**
+ * A question of its own from the agent in `by`, with the question as the body. It
+ * waits for the user's answer from the start and is never queued.
+ */
+question: boolean, 
+/**
+ * The page a question is about, with `element`.
+ */
+page?: string, 
+/**
+ * A CSS selector on that page, or a source location.
+ */
+element?: string, };

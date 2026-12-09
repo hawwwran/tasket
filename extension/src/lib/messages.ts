@@ -4,9 +4,11 @@
 import { browser } from "#imports";
 import type { AgentView } from "@/api/AgentView";
 import type { Capture } from "@/api/Capture";
+import type { Inbox } from "@/api/Inbox";
 import type { Project } from "@/api/Project";
 import type { Task } from "@/api/Task";
-import type { Pin } from "./pins";
+import type { TaskDetail } from "@/api/TaskDetail";
+import type { Overlays } from "./pins";
 
 /** Who a task is for. */
 export type Target =
@@ -19,6 +21,8 @@ export type Target =
 export interface Status {
   paired: boolean;
   port: number | null;
+  /** The user hid the pins and notes on every site. */
+  hidden: boolean;
 }
 
 /** What the popup and the picker show for a page. */
@@ -51,10 +55,28 @@ export type Request =
   | { type: "choose"; url: string; target: Target }
   | { type: "pick"; tabId: number }
   | { type: "file"; comment: string; target: Target; capture: Capture }
-  /** The pins of the page that asks; it names no page, so it learns only of its own. */
-  | { type: "pins" }
+  /**
+   * The pins and notes of the page that asks; it names no page, so it learns only of its
+   * own.
+   */
+  | { type: "overlays" }
   /** Pins on or off for the page's site; on once the user grants the extension the site. */
-  | { type: "pin-site"; url: string; on: boolean };
+  | { type: "pin-site"; url: string; on: boolean }
+  /** Pins and notes hidden on every site, or shown again. */
+  | { type: "hide"; on: boolean }
+  /** The questions for the user and the tasks with comments not seen yet. */
+  | { type: "inbox" }
+  | { type: "task"; id: number }
+  | { type: "comment"; task: number; body: string; replyTo: number | null }
+  /** The user has the task's discussion in view. */
+  | { type: "seen"; task: number }
+  /** An attachment's image, as a data URL. */
+  | { type: "image"; id: number }
+  /**
+   * Opens the task in the side panel, from a click: the background opens the panel
+   * before anything else, while Chrome still counts the click.
+   */
+  | { type: "show-task"; task: number };
 
 export interface Replies {
   status: Status;
@@ -67,8 +89,15 @@ export interface Replies {
   pick: null;
   file: Filed;
   /** None when pins are off for the page's site. */
-  pins: Pin[] | null;
+  overlays: Overlays | null;
   "pin-site": null;
+  hide: null;
+  inbox: Inbox;
+  task: TaskDetail;
+  comment: TaskDetail;
+  seen: null;
+  image: string;
+  "show-task": null;
 }
 
 export type Reply<T> = { ok: true; value: T } | { ok: false; error: string };

@@ -1,0 +1,412 @@
+// The side panel (plan, Phase 7): a task beside the page it is about, with its state, its
+// discussion and a box to answer in. With no task chosen it lists what waits for the
+// user. The toolbar panel and a click on a pin or note choose the task; the panel follows
+// it while it is in view.
+
+import { browser } from "#imports";
+import type { Comment } from "@/api/Comment";
+import type { Inbox } from "@/api/Inbox";
+import type { TaskDetail } from "@/api/TaskDetail";
+import { h, show } from "@/lib/dom";
+import { icon } from "@/lib/icons";
+import { questionRow, section, taskRow, tile } from "@/lib/lists";
+import { ask, errorText } from "@/lib/messages";
+import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
+import { CHIP, STATUS } from "@/lib/status";
+import { ago } from "@/lib/time";
+
+const EVERY = 2000;
+const app = document.getElementById("app")!;
+
+/** What is in view: the list, or a task with what the user is writing under it. */
+let view: List | TaskView | null = null;
+
+interface View {
+  refresh(): Promise<void>;
+}
+
+async function start(): Promise<void> {
+  // `?task=` lets the end-to-end test open a task as a page of its own.
+  const named = new URLSearchParams(location.search).get("task");
+  choose(named ? Number(named) : await shownTask());
+  onShownTask(choose);
+  document.addEventListener("visibilitychange", () => void view?.refresh());
+  setInterval(() => {
+    if (document.visibilityState === "visible") void view?.refresh();
+  }, EVERY);
+}
+
+function choose(task: number | null): void {
+  if (view instanceof TaskView && view.id === task) return;
+  view = task === null ? new List() : new TaskView(task);
+  void view.refresh();
+}
+
+function open(task: number | null): void {
+  void setShownTask(task);
+  choose(task);
+}
+
+function bar(...actions: HTMLElement[]): HTMLElement {
+  return h(
+    "header",
+    { className: "section bar line" },
+    h("img", { className: "logo", src: "/icon/48.png", alt: "" }),
+    h("h1", { className: "grow" }, "Tasket"),
+    ...actions,
+  );
+}
+
+function failed(error: unknown): HTMLElement {
+  return h("p", { className: "section error" }, errorText(error));
+}
+
+class List implements View {
+  private shown = "";
+
+  async refresh(): Promise<void> {
+    let inbox: Inbox;
+    try {
+      if (!(await ask({ type: "status" })).paired) {
+        this.draw("unpaired", () => show(app, bar(), unpaired()));
+        return;
+      }
+      inbox = await ask({ type: "inbox" });
+    } catch (error) {
+      if (view === this) show(app, bar(), failed(error));
+      this.shown = "";
+      return;
+    }
+    // The ages on the rows change with the minute.
+    const stamp = JSON.stringify(inbox) + Math.floor(Date.now() / 60_000);
+    this.draw(stamp, () => {
+      const nothing = inbox.questions.length + inbox.unseen.length === 0;
+      show(
+        app,
+        bar(),
+        h(
+          "div",
+          { className: "scroll" },
+          section(
+            "Questions for you",
+            ...inbox.questions.map((question) => questionRow(question, open)),
+          ),
+          section("New comments", ...inbox.unseen.map((task) => taskRow(task, open))),
+          nothing &&
+            h(
+              "div",
+              { className: "empty stack" },
+              h("p", { className: "lead" }, "Nothing waits for you."),
+              h(
+                "p",
+                { className: "muted" },
+                "A task opens here from the toolbar panel, or with Alt+click on its pin " +
+                  "or note on the page.",
+              ),
+            ),
+        ),
+      );
+    });
+  }
+
+  /** Draws only what changed, and only while this is still the view. */
+  private draw(stamp: string, draw: () => void): void {
+    if (view !== this || stamp === this.shown) return;
+    this.shown = stamp;
+    draw();
+  }
+}
+
+function unpaired(): HTMLElement {
+  const pair = h("button", { className: "primary wide", textContent: "Pair with Tasket" });
+  pair.addEventListener("click", () => void browser.runtime.openOptionsPage());
+  return h(
+    "section",
+    { className: "section stack" },
+    h("p", {}, "This browser is not paired with Tasket yet."),
+    pair,
+  );
+}
+
+class TaskView implements View {
+  private readonly about = h("div", { className: "scroll" });
+  private readonly problem = h("p", { className: "error small", hidden: true });
+  /** The problem shown is a failed refresh, which the next one that works takes down. */
+  private stale = false;
+  private readonly replying = h("p", { className: "line muted small", hidden: true });
+  private readonly words = h("textarea", { rows: 2 });
+  private readonly send = h("button", { className: "primary" });
+  private replyTo: number | null = null;
+  /** The comments not seen yet when they came into view: marked while the task stays open. */
+  private readonly fresh = new Set<number>();
+  private images = new Map<number, string>();
+  private shown = "";
+  private busy = false;
+
+  constructor(readonly id: number) {
+    const back = h("button", { className: "ghost line", title: "All questions and news" });
+    back.append(icon("back"), "All");
+    back.addEventListener("click", () => open(null));
+    this.words.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void this.comment();
+    });
+    this.send.addEventListener("click", () => void this.comment());
+    show(
+      app,
+      bar(back),
+      this.about,
+      h(
+        "footer",
+        { className: "section stack tight" },
+        this.problem,
+        h(
+          "div",
+          { className: "box stack tight" },
+          this.replying,
+          this.words,
+          h(
+            "div",
+            { className: "line" },
+            h("span", { className: "muted small grow" }, h("kbd", {}, "Ctrl+Enter"), " sends"),
+            this.send,
+          ),
+        ),
+      ),
+    );
+    show(this.about, h("p", { className: "section muted" }, "Loading..."));
+  }
+
+  async refresh(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.draw(await ask({ type: "task", id: this.id }));
+      if (this.stale) this.problem.hidden = true;
+      this.stale = false;
+    } catch (error) {
+      if (view !== this) return;
+      if (this.shown === "") {
+        show(this.about, failed(error));
+      } else {
+        // What is drawn may be out of date: say so until the task is read again.
+        this.stale = true;
+        this.problem.hidden = false;
+        this.problem.textContent = errorText(error);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * In view, a comment is seen as it comes. A window behind another still counts as
+   * visible, so the user has to be at this one.
+   */
+  private async see(): Promise<void> {
+    const here = await browser.windows.getCurrent().catch(() => null);
+    if (here?.focused) await ask({ type: "seen", task: this.id }).catch(() => undefined);
+  }
+
+  private draw(detail: TaskDetail): void {
+    if (view !== this) return;
+    const { task, comments } = detail;
+    // The newest of the agents' comments are the ones not seen yet.
+    const theirs = comments.filter((comment) => comment.author.kind !== "user");
+    const unseen = task.new_comments > 0 ? theirs.slice(-task.new_comments) : [];
+    for (const comment of unseen) this.fresh.add(comment.id);
+    if (unseen.length > 0 && document.visibilityState === "visible") void this.see();
+    const asked = task.status === "blocked";
+    this.words.placeholder = asked
+      ? "Your answer"
+      : `A comment for ${task.assignee_name ?? "the agent"}`;
+    this.send.textContent = asked ? "Answer" : "Comment";
+
+    const stamp = JSON.stringify(detail) + Math.floor(Date.now() / 60_000);
+    if (stamp === this.shown) return;
+    const first = this.shown === "";
+    this.shown = stamp;
+    const kept = this.about.scrollTop;
+    const atEnd = this.about.scrollHeight - kept - this.about.clientHeight < 40;
+    show(this.about, this.story(detail), this.discussion(comments));
+    // A new comment comes into view unless the user reads further up.
+    this.about.scrollTop = first || atEnd ? this.about.scrollHeight : kept;
+  }
+
+  /** The task: what it is, where it stands, what the user wrote and picked. */
+  private story(detail: TaskDetail): HTMLElement {
+    const { task, attachments } = detail;
+    const own = task.kind === "question";
+    const who = task.assignee_name;
+    const standing = h("div", { className: "line" }, statusChip(task.status, own));
+    if (who) standing.append(tile(who, task.assignee), h("span", {}, who));
+    standing.append(
+      h("span", { className: "muted small" }, `${own ? "asked" : "filed"} ${ago(task.created_at)}`),
+    );
+    const story = h(
+      "section",
+      { className: "section stack" },
+      h(
+        "p",
+        { className: "title" },
+        h("span", { className: "id" }, `#${task.id} `),
+        own ? `${who ?? "An agent"} asks` : task.title,
+      ),
+      standing,
+    );
+    // A task's title is its body's first line unless the user gave one.
+    if (own || task.body.trim() !== task.title) {
+      story.append(h("p", { className: "words lead" }, task.body.trim()));
+    }
+    if (task.done_when) story.append(fact("Done when", task.done_when));
+    const anchor = task.anchor;
+    const capture = task.context;
+    if (capture || anchor) {
+      const page = capture?.page.url ?? anchor!.page;
+      const element = capture?.element?.selector ?? anchor?.element;
+      const captured = h(
+        "div",
+        { className: "captured stack tight" },
+        h("a", { href: page, target: "_blank", rel: "noreferrer" }, capture?.page.title || page),
+      );
+      if (element) captured.append(h("span", { className: "mono words" }, element));
+      story.append(captured);
+    }
+    for (const attachment of attachments) {
+      const shot = h("img", { className: "shot", alt: "The screenshot filed with the task" });
+      const known = this.images.get(attachment.id);
+      if (known) {
+        shot.src = known;
+      } else {
+        void ask({ type: "image", id: attachment.id }).then(
+          (data) => {
+            this.images.set(attachment.id, data);
+            shot.src = data;
+          },
+          () => shot.remove(),
+        );
+      }
+      story.append(shot);
+    }
+    if (task.result) story.append(fact("Result", task.result));
+    return story;
+  }
+
+  private discussion(comments: Comment[]): HTMLElement {
+    const list = h("section", { className: "section stack" }, h("h2", {}, "Discussion"));
+    if (comments.length === 0) {
+      list.append(h("p", { className: "muted" }, "Nothing said yet."));
+    }
+    const ids = new Set(comments.map((comment) => comment.id));
+    for (const comment of comments) {
+      const mine = comment.author.kind === "user";
+      const reply = h("button", { className: "ghost small reply", textContent: "Reply" });
+      reply.addEventListener("click", () => this.answer(comment.id));
+      const said = h(
+        "div",
+        { className: `said ${comment.kind === "question" ? "asks" : mine ? "mine" : ""}` },
+        h(
+          "div",
+          { className: "line" },
+          h("span", { className: "mono muted" }, `c${comment.id}`),
+          h("span", { className: "who" }, spoke(comment)),
+          h("span", { className: "muted small grow" }, ago(comment.created_at)),
+          this.fresh.has(comment.id) && h("span", { className: "chip work" }, "new"),
+          reply,
+        ),
+        h("div", { className: "words lead" }, ...mentions(comment.body.trim(), ids)),
+      );
+      said.id = `c${comment.id}`;
+      list.append(said);
+    }
+    return list;
+  }
+
+  /** The box answers this comment, until the user takes that back. */
+  private answer(comment: number | null): void {
+    this.replyTo = comment;
+    this.replying.hidden = comment === null;
+    if (comment !== null) {
+      const cancel = h("button", { className: "ghost", title: "Reply to none after all" });
+      cancel.append(icon("close", 12));
+      cancel.addEventListener("click", () => this.answer(null));
+      show(this.replying, `Replying to c${comment}`, cancel);
+      this.words.focus();
+    }
+  }
+
+  private async comment(): Promise<void> {
+    const body = this.words.value.trim();
+    if (!body || this.send.disabled) return;
+    this.send.disabled = true;
+    this.problem.hidden = true;
+    this.stale = false;
+    try {
+      const detail = await ask({ type: "comment", task: this.id, body, replyTo: this.replyTo });
+      this.words.value = "";
+      this.answer(null);
+      this.draw(detail);
+      this.about.scrollTop = this.about.scrollHeight;
+    } catch (error) {
+      this.problem.hidden = false;
+      this.problem.textContent = errorText(error);
+    } finally {
+      this.send.disabled = false;
+    }
+  }
+}
+
+/** A question of its own is "answered" once done: there was nothing to do. */
+function statusChip(status: TaskDetail["task"]["status"], own: boolean): HTMLElement {
+  const label = own && status === "done" ? "answered" : STATUS[status];
+  return h("span", { className: CHIP[status] }, label);
+}
+
+function fact(name: string, said: string): HTMLElement {
+  return h(
+    "div",
+    { className: "stack tight" },
+    h("h2", {}, name),
+    h("p", { className: "words" }, said),
+  );
+}
+
+/** "Paul asks", "You answered to c31". */
+function spoke(comment: Comment): string {
+  const mine = comment.author.kind === "user";
+  const verbs = {
+    question: ["asks", "ask"],
+    answer: ["answers", "answered"],
+    note: ["says", "wrote"],
+  } as const;
+  const who = comment.author.kind === "agent" ? comment.author.name : "You";
+  // A server from before replies sends none.
+  const to = comment.reply_to == null ? "" : ` to c${comment.reply_to}`;
+  return `${who} ${verbs[comment.kind][mine ? 1 : 0]}${to}`;
+}
+
+/** The text with each `c31` that names a comment of this task as a link to it. */
+function mentions(text: string, ids: Set<number>): (Node | string)[] {
+  const parts: (Node | string)[] = [];
+  let from = 0;
+  for (const match of text.matchAll(/\bc(\d+)\b/g)) {
+    const id = Number(match[1]);
+    if (!ids.has(id)) continue;
+    parts.push(text.slice(from, match.index));
+    const link = h("a", { href: `#c${id}` }, match[0]);
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      const target = document.getElementById(`c${id}`);
+      if (!target) return;
+      target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      target.classList.add("flash");
+      setTimeout(() => target.classList.remove("flash"), 1200);
+    });
+    parts.push(link);
+    from = match.index + match[0].length;
+  }
+  parts.push(text.slice(from));
+  return parts;
+}
+
+// Last: the views are classes, which exist only from their declaration on.
+void start();

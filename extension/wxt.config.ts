@@ -30,8 +30,17 @@ export default defineConfig({
     name: "Tasket",
     ...(mode === "release" && browser === "chrome" ? release() : {}),
     ...(browser === "firefox" ? { browser_specific_settings: GECKO } : {}),
-    description: "File a task for a coding agent from an element on a page.",
-    permissions: ["activeTab", "scripting", "storage"],
+    description:
+      "File tasks for coding agents from elements on a page, and answer their questions there.",
+    // The side panel shows a task's discussion; the alarm refreshes the toolbar count.
+    // Neither makes Chrome ask the user again when the extension updates.
+    permissions: [
+      "activeTab",
+      "scripting",
+      "storage",
+      "alarms",
+      ...(browser === "firefox" ? [] : ["sidePanel"]),
+    ],
     // Pins, for the sites the user switches them on for, one at a time.
     optional_host_permissions: ["http://*/*", "https://*/*"],
     host_permissions: [
@@ -44,6 +53,10 @@ export default defineConfig({
       _execute_action: {
         suggested_key: { default: "Alt+Shift+T" },
         description: "Open Tasket",
+      },
+      "toggle-overlays": {
+        suggested_key: { default: "Alt+Shift+H" },
+        description: "Hide or show tasks and questions on pages",
       },
     },
   }),

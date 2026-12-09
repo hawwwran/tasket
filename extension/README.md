@@ -1,7 +1,18 @@
 # Tasket browser extension
 
-Files a task for a coding agent from an element on a page (plan section 9). Chrome first,
-then Firefox, built with WXT.
+Files a task for a coding agent from an element on a page, and brings the agents'
+questions back to the browser (plan section 9 and Phase 7). Chrome first, then Firefox,
+built with WXT.
+
+- **Toolbar panel** (Alt+Shift+T): who the next task is for, *Pick element*, the questions
+  that wait for the user, the tasks of the page in view, and two switches. The icon counts
+  the questions and the tasks with comments not read yet.
+- **On the page**, for a site the first switch is on for: a badge by each element with an
+  open task, and an agent's question about an element as a note beside it. They let clicks
+  through; with Alt held, a click opens the task. The second switch, or Alt+Shift+H, hides
+  them on every site.
+- **Side panel**: a task with its state, what was picked and the discussion, each comment
+  with its id (`c31`), and a box to answer or reply in.
 
 ## Build and load
 
@@ -47,6 +58,10 @@ of the browser, and each profile pairs on its own, with a code of its own.
   Tasket server. It needs `cargo build` first, and once
   `pnpm exec playwright install --no-shell chromium`. The e2e build adds `<all_urls>`:
   the test cannot click the toolbar icon, which is what grants `activeTab`.
+- `TASKET_SHOTS=<dir> pnpm e2e e2e/shots.spec.ts` writes pictures of every surface, light
+  and dark, into the directory.
+- `python3 scripts/fonts.py` rebuilds `public/fonts` from the app's Roboto files (Apache
+  2.0); it needs fontTools with Brotli.
 - `src/api` is generated from tasket-types:
   `TASKET_WRITE_TS=1 cargo test -p tasket-types typescript`.
 - New dependencies: `pnpm-workspace.yaml` holds the 14-day `minimumReleaseAge`. Resolve with

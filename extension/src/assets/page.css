@@ -1,27 +1,381 @@
-:root { color-scheme: light dark; --muted: #6c6c75; --line: #d0d0d6; --accent: #e5484d; }
-* { box-sizing: border-box; }
-body { margin: 0; font: 13px/1.45 system-ui, sans-serif; }
-main { display: grid; gap: 12px; padding: 14px; }
-h1 { margin: 0; font-size: 15px; }
-h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
-label { display: grid; gap: 4px; }
-label.check { display: flex; gap: 6px; align-items: center; }
-select, input, button { font: inherit; padding: 5px 8px; border: 1px solid var(--line);
-  border-radius: 5px; }
-button { cursor: pointer; }
-button.primary { background: #1c1c1f; color: #fff; border-color: #1c1c1f; }
-button.link { padding: 0; border: 0; background: none; color: inherit; text-decoration: underline; }
-button:disabled { opacity: 0.6; cursor: default; }
-.row { display: flex; gap: 6px; }
-.row > select, .row > input { flex: 1; min-width: 0; }
-.muted { color: var(--muted); }
-.error { color: #c4262e; }
-ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
-li { display: flex; gap: 8px; justify-content: space-between; }
-li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-li span:last-child { color: var(--muted); white-space: nowrap; }
-@media (prefers-color-scheme: dark) {
-  :root { --muted: #a0a0aa; --line: #45454d; }
-  button.primary { background: #f0f0f3; color: #1c1c1f; border-color: #f0f0f3; }
-  .error { color: #ff8589; }
+/* The extension's own pages: the toolbar panel, the side panel and the options. */
+@import "./tokens.css";
+
+@font-face {
+  font-family: Roboto;
+  font-weight: 400;
+  src: url("/fonts/Roboto-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: Roboto;
+  font-weight: 500;
+  src: url("/fonts/Roboto-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: Roboto;
+  font-weight: 700;
+  src: url("/fonts/Roboto-Bold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Roboto Mono";
+  font-weight: 400;
+  src: url("/fonts/RobotoMono-Regular.woff2") format("woff2");
+}
+
+* {
+  box-sizing: border-box;
+}
+html {
+  color-scheme: light dark;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 13px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}
+h1 {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+h2 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+ul {
+  padding: 0;
+  list-style: none;
+}
+[hidden] {
+  display: none !important;
+}
+
+/* Text */
+.muted {
+  color: var(--muted);
+}
+.small {
+  font-size: 12px;
+}
+.lead {
+  font-size: 14px;
+}
+.mono {
+  font: 400 12px/1.4 var(--mono);
+}
+.error {
+  color: var(--danger);
+}
+.clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.words {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Layout */
+.stack {
+  display: grid;
+  gap: 10px;
+}
+.stack.tight {
+  gap: 4px;
+}
+.line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+.line > .grow {
+  flex: 1;
+  min-width: 0;
+}
+.section {
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+.section:first-child {
+  border-top: 0;
+}
+
+/* Controls */
+button,
+select,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--soft);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover {
+  background: var(--line);
+}
+button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+button.primary:hover {
+  filter: brightness(1.08);
+}
+button.wide {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+button.ghost,
+button.link {
+  padding: 2px 6px;
+  background: none;
+  color: var(--muted);
+}
+button.ghost:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+button.link {
+  padding: 0;
+  color: var(--accent-ink);
+}
+button.link:hover {
+  text-decoration: underline;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button svg,
+a svg {
+  display: block;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+select,
+input:not([type="checkbox"]),
+textarea {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+select:focus,
+input:not([type="checkbox"]):focus,
+textarea:focus {
+  border-color: var(--accent);
+  outline: 0;
+}
+select {
+  appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23808799' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  text-overflow: ellipsis;
+}
+textarea {
+  display: block;
+  min-height: 64px;
+  resize: vertical;
+}
+label.field {
+  display: grid;
+  gap: 4px;
+}
+label.field > span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* A switch is a checkbox drawn as a track and a knob. */
+label.switch {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+label.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--idle);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+label.switch input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.12s;
+}
+label.switch input:checked {
+  background: var(--accent);
+}
+label.switch input:checked::after {
+  transform: translateX(12px);
+}
+@media (prefers-reduced-motion: reduce) {
+  label.switch input,
+  label.switch input::after {
+    transition: none;
+  }
+}
+
+/* A task's state, as in the app. */
+.chip {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.chip.work {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.chip.ask {
+  background: var(--ask-tint);
+  color: var(--ask);
+  font-weight: 500;
+}
+.chip.done {
+  background: var(--done-tint);
+  color: var(--done);
+  font-weight: 500;
+}
+kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--soft);
+  font: 400 11px/1.4 var(--mono);
+}
+
+/* Rows that open something. */
+.rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  margin: 0 -8px;
+}
+.rows > li {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+}
+.rows button.row {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 8px;
+  background: none;
+  font-weight: 400;
+  text-align: left;
+}
+.rows button.row:hover {
+  background: var(--soft);
+}
+.rows a.out {
+  flex: none;
+  padding: 6px;
+  border-radius: var(--radius);
+  color: var(--muted);
+}
+.rows a.out:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+/* An agent's letter on its colour, the one the app gives it. */
+.tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--idle);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* What someone said. */
+.said {
+  padding: 9px 12px;
+  border-radius: var(--panel-radius);
+  background: var(--soft);
+  scroll-margin: 12px;
+}
+.said.asks {
+  background: var(--ask-tint);
+}
+.said.mine {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.said.flash {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.said .who {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.said.asks .who {
+  color: var(--ask);
+}
+/* Out of sight, not out of the tab order: the keyboard reaches it too. */
+.said .reply {
+  opacity: 0;
+}
+.said:hover .reply,
+.said .reply:focus-visible {
+  opacity: 1;
+}
+
+/* A page of its own, with its content on a sheet. */
+body.sheet {
+  background: var(--soft);
 }

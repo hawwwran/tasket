@@ -1,6 +1,7 @@
 // Calls to the Tasket server. Only the service worker imports this: it holds the token.
 
 import type { ApiError } from "@/api/ApiError";
+import type { Inbox } from "@/api/Inbox";
 import type { PairReply } from "@/api/PairReply";
 import type { PairRequest } from "@/api/PairRequest";
 
@@ -28,6 +29,34 @@ export async function call<T>(
   return (await response.json()) as T;
 }
 
+/**
+ * What waits for the user, on a page or anywhere. The extension updates apart from the
+ * server, and a server from before the inbox (0.1.1) answers 404: nothing waits there.
+ */
+export async function inbox(connection: Connection, page?: string): Promise<Inbox> {
+  const query = page === undefined ? "" : `?page=${encodeURIComponent(page)}`;
+  try {
+    return await call<Inbox>(connection, "GET", `/inbox${query}`);
+  } catch (error) {
+    if (error instanceof Refused && error.status === 404) return { questions: [], unseen: [] };
+    throw error;
+  }
+}
+
+/** An attachment's image as a data URL, for a page of the extension to show. */
+export async function image(connection: Connection, id: number): Promise<string> {
+  const headers = { Authorization: `Bearer ${connection.token}` };
+  const response = await send(connection.port, `/attachments/${id}`, { method: "GET", headers });
+  const blob = await response.blob();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  // In pieces: a call takes only so many arguments.
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return `data:${blob.type};base64,${btoa(binary)}`;
+}
+
 /** Trades the code `tasket pair` shows for a token of the extension's own. */
 export async function pair(port: number, code: string): Promise<Connection> {
   const request: PairRequest = { code };
@@ -49,7 +78,17 @@ async function send(port: number, path: string, init: RequestInit): Promise<Resp
   }
   if (!response.ok) {
     const failure = (await response.json().catch(() => null)) as ApiError | null;
-    throw new Error(failure?.error ?? `Tasket answered ${response.status}.`);
+    throw new Refused(failure?.error ?? `Tasket answered ${response.status}.`, response.status);
   }
   return response;
+}
+
+/** The server answered, and not with what was asked for. */
+class Refused extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
 }

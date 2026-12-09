@@ -11,6 +11,15 @@ void ask({ type: "status" }).then(render, (error: unknown) =>
   show(app, h("p", { className: "error" }, errorText(error))),
 );
 
+function heading(text: string): HTMLElement {
+  return h(
+    "div",
+    { className: "line" },
+    h("img", { className: "logo", src: "/icon/48.png", alt: "" }),
+    h("h1", {}, text),
+  );
+}
+
 function render(status: Status): void {
   if (status.paired) {
     const forget = h("button", { textContent: "Forget this pairing" });
@@ -25,15 +34,21 @@ function render(status: Status): void {
     });
     show(
       app,
-      h("h1", {}, "Tasket"),
-      h("p", { id: "paired" }, `Paired with Tasket on port ${status.port}.`),
+      heading("Tasket"),
+      h(
+        "p",
+        { className: "line" },
+        h("span", { className: "chip done" }, "paired"),
+        h("span", { id: "paired" }, `Paired with Tasket on port ${status.port}.`),
+      ),
       h(
         "p",
         { className: "muted" },
-        "To revoke the token on the server too, run tasket pair --list, then " +
+        "Forgetting drops this browser's token. The app's Integrations lists the paired " +
+          "browsers; to drop the token on the server too, run tasket pair --list, then " +
           "tasket pair --remove ID.",
       ),
-      forget,
+      h("div", {}, forget),
       problem,
     );
     return;
@@ -52,18 +67,16 @@ function render(status: Status): void {
     autocomplete: "off",
     required: true,
   });
-  const pair = h("button", { className: "primary", type: "submit", textContent: "Pair" });
-  const problem = h("p", { className: "error", hidden: true });
+  const pair = h("button", { className: "primary wide all", type: "submit", textContent: "Pair" });
+  const problem = h("p", { className: "error all", hidden: true });
   const form = h(
     "form",
     {},
-    h("label", {}, "Port", port),
-    h("label", {}, "Code", code),
+    h("label", { className: "field" }, h("span", {}, "Port"), port),
+    h("label", { className: "field" }, h("span", {}, "Code"), code),
     pair,
     problem,
   );
-  form.style.display = "grid";
-  form.style.gap = "10px";
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     pair.disabled = true;
@@ -77,12 +90,13 @@ function render(status: Status): void {
   });
   show(
     app,
-    h("h1", {}, "Pair with Tasket"),
+    heading("Pair with Tasket"),
     h(
       "p",
       { className: "muted" },
-      "In the Tasket app, open Integrations and click Pair under Browser extension, or run " +
-        "tasket pair in a terminal. Then type the port and code it shows.",
+      "In the Tasket app, open Integrations and click Pair under Browser extension, or run ",
+      h("kbd", {}, "tasket pair"),
+      " in a terminal. Then type the port and the code it shows.",
     ),
     form,
   );

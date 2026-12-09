@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tasket</title>
+    <link rel="stylesheet" href="~/assets/page.css" />
+    <style>
+      html, body { height: 100%; }
+      #app { display: flex; flex-direction: column; height: 100%; min-width: 280px; }
+      .logo { width: 20px; height: 20px; }
+      .section.bar { padding-top: 10px; padding-bottom: 10px; }
+      .scroll { flex: 1; overflow-y: auto; }
+      .title { font-size: 17px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+      .title .id { color: var(--muted); font-weight: 400; }
+      .captured { padding: 9px 12px; border-radius: var(--panel-radius); background: var(--soft); }
+      .captured a { color: var(--accent-ink); overflow-wrap: anywhere; }
+      .shot { display: block; max-width: 100%; border: 1px solid var(--line);
+        border-radius: var(--panel-radius); }
+      .said a { color: var(--accent-ink); }
+      .box { padding: 10px 12px; border: 1px solid var(--line);
+        border-radius: var(--panel-radius); }
+      .box:focus-within { border-color: var(--accent); }
+      .box textarea { padding: 0; border: 0; min-height: 44px; max-height: 200px;
+        font-size: 14px; }
+      .empty { padding: 28px 14px; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <main id="app"><p class="section muted">Loading...</p></main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

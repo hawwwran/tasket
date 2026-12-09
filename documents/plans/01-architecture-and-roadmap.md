@@ -404,10 +404,10 @@ user's reply, newest last.
 
 | Table | Fields |
 |---|---|
-| `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps |
-| `comments` | id, task, author (user or agent), body, kind (`note`, `question`, `answer`), created |
+| `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps, kind (`task`, or `question` for a question of its own), anchor (JSON: the page and element a question of its own is about), seen_comment and handed_comment (the last comment the user has seen, and the last handed to its agent) |
+| `comments` | id (shown as c31), task, author (user or agent), body, kind (`note`, `question`, `answer`), created, reply_to (an earlier comment of the same task), anchor (JSON: the page and element a question is about, when not the task's own) |
 | `attachments` | id, task (none until a task takes the upload), mime type, size, created; the file is `attachments/<id>.<ext>` |
-| `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), last_seen, created, ended |
+| `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), news_handed (the stops in a row that handed it news), last_seen, created, ended |
 | `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
 | `projects` | name (the key: what tasks and agents carry, their git root's directory name), URL prefixes (origins with an optional path; each belongs to one project), created |
 | `events` | id, time, kind, payload: feeds the SSE stream with `Last-Event-ID` resume, and the history |
@@ -431,6 +431,11 @@ Either way the task stays with the same agent. The server moves a task to the fr
 agent's queue on every change from `blocked` to `queued`, whoever makes it, so the
 agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
 
+A **question of its own** (Phase 7) belongs to no task: `create` with `question: true`
+files it as a task of kind `question`, `blocked` from the start, its body being the
+question and its asker the assignee. The user's answer closes it as `done` and reaches the
+agent as news. No agent can close one, and the user can dismiss it unanswered.
+
 ## 8. Interfaces
 
 ### REST (JSON, bearer token)
@@ -438,8 +443,11 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
 - `GET /health`
 - `GET, POST /tasks` (`?page=` gives the tasks filed from a page, its query aside, and its
   fragment unless that is a hash route like `#/orders`); `GET, PATCH /tasks/{id}`;
-  `POST /tasks/{id}/comments`; `POST /tasks/{id}/complete`; `POST /tasks/next` (claim the
-  next task for the calling agent)
+  `POST /tasks/{id}/comments` (with `reply_to`, and `page` and `element` for a question
+  about an element); `POST /tasks/{id}/complete`; `POST /tasks/next` (claim the next task
+  for the calling agent); `POST /tasks/{id}/seen` (the user has read its comments)
+- `GET /inbox`: the open questions and the tasks with comments the user has not seen;
+  `?page=` keeps the questions about that page
 - `POST /attachments` (the image as the body: PNG, JPEG or WebP, told from its bytes, at
   most 3 MiB and 2000 px on a side, as Claude's API takes no more once a request holds
   over 20 images; a task takes up to four, 4 MiB together, with `attachments` in
@@ -450,7 +458,8 @@ agent's next claim (Stop hook, wake or `next`) returns it with the discussion.
   `GET /agents/by-process` (pid, start time and spawn-time session key: the agent of that
   process's current session)
 - `POST /agents/{id}/prompt`, `/stop` and `/end`, for the hooks: a prompt arrived, the
-  turn ended (the answer may hand over the next task), the session ended
+  turn ended (the answer may hand over news and the next task), the session ended;
+  `POST /agents/{id}/news` takes the news that waits for the agent
 - `POST /pair` (no token; section 4); `POST /pair/codes`; `GET /pairings`;
   `DELETE /pairings/{id}`
 - `GET, POST /projects` (`?url=` gives the project the page belongs to);
@@ -475,9 +484,9 @@ because every tool costs context in every session.
 | `next` | Claims the next task for the caller, answered questions first; says when there is none or the queue is paused. `user_asked: true` claims despite a pause; `task` claims that one task |
 | `tasks` | Lists tasks (mine, project, status) |
 | `task` | One task with comments and context; the screenshot as image content |
-| `create` | Enqueues a task for itself, another agent by name, or a project |
+| `create` | Enqueues a task for itself, another agent by name, or a project. `question: true` asks the user a question of its own, with `page` and `element` when it is about one |
 | `update` | Title, body, done-when, status (not `blocked`), assignee, position |
-| `comment` | Adds a comment. `question: true` puts the task on hold for the user; `answer: true` records the user's answer and requeues it (section 7) |
+| `comment` | Adds a comment, with `reply_to` when it answers another (`c31`). `question: true` puts the task on hold for the user, with `page` and `element` when it is about an element; `answer: true` records the user's answer and requeues it (section 7) |
 | `complete` | Marks done with a one-line summary |
 | `agents` | Who is online, with notes |
 
@@ -487,7 +496,8 @@ needs field X" for the agent in the backend repo.
 ### CLI
 
 - **For the user:** `tasket serve`, `tasket add "..." [--to Paul | --project .]`,
-  `tasket ls`, `tasket show 14`, `tasket comment 14 "..."`, `tasket agents`,
+  `tasket ls`, `tasket show 14`, `tasket comment 14 [--reply-to c31] "..."`,
+  `tasket questions`, `tasket agents`,
   `tasket pause|resume Paul`, `tasket auto Paul <scope>`, `tasket open`, `tasket pair`,
   `tasket service install|uninstall`.
 - **For integrations:** `tasket mcp`, `tasket hook <event> [--client codex]`,
@@ -510,7 +520,12 @@ needs field X" for the agent in the backend repo.
      this origin come first, then "project pool" and "backlog". A paused agent is marked;
      tasks filed for it wait in its queue;
    - a *Pick element* button;
-   - the recent tasks for this page, with their status.
+   - the questions agents wait on the user for, whatever page they are about;
+   - the tasks of this page, the open ones first, with their status and a mark for
+     comments not read yet;
+   - the switch for this site's pins and notes, and one that hides them on every site.
+
+   The icon counts the questions and the tasks with comments not read yet.
 
    Extension shortcuts are handled by the browser, so they also work on GNOME Wayland.
 2. **Pick.** An overlay in a shadow root, so page CSS does not leak in. Hover highlights the
@@ -519,8 +534,14 @@ needs field X" for the agent in the backend repo.
    picks a region of the page for the screenshot (Phase 5).
 3. **File.** A comment box opens next to the element with the agent preselected. Ctrl+Enter
    files the task.
-4. **Pins.** Switched on per site in the panel, the open tasks filed from a page show on it
-   as badges by their elements, and follow the tasks' status (Phase 5).
+4. **Pins and notes.** Switched on per site in the panel, the open tasks filed from a page
+   show on it as badges by their elements, and follow the tasks' status (Phase 5). An
+   agent's question about an element shows as a note beside it, in place of its task's
+   badge (Phase 7). Both let clicks through to the page; with Alt held, a click opens the
+   task in the side panel.
+5. **Side panel.** A task with its state, what was picked, its screenshot and its
+   discussion, and a box to answer or reply in; with no task chosen, the questions and the
+   tasks with news (Phase 7).
 
 ### Captured context
 
@@ -595,14 +616,32 @@ app.
 `tasket-app` is a client of the server like any other. It reads the token from the data dir
 and follows `/events` in a subscription, so every view updates live.
 
-- **Queue.** Tasks grouped by agent, with filters for status, agent and project. Questions
-  waiting for the user are listed first. A quick-add box at the top with the agent picker.
-  Reorder with Alt+Up/Down or the move buttons; reassign from a menu. Flagged for
-  reassignment: open tasks whose agent has ended, and a task still `in_progress` whose
-  agent has gone idle, for example when it never called `complete`.
+- **Two layouts**, switched in the window or with `l`, and remembered in `app.json` in the
+  data dir. Both draw the same state with the same components; each has a light and a dark
+  set of design tokens (`theme.rs`), and no view names a colour of its own. The fonts ship
+  in the binary (Roboto, Roboto Condensed and Roboto Mono under Apache 2.0, and an icon
+  font of Tasket's own), because a Flatpak sees only some of the host's. No font under the
+  OFL: its terms do not sit with the AGPL's, as the user decided on 2026-12-08. The
+  extension's pages load the same Roboto, cut down by `extension/scripts/fonts.py`, and
+  take the Lanes tokens (`extension/src/assets/tokens.css`). The mockups both layouts came
+  from are in `documents/design/mockups`.
+  - **Lanes**, the default. A rail lists the lanes: Needs you, All tasks, each agent with
+    what it is doing, each project's pool and the backlog, with Integrations at its foot.
+    The lane's tasks fill the middle, and a task opens beside its list from a window
+    width of 1080, in its place below that. An agent's lane also holds what the Agents
+    view does: pause or resume, rename, the auto-take scope, forget.
+  - **Roll call.** A sentence per agent says what it is doing. An agent's question shows
+    where the agent stands and is answered in place. Unassigned tasks and what was done
+    in the last day follow. A task opens as a page, and Done, Agents and Setup are tabs.
+- **Queue.** Tasks grouped by who they are for. Questions waiting for the user are listed
+  first in All tasks, and stay with their agent in its own lane and on the roll. A
+  quick-add line at the top says who the task is for. Reorder with Alt+Up/Down or the
+  move buttons; reassign from a menu. Flagged for reassignment: open tasks whose agent
+  has ended, and a task still `in_progress` whose agent has gone idle, for example when
+  it never called `complete`. Closed tasks are a list of their own.
 - **Task.** The user's comment (markdown), the captured context with the screenshot, the
   discussion with an input, status and assignee. On a `blocked` task the input answers the
-  agent's question.
+  agent's question. A click on a task opens it.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
@@ -642,7 +681,8 @@ and follows `/events` in a subscription, so every view updates live.
     found, its part of Install is off and the view says why. The banner only covers
     clients that are present, so a Claude-only user hears nothing about Codex.
 - **Keyboard first:** j/k to move, Enter to open, n for a new task, c to comment, a to
-  assign, p to pause or resume the agent, Esc back.
+  assign, p to pause or resume the agent, l for the other layout, Esc back. With a task
+  beside its list, j/k still move in the list and the task follows.
 - **Notifications** come from the server (notify-rust), so a task done or an agent's
   question shows even with the window closed. Clicking a notification opens the task when
   the platform supports actions.
@@ -1535,6 +1575,67 @@ element, follows its state, finds the agent's question as a note on the element 
 it in the side panel; the agent carries on, comments and finishes; the user reads and
 answers its comments there. A question Claude asks at the end of a turn shows in Chrome, and
 the answer given there carries the session on.
+
+### Phase 7 results
+
+Steps 1 to 4 were built on 2026-12-08; step 5 and the live half of the spikes are open.
+
+- **Server, MCP, CLI, app** (steps 1 and 2). Migration 7 adds `comments.reply_to` and
+  `anchor`, `tasks.kind`, `anchor`, `seen_comment` and `handed_comment`, and
+  `agents.news_handed`. News is in `tasket-core/src/news.rs`: the user's comments past
+  `handed_comment` on the agent's tasks in progress and on its questions. It goes out at
+  the Stop hook, with `next` before the claim, and through the wake; after six stops in a
+  row that handed only news, the next stop hands none, so two sides answering each other
+  end. The count starts again at the user's prompt and at any tool call of the agent's,
+  as Claude Code's own does, and a stop that hands a task hands the news with it.
+- Old bridges and watchers keep working with the new server: `Claim` has no new variant,
+  news has a call of its own (`POST /agents/{id}/news`), and every new field has a default.
+  A new bridge takes a failing news call from an older server as no news.
+- **The extension** (steps 3 and 4). The toolbar panel, the side panel, the toolbar count
+  (an alarm every half minute, and at once after a comment or a seen mark), notes beside
+  their elements, and the switch and Alt+Shift+H that hide pins and notes on every site.
+  `e2e/browser.spec.ts` covers them; `e2e/shots.spec.ts` draws every surface.
+
+Where it differs from the plan above:
+
+- A question of its own is `done` at the user's answer, not when the answer is handed
+  over: the answer still reaches its agent as news, and the user's list is clear at once.
+- A comment the user made before the agent closed the task it had claimed is news too:
+  the agent may finish in the turn the comment came in. A comment after that stays a
+  comment.
+- A question of its own stays with the agent that asked it: `update` and the app refuse to
+  give it to another, who would get an answer to a question it never asked. Only the
+  user's answer closes it; an agent's `comment` with `answer` is refused.
+- The extension updates apart from the server, so it takes a server without `/inbox`
+  (0.1.1) as one where nothing waits: the panel and the pins keep working there.
+- The side panel asks the service worker every two seconds while it is in view instead of
+  following `/events`: only the service worker holds the token.
+- Pins and notes name Roboto and fall back to the system's sans-serif. A shadow root
+  cannot register a font, and making the font files reachable from pages would let every
+  page see that the extension is installed.
+- The modifier is Alt. On this machine GNOME moves windows with Super, so Alt reaches the
+  page; other desktops are spike 7.4's to check.
+
+Not verified by hand yet, only in the headless e2e run, where the side panel is opened as
+a page of its own:
+
+- `sidePanel.open` from a click that reaches the background as a message (spike 7.4). The
+  background calls it before anything is awaited, as Chrome's documentation asks.
+  Firefox's `sidebarAction.open` wants a user's gesture too and may refuse one that comes
+  as a message; a refusal is not shown. It is checked with the rest of Firefox, in Phase 6.
+- Whether a wake line reaches a session that waits on a question as a prompt (spike 7.3).
+  If it does, the UserPromptSubmit hook takes the line for the user's prompt until step 5
+  tells the two apart: a session that waited on a question in the terminal and is woken
+  for news counts as busy, and its `next` claims a queued task with the news.
+
+Open: step 5 (Claude's chat questions, the choice dialog, the terminal's waits) with
+spikes 7.1 to 7.3, which need live Claude Code sessions.
+
+**A build of this phase cannot be put on a machine that runs the released 0.1.1.** The
+Flatpak app puts its own `tasket` in the data dir whenever the bytes differ
+(`host.rs`, `provide`), at each start. It would replace a newer `tasket` with 0.1.1's,
+which refuses a database that migration 7 has touched. The phase reaches a machine with
+the release that carries it; before that it runs on a data dir and a port of its own.
 
 ### Phase 6: extended support
 
