@@ -352,10 +352,63 @@ kbd {
   font-weight: 700;
 }
 
+/* A discussion as a chat: an agent's turns on the left beside its tile, the user's on the
+   right, a run from one speaker under one name. */
+.chat {
+  display: grid;
+  gap: 4px;
+}
+.turn {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.turn.mine {
+  justify-content: flex-end;
+}
+.turn.first:not(:first-child) {
+  margin-top: 6px;
+}
+.turn .tile.none {
+  visibility: hidden;
+}
+.turn .run {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  min-width: 0;
+  max-width: 80%;
+}
+.turn.mine .run {
+  justify-items: end;
+}
+.turn .who {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+/* The agent's colour, as the app mixes its name and its bubble from it (theme.rs, HUES). */
+.turn.hued .who {
+  color: var(--hue);
+}
+.turn.hued .said:not(.asks) {
+  background: color-mix(in srgb, var(--hue) 10%, var(--paper));
+}
+@media (prefers-color-scheme: dark) {
+  .turn.hued .who {
+    color: color-mix(in srgb, var(--hue) 55%, white);
+  }
+  .turn.hued .said:not(.asks) {
+    background: color-mix(in srgb, var(--hue) 18%, var(--paper));
+  }
+}
+
 /* What someone said. */
 .said {
-  padding: 9px 12px;
+  min-width: 0;
+  padding: 8px 12px;
   border-radius: var(--panel-radius);
+  border-top-left-radius: 4px;
   background: var(--soft);
   scroll-margin: 12px;
 }
@@ -363,19 +416,27 @@ kbd {
   background: var(--ask-tint);
 }
 .said.mine {
+  border-top-left-radius: var(--panel-radius);
+  border-bottom-right-radius: 4px;
+}
+.said.mine:not(.asks) {
   background: none;
   box-shadow: inset 0 0 0 1px var(--line);
 }
-.said.flash {
+/* Over the user's own outline too. */
+.chat .said.flash {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-.said .who {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--muted);
+.said .about {
+  gap: 6px;
+  flex-wrap: wrap;
 }
-.said.asks .who {
+.said.asks .what {
+  font-weight: 700;
   color: var(--ask);
+}
+.said .what {
+  color: var(--muted);
 }
 /* Out of sight, not out of the tab order: the keyboard reaches it too. */
 .said .reply {
@@ -384,6 +445,25 @@ kbd {
 .said:hover .reply,
 .said .reply:focus-visible {
   opacity: 1;
+}
+/* The agent's summary of the task, under nobody's name. */
+.chat .result {
+  padding: 8px 12px;
+  border-radius: var(--panel-radius);
+  background: var(--soft);
+}
+/* A line across the chat, as where the user's comment reopened the task. */
+.mark {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+}
+.mark::before,
+.mark::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
 }
 
 /* A page of its own, with its content on a sheet. */

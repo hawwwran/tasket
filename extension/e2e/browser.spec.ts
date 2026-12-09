@@ -109,7 +109,8 @@ test("a question about an element shows beside it and is answered in the side pa
   await expect(panel.locator(".title")).toHaveText(`#${filed.id} Remove the dots from the button`);
   await expect(panel.locator(".chip.ask")).toHaveText("question for you");
   const asked = panel.locator(".said.asks");
-  await expect(asked).toContainText(`${agent.name} asks`);
+  await expect(panel.locator(".turn", { has: asked }).locator(".who")).toHaveText(agent.name);
+  await expect(asked.locator(".what")).toHaveText("question");
   await expect(asked).toContainText(question);
   const { comments } = await api("GET", `/tasks/${filed.id}`);
   await expect(asked.locator(".mono")).toHaveText(`c${comments[0].id}`);
@@ -120,8 +121,9 @@ test("a question about an element shows beside it and is answered in the side pa
   await expect(panel.getByText(`Replying to c${comments[0].id}`)).toBeVisible();
   await panel.getByPlaceholder("Your answer").fill(`Both. See c${comments[0].id}.`);
   await panel.getByRole("button", { name: "Answer" }).click();
-  await expect(panel.locator(".said.mine")).toContainText(`You answered to c${comments[0].id}`);
-  await expect(panel.locator(".said.mine a")).toHaveText(`c${comments[0].id}`);
+  const answered = panel.locator(".said.mine:not(.opening)");
+  await expect(answered.locator(".what")).toHaveText(`answer to c${comments[0].id}`);
+  await expect(answered.locator("a")).toHaveText(`c${comments[0].id}`);
   const after = await api("GET", `/tasks/${filed.id}`);
   expect(after.task.status).toBe("queued");
   expect(after.comments[1]).toMatchObject({ kind: "answer", reply_to: comments[0].id });
@@ -190,7 +192,7 @@ test("a question of its own and a new comment wait in the panels until seen", as
   await expect.poll(async () => (await api("GET", `/tasks/${task.id}`)).task.new_comments).toBe(0);
   await panel.getByPlaceholder(`A comment for ${agent.name}`).fill("Keep the older one.");
   await panel.keyboard.press("Control+Enter");
-  await expect(panel.locator(".said.mine")).toContainText("Keep the older one.");
+  await expect(panel.locator(".said.mine:not(.opening)")).toContainText("Keep the older one.");
 
   // The question of its own is done with its answer.
   await panel.getByRole("button", { name: "All" }).click();
@@ -260,7 +262,11 @@ test("the toolbar panel lists the page's open tasks and the side panel every tas
   await words.fill("Revert the change.");
   await panel.keyboard.press("Control+Enter");
   await expect(panel.getByText("reopened", { exact: true })).toBeVisible();
+  // The result stays in the chat, with a line where the comment reopened the task.
   await expect(panel.getByRole("heading", { name: "Earlier result" })).toBeVisible();
+  await expect(panel.locator(".chat .result")).toContainText("Made it green");
+  await expect(panel.locator(".mark")).toHaveText("Reopened by your comment");
+  await expect(panel.locator(".chat > :last-child")).toContainText("Revert the change.");
   const reopened = (await api("GET", `/tasks/${done.id}`)).task;
   expect(reopened.status).toBe("queued");
   expect(reopened.result).toBe("Made it green");

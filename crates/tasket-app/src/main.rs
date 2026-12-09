@@ -4,6 +4,7 @@
 
 mod agents;
 mod app;
+mod chat;
 mod host;
 mod integrations;
 mod lanes;

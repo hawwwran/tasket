@@ -396,7 +396,8 @@ fn a_click_on_a_task_opens_it_beside_its_list() {
         "src/cart/SaveButton.tsx:12:5",
         "SaveButton in CartPage",
         "#cancel",
-        "Paul asks",
+        "Filed 20 min ago",
+        "c1",
         "There are two Save buttons on that page. Which one?",
         "Mark done",
     ] {
@@ -1388,17 +1389,14 @@ fn a_question_of_its_own_is_dismissed_not_done() {
 }
 
 #[test]
-fn a_task_reopened_by_a_comment_says_so_and_keeps_the_earlier_result() {
+fn a_task_reopened_by_a_comment_keeps_the_earlier_result_and_shows_where_it_was_reopened() {
     let mut app = loaded();
     let mut task = detail().task;
     task.status = TaskStatus::Done;
     task.result = Some("Took the dots out".into());
     task.finished_at = Some(now() - 60_000);
-    // The pane draws the task the events keep up to date.
-    let changed = |app: &mut App, id: i64, task: &Task| {
-        let change = Change::Task {
-            task: Box::new(task.clone()),
-        };
+    // The pane draws the task and the comments the events keep up to date.
+    let changed = |app: &mut App, id: i64, change: Change| {
         let event = Event {
             id,
             at: now(),
@@ -1406,17 +1404,40 @@ fn a_task_reopened_by_a_comment_says_so_and_keeps_the_earlier_result() {
         };
         let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(event))));
     };
-    changed(&mut app, 1, &task);
+    let of = |task: &Task| Change::Task {
+        task: Box::new(task.clone()),
+    };
+    changed(&mut app, 1, of(&task));
     open(&mut app, 14);
     let mut ui = screen(&app);
     assert!(ui.find("Result").is_ok());
     assert!(ui.find("Earlier result").is_err());
+    assert!(ui.find("Reopened by your comment").is_err());
     drop(ui);
 
     task.status = TaskStatus::Queued;
-    changed(&mut app, 2, &task);
+    changed(&mut app, 2, of(&task));
+    let comment = Comment {
+        id: 2,
+        task: 14,
+        author: Author::User,
+        body: "Put one dot back.".into(),
+        kind: CommentKind::Note,
+        created_at: now(),
+        reply_to: None,
+        anchor: None,
+    };
+    changed(&mut app, 3, Change::Comment { comment });
     let mut ui = screen(&app);
-    for text in ["reopened", "Earlier result", "Took the dots out"] {
+    for text in [
+        "reopened",
+        "Earlier result",
+        "Took the dots out",
+        "Reopened by your comment",
+        "Put one dot back.",
+    ] {
         assert!(ui.find(text).is_ok(), "{text} is not on the view");
     }
+    drop(ui);
+    keep(&app, "lanes-task-reopened");
 }

@@ -1,11 +1,12 @@
 // The side panel (plan, Phase 7): a task beside the page it is about, with its state, its
-// discussion and a box to answer in. With no task chosen it lists what waits for the
+// discussion as a chat and a box to answer in. With no task chosen it lists what waits for the
 // user and every open task, and the latest closed ones on request. The toolbar panel and
 // a click on a pin or note choose the task; the panel follows it while it is in view. A
 // toolbar above starts the picker on the page in view, and a task's selector outlines its
 // element there.
 
 import { browser } from "#imports";
+import type { Author } from "@/api/Author";
 import type { Comment } from "@/api/Comment";
 import type { Inbox } from "@/api/Inbox";
 import type { TaskDetail } from "@/api/TaskDetail";
@@ -14,7 +15,7 @@ import { icon } from "@/lib/icons";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
 import { ask, errorText, type AllTasks } from "@/lib/messages";
 import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
-import { CHIP, reopened, statusWord } from "@/lib/status";
+import { CHIP, hue, reopened, statusWord } from "@/lib/status";
 import { ago } from "@/lib/time";
 
 const EVERY = 2000;
@@ -329,14 +330,13 @@ class TaskView implements View {
     this.shown = stamp;
     const kept = this.about.scrollTop;
     const atEnd = this.about.scrollHeight - kept - this.about.clientHeight < 40;
-    show(this.about, this.story(detail), this.discussion(comments));
+    show(this.about, this.story(task), this.chat(detail));
     // A new comment comes into view unless the user reads further up.
     this.about.scrollTop = first || atEnd ? this.about.scrollHeight : kept;
   }
 
-  /** The task: what it is, where it stands, what the user wrote and picked. */
-  private story(detail: TaskDetail): HTMLElement {
-    const { task, attachments } = detail;
+  /** The task: what it is and where it stands. */
+  private story(task: TaskDetail["task"]): HTMLElement {
     const own = task.kind === "question";
     const who = task.assignee_name;
     const standing = h("div", { className: "line" }, statusChip(task, own));
@@ -344,7 +344,7 @@ class TaskView implements View {
     standing.append(
       h("span", { className: "muted small" }, `${own ? "asked" : "filed"} ${ago(task.created_at)}`),
     );
-    const story = h(
+    return h(
       "section",
       { className: "section stack" },
       h(
@@ -355,11 +355,18 @@ class TaskView implements View {
       ),
       standing,
     );
+  }
+
+  /** What the user wrote and picked: the task as its filer's first message. */
+  private opening(detail: TaskDetail): HTMLElement | null {
+    const { task, attachments } = detail;
+    const own = task.kind === "question";
+    const said = h("div", { className: "said opening stack" });
     // A task's title is its body's first line unless the user gave one.
     if (own || task.body.trim() !== task.title) {
-      story.append(h("p", { className: "words lead" }, task.body.trim()));
+      said.append(h("p", { className: "words lead" }, task.body.trim()));
     }
-    if (task.done_when) story.append(fact("Done when", task.done_when));
+    if (task.done_when) said.append(fact("Done when", task.done_when));
     const anchor = task.anchor;
     const capture = task.context;
     if (capture || anchor) {
@@ -371,7 +378,7 @@ class TaskView implements View {
         h("a", { href: page, target: "_blank", rel: "noreferrer" }, capture?.page.title || page),
       );
       if (element) captured.append(elementLine(element));
-      story.append(captured);
+      said.append(captured);
     }
     for (const attachment of attachments) {
       const shot = h("img", { className: "shot", alt: "The screenshot filed with the task" });
@@ -384,43 +391,87 @@ class TaskView implements View {
             this.images.set(attachment.id, data);
             shot.src = data;
           },
-          () => shot.remove(),
+          () => shot.replaceWith(h("span", { className: "muted small" }, "No screenshot")),
         );
       }
-      story.append(shot);
+      said.append(shot);
     }
-    if (task.result) story.append(fact(reopened(task) ? "Earlier result" : "Result", task.result));
-    return story;
+    return said.childElementCount > 0 ? said : null;
   }
 
-  private discussion(comments: Comment[]): HTMLElement {
-    const list = h("section", { className: "section stack" }, h("h2", {}, "Discussion"));
-    if (comments.length === 0) {
-      list.append(h("p", { className: "muted" }, "Nothing said yet."));
+  /**
+   * The discussion as a chat (plan, Phase 7b): an agent's messages on the left beside its
+   * tile, the user's on the right, a run from one speaker under one name. The task's
+   * result stands where the task was finished, and a line where a comment reopened it.
+   */
+  private chat(detail: TaskDetail): HTMLElement {
+    const { task, comments } = detail;
+    const list = h("section", { className: "section chat" });
+    let last: string | null = null;
+    const say = (author: Author, said: HTMLElement): void => {
+      const who = author.kind === "agent" ? `${author.id}:${author.name}` : "";
+      list.append(turn(author, who !== last, said));
+      last = who;
+    };
+    const opening = this.opening(detail);
+    if (opening) {
+      if (task.kind === "question") opening.classList.add("asks");
+      say(task.created_by, opening);
     }
+    // The task holds only its last summary, and not who wrote it or when, so it stands in
+    // the chat as the task's result, under nobody's name, until `complete` files each
+    // summary as a comment (Phase 7b, step 2).
+    const label = reopened(task) ? "Earlier result" : "Result";
+    let summary = task.result ? h("div", { className: "result" }, fact(label, task.result)) : null;
+    const result = (): void => {
+      if (!summary) return;
+      list.append(summary);
+      summary = null;
+      last = null;
+    };
+    let reopens = reopened(task);
     const ids = new Set(comments.map((comment) => comment.id));
     for (const comment of comments) {
-      const mine = comment.author.kind === "user";
-      const reply = h("button", { className: "ghost small reply", textContent: "Reply" });
-      reply.addEventListener("click", () => this.answer(comment.id));
-      const said = h(
-        "div",
-        { className: `said ${comment.kind === "question" ? "asks" : mine ? "mine" : ""}` },
-        h(
-          "div",
-          { className: "line" },
-          h("span", { className: "mono muted" }, `c${comment.id}`),
-          h("span", { className: "who" }, spoke(comment)),
-          h("span", { className: "muted small grow" }, ago(comment.created_at)),
-          this.fresh.has(comment.id) && h("span", { className: "chip work" }, "new"),
-          reply,
-        ),
-        h("div", { className: "words lead" }, ...mentions(comment.body.trim(), ids)),
-      );
-      said.id = `c${comment.id}`;
-      list.append(said);
+      if (task.finished_at !== null && comment.created_at > task.finished_at) {
+        result();
+        if (reopens && comment.author.kind === "user") {
+          list.append(h("p", { className: "mark muted small" }, "Reopened by your comment"));
+          last = null;
+          reopens = false;
+        }
+      }
+      say(comment.author, this.said(comment, ids));
+    }
+    result();
+    if (list.childElementCount === 0) {
+      list.append(h("p", { className: "muted" }, "Nothing said yet."));
     }
     return list;
+  }
+
+  /** A comment's words over its id, what it is, its age and the way to reply to it. */
+  private said(comment: Comment, ids: Set<number>): HTMLElement {
+    const reply = h("button", { className: "ghost small reply", textContent: "Reply" });
+    reply.addEventListener("click", () => this.answer(comment.id));
+    // A server from before replies sends none.
+    const to = comment.reply_to == null ? "" : ` to c${comment.reply_to}`;
+    const what = { question: `question${to}`, answer: `answer${to}`, note: to.trim() }[comment.kind];
+    const said = h(
+      "div",
+      { className: comment.kind === "question" ? "said asks" : "said" },
+      h("div", { className: "words lead" }, ...mentions(comment.body.trim(), ids)),
+      h(
+        "div",
+        { className: "line about" },
+        h("span", { className: "mono muted" }, `c${comment.id}`),
+        what && h("span", { className: "what small" }, what),
+        h("span", { className: "muted small" }, ago(comment.created_at)),
+        this.fresh.has(comment.id) && h("span", { className: "chip work" }, "new"),
+        reply,
+      ),
+    );
+    said.id = `c${comment.id}`;
+    return said;
   }
 
   /** The box answers this comment, until the user takes that back. */
@@ -503,18 +554,25 @@ function fact(name: string, said: string): HTMLElement {
   );
 }
 
-/** "Paul asks", "You answered to c31". */
-function spoke(comment: Comment): string {
-  const mine = comment.author.kind === "user";
-  const verbs = {
-    question: ["asks", "ask"],
-    answer: ["answers", "answered"],
-    note: ["says", "wrote"],
-  } as const;
-  const who = comment.author.kind === "agent" ? comment.author.name : "You";
-  // A server from before replies sends none.
-  const to = comment.reply_to == null ? "" : ` to c${comment.reply_to}`;
-  return `${who} ${verbs[comment.kind][mine ? 1 : 0]}${to}`;
+/** One message on its speaker's side. The first of a run carries the name, an agent's its tile. */
+function turn(author: Author, first: boolean, said: HTMLElement): HTMLElement {
+  const mine = author.kind === "user";
+  const column = h("div", { className: "run" });
+  if (first) column.append(h("span", { className: "who" }, mine ? "You" : author.name));
+  column.append(said);
+  const row = h("div", { className: `turn${mine ? " mine" : ""}${first ? " first" : ""}` });
+  if (author.kind === "agent") {
+    row.append(first ? tile(author.name, author.id) : h("span", { className: "tile none" }));
+    const color = hue(author.id);
+    if (color) {
+      row.classList.add("hued");
+      row.style.setProperty("--hue", color);
+    }
+  } else {
+    said.classList.add("mine");
+  }
+  row.append(column);
+  return row;
 }
 
 /** The text with each `c31` that names a comment of this task as a link to it. */

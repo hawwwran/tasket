@@ -1,7 +1,7 @@
 //! The task view (plan section 10, Task): the user's comment as markdown, the captured
-//! context with the screenshot, the discussion and a reply box, and who the task is for.
-//! Lanes shows it as a pane beside the list, Roll call as a page with the discussion as a
-//! conversation; both are made of the same parts.
+//! context with the screenshot, the discussion as a chat and a reply box, and who the task
+//! is for. Lanes shows it as a pane beside the list, where the task opens its own chat;
+//! Roll call as a page with the chat beside it. Both are made of the same parts.
 
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::Binding;
@@ -12,16 +12,17 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, CommentKind, MORE_SHOWN,
-    NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus,
+    AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, MORE_SHOWN, NewComment, Task,
+    TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
+use crate::chat;
 use crate::link;
 use crate::model::Model;
 use crate::queue;
 use crate::target::{self, Brief, Target};
-use crate::theme::{self, BOLD, Layout, MONO, T};
+use crate::theme::{self, Layout, MONO, T};
 use crate::ui::{self, Icon, SPACING, ago, caption, muted};
 
 const REPLY: &str = "reply";
@@ -317,12 +318,13 @@ impl State {
         }
         top = top.push(meta);
 
-        let mut body = Column::new().spacing(14).push(self.words(t));
+        // The task opens its chat, as what its filer said first.
+        let mut opening = Column::new().spacing(10).push(self.words(t));
         if let Some(done_when) = &task.done_when {
-            body = body.push(fact(t, "Done when", done_when));
+            opening = opening.push(fact(t, "Done when", done_when));
         }
         if let Some(captured) = captured(t, detail) {
-            body = body.push(
+            opening = opening.push(
                 container(captured)
                     .padding([10.0, 12.0])
                     .width(Length::Fill)
@@ -330,20 +332,23 @@ impl State {
             );
         }
         if let Some(shots) = self.shots(t) {
-            body = body.push(shots);
+            opening = opening.push(shots);
         }
-        if let Some(result) = &task.result {
-            body = body.push(fact(t, result_label(task), result));
-        }
-        body = body
-            .push(column![caption(t, "Discussion"), self.discussion(t, detail)].spacing(SPACING));
+        let filed = match task.kind {
+            TaskKind::Task => "Filed",
+            TaskKind::Question => "Asked",
+        };
+        opening = opening.push(muted(t, format!("{filed} {}", ago(task.created_at))));
+        let body = self.chat(t, task, detail, Some(opening.into()));
 
         let mut page = column![container(top).padding(Padding::from([14.0, 20.0]).bottom(12))];
         page = page.push(ui::hrule(t));
         if let Some(err) = &self.error {
             page = page.push(container(ui::alert(t, err.as_str(), t.danger)).padding([6.0, 20.0]));
         }
-        page.push(scrollable(body.padding([14.0, 20.0])).height(Length::Fill))
+        // The newest message is in view, as in the side panel.
+        let chat = scrollable(container(body).padding([14.0, 20.0])).anchor_bottom();
+        page.push(chat.height(Length::Fill))
             .push(container(self.reply_box(t, task)).padding(Padding::from([0.0, 20.0]).bottom(16)))
             .into()
     }
@@ -403,9 +408,6 @@ impl State {
                     .style(move |_| theme::fill(t.soft, t.panel_radius)),
             );
         }
-        if let Some(result) = &task.result {
-            story = story.push(fact(t, result_label(task), result));
-        }
         let mut actions = Row::new().spacing(SPACING);
         for (label, message) in status_actions(task) {
             actions = actions.push(small_button(t, label, message));
@@ -422,14 +424,17 @@ impl State {
             story = story.push(ui::alert(t, err.as_str(), t.danger));
         }
 
-        let talk = column![caption(t, "Conversation"), self.discussion(t, detail)].spacing(SPACING);
+        let talk =
+            column![caption(t, "Conversation"), self.chat(t, task, detail, None)].spacing(SPACING);
         let reply = self.reply_box(t, task);
         if wide {
             row![
                 scrollable(story.padding(Padding::ZERO.right(14).bottom(20))).width(Length::Fill),
                 column![
                     space().height(30),
-                    scrollable(talk.padding(Padding::ZERO.right(14))).height(Length::Fill),
+                    scrollable(talk.padding(Padding::ZERO.right(14)))
+                        .anchor_bottom()
+                        .height(Length::Fill),
                     reply
                 ]
                 .spacing(SPACING)
@@ -504,19 +509,16 @@ impl State {
         Some(shots.into())
     }
 
-    fn discussion<'a>(&'a self, t: T, detail: &'a TaskDetail) -> Element<'a, AppMessage> {
-        if detail.comments.is_empty() {
-            return muted(t, "Nothing said yet.").into();
-        }
-        let mut list = Column::new().spacing(SPACING);
-        for comment in &detail.comments {
-            let head = head(t, comment, self.fresh.contains(&comment.id));
-            list = list.push(match t.layout {
-                Layout::Lanes => note(t, comment, head),
-                Layout::RollCall => turn(t, comment, head),
-            });
-        }
-        list.into()
+    fn chat<'a>(
+        &'a self,
+        t: T,
+        task: &'a Task,
+        detail: &'a TaskDetail,
+        opening: Option<Element<'a, AppMessage>>,
+    ) -> Element<'a, AppMessage> {
+        chat::view(t, task, &detail.comments, &self.fresh, opening, |comment| {
+            AppMessage::Task(Message::ReplyTo(Some(comment)))
+        })
     }
 
     fn reply_box<'a>(&'a self, t: T, task: &Task) -> Element<'a, AppMessage> {
@@ -644,15 +646,6 @@ fn title<'a>(t: T, task: &'a Task) -> Element<'a, AppMessage> {
     ]
     .spacing(t.size.title / 3.0)
     .into()
-}
-
-/// What the agent summed up: of an earlier round while the task is reopened.
-fn result_label(task: &Task) -> &'static str {
-    if task.reopened() {
-        "Earlier result"
-    } else {
-        "Result"
-    }
 }
 
 /// "Paul's, waiting for your answer. Filed 20 min ago from Cart."
@@ -791,133 +784,6 @@ fn captured<'a>(t: T, detail: &'a TaskDetail) -> Option<Column<'a, AppMessage>> 
         lines = lines.push(line("Region", area, false));
     }
     Some(lines)
-}
-
-fn said(comment: &Comment) -> String {
-    let what = match (comment.kind, comment.author.is_user()) {
-        (CommentKind::Question, false) => "asks",
-        (CommentKind::Question, true) => "ask",
-        (CommentKind::Answer, false) => "answers",
-        (CommentKind::Answer, true) => "answered",
-        (CommentKind::Note, false) => "says",
-        (CommentKind::Note, true) => "wrote",
-    };
-    let who = if comment.author.is_user() {
-        "You"
-    } else {
-        comment.author.name()
-    };
-    match comment.reply_to {
-        Some(reply_to) => format!("{who} {what} to c{reply_to}"),
-        None => format!("{who} {what}"),
-    }
-}
-
-/// What stands over a comment: its id, who said it and when, and the way to reply to it.
-/// `fresh`: the user had not seen it when the task opened.
-fn head<'a>(t: T, comment: &'a Comment, fresh: bool) -> Head<'a> {
-    let mut left = row![
-        text(format!("c{}", comment.id))
-            .size(t.size.small)
-            .font(MONO)
-            .color(t.muted)
-    ]
-    .spacing(SPACING)
-    .align_y(Alignment::Center);
-    if fresh {
-        left = left.push(ui::chip(t, "new", ui::Chip::Work));
-    }
-    Head {
-        left,
-        when: muted(t, ago(comment.created_at)).into(),
-        reply: button(ui::small_label(t, "Reply").color(t.muted))
-            .padding([0.0, 4.0])
-            .style(t.ghost())
-            .on_press(AppMessage::Task(Message::ReplyTo(Some(comment.id))))
-            .into(),
-    }
-}
-
-struct Head<'a> {
-    left: Row<'a, AppMessage>,
-    when: Element<'a, AppMessage>,
-    reply: Element<'a, AppMessage>,
-}
-
-impl<'a> Head<'a> {
-    /// The line, with the speaker in `voice` after the id.
-    fn line(self, t: T, comment: &'a Comment, voice: iced::Color) -> Row<'a, AppMessage> {
-        self.left
-            .push(
-                text(said(comment))
-                    .size(t.size.small)
-                    .font(BOLD)
-                    .color(voice),
-            )
-            .push(self.when)
-            .push(space::horizontal())
-            .push(self.reply)
-    }
-}
-
-/// A comment in Lanes: a block, tinted when it is a question.
-fn note<'a>(t: T, comment: &'a Comment, head: Head<'a>) -> Element<'a, AppMessage> {
-    let asks = comment.kind == CommentKind::Question;
-    let (ground, voice) = if asks {
-        (t.ask_tint, t.ask)
-    } else {
-        (t.soft, t.muted)
-    };
-    container(
-        column![
-            head.line(t, comment, voice),
-            text(&comment.body).size(t.size.lead).color(t.ink),
-        ]
-        .spacing(2),
-    )
-    .padding([9.0, 12.0])
-    .width(Length::Fill)
-    .style(move |_| theme::fill(ground, t.panel_radius))
-    .into()
-}
-
-/// A comment in Roll call: an agent speaks from the left in its colour, the user from
-/// the right in an outline.
-fn turn<'a>(t: T, comment: &'a Comment, head: Head<'a>) -> Element<'a, AppMessage> {
-    let words = |voice| {
-        column![
-            head.line(t, comment, voice),
-            text(&comment.body).size(t.size.lead).color(t.ink),
-        ]
-        .spacing(1)
-    };
-    match &comment.author {
-        Author::Agent { id, name } => {
-            let hue = t.hue(*id);
-            row![
-                ui::tile(t, *id, name, 26.0, id.is_none()),
-                container(words(hue.ink))
-                    .padding([10.0, 14.0])
-                    .width(Length::Fill)
-                    .style(move |_| theme::fill(hue.tint, border::radius(14).top_left(4))),
-            ]
-            .spacing(10)
-            .into()
-        }
-        Author::User => row![
-            space().width(36),
-            container(words(t.muted))
-                .padding([10.0, 14.0])
-                .width(Length::Fill)
-                .style(move |_| theme::outline(
-                    t.paper,
-                    t.line,
-                    1.5,
-                    border::radius(14).bottom_right(4)
-                )),
-        ]
-        .into(),
-    }
 }
 
 fn open_link(uri: &markdown::Uri) {

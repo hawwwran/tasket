@@ -6,7 +6,8 @@ install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the id
 (Phase 4). Of Phase 3b only the removal test is left, which is the very last step. Phase 7,
 working from the browser, is built but for its step 5 and the live half of its spikes.
 Phase 7b, attachments and the discussion as a chat, and Phase 8, picking in Rust desktop
-apps, are planned, in that order. Phase 6, extended support, comes after them: the
+apps, are planned, in that order; of Phase 7b the chat is built. Phase 6, extended
+support, comes after them: the
 other platforms and browsers, Brave's live test included, Codex's live test and its wake
 through `codex queue`, which is not built yet, and the source locations' live test
 (Phase 5). Facts about Claude Code,
@@ -1835,7 +1836,9 @@ So:
 **Order**
 
 1. The discussion as a chat, in the app and the side panel, before anything is attached:
-   it decides where attachments show. The summary comes from `result` until step 2.
+   it decides where attachments show. Built on 2026-12-09. Until step 2 the summary comes
+   from `result` and stands in the chat as the task's result, under nobody's name: the
+   task holds one summary, and not who wrote it or when.
 2. Server, store and types: comment attachments, any file, names and limits; `done`
    comments; the brief, the `task` tool and the news with the paths; `comment` and
    `complete` with `attachments` for agents; the CLI's `--attach`.
