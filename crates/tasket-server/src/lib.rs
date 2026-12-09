@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use tasket_core::Store;
+use tasket_core::{Store, now};
 use tasket_types::ServerInfo;
 use tasket_types::paths::DataDir;
 use tokio::net::TcpListener;
@@ -80,7 +80,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .port();
     files::private_database(&config.data)?;
     let mut store = Store::open(&config.data.database())?;
-    attachments::housekeeping(&mut store, &config.data.attachments(), true)?;
+    attachments::housekeeping(&mut store, &config.data.attachments(), true, now())?;
     // Nobody follows the stream yet; the next store call would broadcast them late.
     store.take_events();
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -125,7 +125,7 @@ async fn housekeeping(state: AppState) {
         hourly.tick().await;
         let dir = Arc::clone(&state.attachments);
         let tidied = state
-            .run(move |store| attachments::housekeeping(store, &dir, false))
+            .run(move |store| attachments::housekeeping(store, &dir, false, now()))
             .await;
         if let Err(err) = tidied {
             tracing::warn!("housekeeping failed: {err}");

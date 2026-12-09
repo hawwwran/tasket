@@ -436,14 +436,23 @@ user's reply, newest last.
 | `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
 | `projects` | name (the key: what tasks and agents carry, their git root's directory name), URL prefixes (origins with an optional path; each belongs to one project), created |
 | `events` | id, time, kind, payload: feeds the SSE stream with `Last-Event-ID` resume, and the history |
+| `settings` | name, value: what the user set for this data dir. So far `autodelete_days`, the days a closed task is kept (0, the default: for good) |
 
-A task is deleted only by the user, and for good: its rows go, its comments' and
-attachments', the folder of its files, and the events that carried them, so no client is
-sent them again. (SQLite overwrites the freed pages only as it reuses them.) Its number
-is not given to a later task (`task_numbers` keeps the highest one deleted). Any task
-may be deleted, also one an agent works on: the agent learns at its next call, which
-finds no such task. Agents have no tool for it, and a paired extension's token is
-refused: what the extension does to a task can be undone.
+A task is deleted by the user, or by the server once the user told it to (below), and for
+good: its rows go, its comments' and attachments', the folder of its files, and the events
+that carried them, so no client is sent them again. (SQLite overwrites the freed pages
+only as it reuses them.) Its number is not given to a later task (`task_numbers` keeps the
+highest one deleted). Any task may be deleted, also one an agent works on: the agent
+learns at its next call, which finds no such task. Agents have no tool for it, and a
+paired extension's token is refused: what the extension does to a task can be undone.
+
+The server deletes the same way by itself, once the user has set `autodelete_days` (the
+user, 2026-12-09): hourly housekeeping, and the server's start, delete every task that was
+done or cancelled that many days ago or longer, counted from `finished_at`. A reopened
+task is open and stays, and so does a closed one that holds news its agent has not been
+handed, such as the answer to a question of its own. Housekeeping also removes a numbered
+folder whose task is gone, for a folder that could not be removed when its task was
+deleted.
 
 ### Questions on a task
 
@@ -504,6 +513,8 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 - `GET, POST /projects` (`?url=` gives the project the page belongs to);
   `PATCH /projects/{name}` (its URL prefixes, or a page whose prefix moves to it)
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
+- `GET, PATCH /settings` (the server's settings, `autodelete_days` so far; the data dir's
+  token only, as pairings are)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
   the whole entity for every change. A client resumes with `Last-Event-ID`; `reload`
   says the events it missed were pruned, so it loads everything again. A kind of change
@@ -701,6 +712,10 @@ and follows `/events` in a subscription, so every view updates live.
   in Roll call (key 4). Its first group is how the app looks: the theme, which is System
   (the default: the desktop's light or dark mode), Light or Dark, kept in `app.json`,
   and the layout. The extension follows the browser's colour scheme and has no switch.
+  Its second group is what the server keeps: the days after which closed tasks are
+  deleted, empty by default, which keeps them. The page reads the server's settings when
+  the user comes to it, saves on Save only, and says before that how many tasks the
+  number typed would delete.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
   (the plugin and the status line) and in Codex (the MCP entry with its tools approved, and
   the hooks, in `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, each table

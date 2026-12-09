@@ -71,6 +71,24 @@ impl Store {
     }
 }
 
+/// A comment `c` of a task `t` that is news for the task's agent.
+const NEWS: &str = "c.author_name IS NULL AND c.done = 0 AND c.id > t.handed_comment \
+     AND (t.status = 'in_progress' OR t.kind = 'question' \
+          OR (t.claimed_at IS NOT NULL AND c.created_at <= t.finished_at))";
+
+/// Whether the task holds news its agent has not been handed: the answer to a question
+/// of its own, for one, which closes the question before the agent has read it.
+pub(crate) fn waits_on(conn: &Connection, task: TaskId) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM comments c JOIN tasks t ON t.id = c.task \
+             WHERE t.id = ?1 AND t.assignee IS NOT NULL AND {NEWS})"
+        ),
+        [task],
+        |row| row.get(0),
+    )?)
+}
+
 /// The user's comments on the task the agent has in progress and on its questions of
 /// their own, which it has not been handed, oldest first. A comment made before the agent
 /// closed the task it had claimed still counts: the agent may finish in the turn the
@@ -79,11 +97,7 @@ impl Store {
 pub(crate) fn waiting(conn: &Connection, agent: AgentId) -> Result<Vec<News>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COMMENT_COLUMNS}, t.title, t.kind FROM comments c JOIN tasks t ON t.id = c.task \
-         WHERE t.assignee = ?1 AND c.author_name IS NULL AND c.done = 0 \
-         AND c.id > t.handed_comment \
-         AND (t.status = 'in_progress' OR t.kind = 'question' \
-              OR (t.claimed_at IS NOT NULL AND c.created_at <= t.finished_at)) \
-         ORDER BY c.id"
+         WHERE t.assignee = ?1 AND {NEWS} ORDER BY c.id"
     ))?;
     let mut news: Vec<News> = stmt
         .query_map([agent], |row| {

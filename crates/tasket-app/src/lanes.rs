@@ -16,7 +16,6 @@ use crate::app::{Frame, Link, Message, Screen};
 use crate::integrations::Standing;
 use crate::model::{Flag, Group, Lane, Model, Owner, Show};
 use crate::queue::{self, QUICK_ADD};
-use crate::settings;
 use crate::target::{self, Target};
 use crate::theme::{self, BOLD, Layout, MEDIUM, T};
 use crate::ui::{self, Chip, Icon, Lamp, SPACING, ago, muted};
@@ -53,7 +52,7 @@ pub(crate) fn view<'a>(
         column![
             container(ui::heading(t, "Settings"))
                 .padding(Padding::from([14.0, ui::gutter(t)]).bottom(8)),
-            settings::view(t, frame.appearance)
+            frame.settings.view(t, frame.appearance, frame.model)
         ]
         .into()
     } else if let Some(waiting) = frame.waiting() {

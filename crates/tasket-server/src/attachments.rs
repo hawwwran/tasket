@@ -13,7 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use tasket_core::{CoreError, Store};
 use tasket_types::{
-    Attachment, AttachmentId, ImageHeader, TaskId, UNKNOWN_TYPE, UploadQuery, clean_name, file_type,
+    Attachment, AttachmentId, ImageHeader, Millis, TaskId, UNKNOWN_TYPE, UploadQuery, clean_name,
+    file_type,
 };
 
 use crate::extract::{Params, Raw, Segments};
@@ -117,9 +118,15 @@ pub(crate) fn remove_task(dir: &Path, task: TaskId, had: &[Attachment]) {
 }
 
 /// Housekeeping of the files, with the store's: files that lie elsewhere go where their
-/// records say, and the uploads nothing took within a day go with their files. `starting`
-/// is the server's start, when the files a server before folders left are moved too.
-pub(crate) fn housekeeping(store: &mut Store, dir: &Path, starting: bool) -> Result<(), CoreError> {
+/// records say, the uploads nothing took within a day go with their files, and so do the
+/// tasks closed longer before `now` than the user's setting keeps them. `starting` is the
+/// server's start, when the files a server before folders left are moved too.
+pub(crate) fn housekeeping(
+    store: &mut Store,
+    dir: &Path,
+    starting: bool,
+    now: Millis,
+) -> Result<(), CoreError> {
     folders::tidy(dir, starting, |id| match store.attachment(id) {
         Ok(found) => Ok(Some(found)),
         Err(CoreError::NotFound(_)) => Ok(None),
@@ -127,6 +134,12 @@ pub(crate) fn housekeeping(store: &mut Store, dir: &Path, starting: bool) -> Res
     });
     let dropped = store.housekeeping()?;
     folders::remove(dir, &dropped);
+    for (task, had) in store.delete_expired(now)? {
+        // Nobody asked for this one by hand: the log says where it went.
+        tracing::info!("deleted task #{task}: it was closed longer ago than the setting keeps");
+        folders::remove_task(dir, task, &had);
+    }
+    folders::remove_orphans(dir, |task| store.has_task(task));
     Ok(())
 }
 
@@ -150,6 +163,88 @@ mod tests {
     use tasket_core::Store;
 
     use super::{housekeeping, percent_encoded};
+
+    /// Any time will do where nothing is old enough to go.
+    const NOW: i64 = 0;
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+
+    fn now() -> i64 {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as i64
+    }
+
+    #[test]
+    fn housekeeping_deletes_the_tasks_closed_longer_ago_than_the_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut store = Store::open_in_memory().unwrap();
+        let file = |store: &mut Store, body: &str| {
+            let log = store
+                .add_attachment("text/plain", Some("build.log"), 2, None)
+                .unwrap();
+            super::folders::write(dir, &log, b"ok").unwrap();
+            let new = json!({"body": body, "source": "cli", "attachments": [log.id]});
+            let task = store
+                .create_task(&serde_json::from_value(new).unwrap())
+                .unwrap();
+            super::settle(store, dir, &[log.id]);
+            let moved = dir.join(format!("{}/{}-build.log", task.id, log.id));
+            assert!(moved.exists(), "{}", moved.display());
+            task.id
+        };
+        let close = |store: &mut Store, task, status: &str| {
+            let patch = serde_json::from_value(json!({"status": status})).unwrap();
+            store.update_task(task, &patch).unwrap();
+        };
+        let done = file(&mut store, "done");
+        let cancelled = file(&mut store, "cancelled");
+        let open = file(&mut store, "open");
+        let reopened = file(&mut store, "reopened");
+        close(&mut store, done, "done");
+        close(&mut store, cancelled, "cancelled");
+        close(&mut store, reopened, "done");
+        close(&mut store, reopened, "queued");
+        let left = |dir: &std::path::Path| {
+            let mut left: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            left
+        };
+        let all = left(dir);
+
+        // Off, as it is until the user sets a number, nothing goes however old it is.
+        housekeeping(&mut store, dir, false, now() + 4000 * DAY).unwrap();
+        assert_eq!(left(dir), all);
+
+        let week = serde_json::from_value(json!({"autodelete_days": 7})).unwrap();
+        store.update_settings(&week).unwrap();
+        housekeeping(&mut store, dir, false, now() + 6 * DAY).unwrap();
+        assert_eq!(left(dir), all, "closed less than a week before");
+        store.take_events();
+
+        housekeeping(&mut store, dir, false, now() + 8 * DAY).unwrap();
+        assert_eq!(
+            left(dir),
+            [open.to_string(), reopened.to_string(), "new".into()]
+        );
+        assert!(!store.has_task(done).unwrap() && !store.has_task(cancelled).unwrap());
+        assert!(store.has_task(open).unwrap() && store.has_task(reopened).unwrap());
+        // Clients learn of each as of a task the user deleted.
+        let gone: Vec<_> = store
+            .take_events()
+            .into_iter()
+            .map(|event| serde_json::to_value(event.change).unwrap())
+            .collect();
+        assert_eq!(
+            gone,
+            [
+                json!({"kind": "task_deleted", "task": done}),
+                json!({"kind": "task_deleted", "task": cancelled}),
+            ]
+        );
+    }
 
     #[test]
     fn housekeeping_moves_the_files_a_server_before_folders_left() {
@@ -176,7 +271,7 @@ mod tests {
             std::fs::write(dir.join(file), "ok").unwrap();
         }
 
-        housekeeping(&mut store, dir, true).unwrap();
+        housekeeping(&mut store, dir, true, NOW).unwrap();
 
         for file in &flat {
             assert!(!dir.join(file).exists(), "{file}");

@@ -15,8 +15,8 @@ use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health, Inbox,
     InboxQuery, MAX_FILE, NewComment, NewProject, NewTask, News, NextRequest, PairCode, PairReply,
     PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
-    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
-    TaskQuery, Wake,
+    RegisterAgent, Settings, SettingsPatch, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
+    TaskKind, TaskPatch, TaskQuery, Wake,
 };
 
 use crate::attachments;
@@ -68,9 +68,24 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/pair/codes", post(pair_code))
         .route("/pairings", get(pairings))
         .route("/pairings/{id}", delete(unpair))
+        .route("/settings", get(settings).patch(update_settings))
         .route("/events", get(stream::events))
         .route("/app/focus", post(app_focus))
         .fallback(|| async { Failure::not_found("no such route") })
+}
+
+async fn settings(State(state): State<AppState>) -> Reply<Settings> {
+    state.run(|store| store.settings()).await.map(Json)
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    Body(patch): Body<SettingsPatch>,
+) -> Reply<Settings> {
+    state
+        .run(move |store| store.update_settings(&patch))
+        .await
+        .map(Json)
 }
 
 /// `tasket open` and a second `tasket-app` ask here before they open a window.

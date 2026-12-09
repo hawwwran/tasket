@@ -60,6 +60,36 @@ pub(crate) fn remove_task(dir: &Path, task: TaskId, had: &[Attachment]) {
     }
 }
 
+/// Removes the folders of tasks that are no more: one that could not be removed when its
+/// task was deleted. A folder `exists` fails for is left as it is.
+pub(crate) fn remove_orphans<E: Display>(
+    dir: &Path,
+    mut exists: impl FnMut(TaskId) -> Result<bool, E>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        // Only a folder named as Tasket names a task's: `14`, not `014` or `new`.
+        let task = name.to_str().and_then(|name| {
+            let task: TaskId = name.parse().ok()?;
+            (task > 0 && task.to_string() == name).then_some(task)
+        });
+        let Some(task) = task else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        match exists(task) {
+            Ok(true) => {}
+            Ok(false) => remove_task(dir, task, &[]),
+            Err(err) => tracing::warn!("looking up task #{task} for its folder: {err}"),
+        }
+    }
+}
+
 /// Moves the files of attachments a task or a comment just took out of `new/`. A file that
 /// will not move is still read where it waits (`read`), and `tidy` tries again.
 pub(crate) fn settle(dir: &Path, taken: &[Attachment]) {
@@ -284,6 +314,21 @@ mod tests {
         assert!(!dir.join("14").exists());
         // Nothing to remove is no error.
         remove_task(dir, 15, &[]);
+
+        // A folder left when its task went is removed later; nothing else is touched.
+        for kept in ["16", "new", "016", "notes", "0", "-3"] {
+            fs::create_dir_all(dir.join(kept)).unwrap();
+        }
+        fs::create_dir_all(dir.join("17/deeper")).unwrap();
+        fs::write(dir.join("17/deeper/left.txt"), "x").unwrap();
+        fs::write(dir.join("18"), "a file, not a folder").unwrap();
+        remove_orphans(dir, |task| Ok::<_, String>(task == 16));
+        let mut left: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["-3", "0", "016", "16", "18", "new", "notes"]);
     }
 
     #[test]

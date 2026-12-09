@@ -154,6 +154,13 @@ ALTER TABLE attachments ADD COLUMN height INTEGER;
 CREATE TABLE task_numbers (last INTEGER NOT NULL);
 INSERT INTO task_numbers (last) VALUES (0);
 "#,
+    // The server's settings, a row each; one that has no row has its default.
+    r#"
+CREATE TABLE settings (
+    name  TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

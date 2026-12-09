@@ -16,7 +16,6 @@ use crate::integrations::Standing;
 use crate::lanes::layout_switch;
 use crate::model::{Filter, Flag, Owner, Show};
 use crate::queue::{self, QUICK_ADD};
-use crate::settings;
 use crate::target::{self, Target};
 use crate::theme::{self, BOLD, MEDIUM, T};
 use crate::ui::{self, Icon, SPACING, ago, muted};
@@ -46,7 +45,7 @@ pub(crate) fn view<'a>(
     let content: Element<'a, Message> = if frame.screen == Screen::Integrations {
         frame.integrations.view(t)
     } else if frame.screen == Screen::Settings {
-        settings::view(t, frame.appearance)
+        frame.settings.view(t, frame.appearance, frame.model)
     } else if let Some(waiting) = frame.waiting() {
         container(ui::body(t, waiting).color(t.muted))
             .padding([8.0, ui::gutter(t)])

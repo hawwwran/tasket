@@ -1,14 +1,17 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
     Agent, AgentId, Anchor, Attachment, AutoTake, Change, Claim, CommentId, CommentKind, Complete,
-    NewComment, NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
-    TaskQuery, TaskStatus, Turn, Wake,
+    Event, Millis, NewComment, NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind,
+    TaskPatch, TaskQuery, TaskStatus, Turn, Wake,
 };
 
 use crate::rows::{self, TASK_SELECT};
-use crate::{CoreError, Result, Store, attachments, news, non_empty, now, projects, record};
+use crate::{
+    CoreError, Result, Store, attachments, news, non_empty, now, projects, record, settings,
+};
 
 const TITLE_LIMIT: usize = 80;
+const DAY: Millis = 24 * 60 * 60 * 1000;
 
 impl Store {
     pub fn create_task(&mut self, req: &NewTask) -> Result<Task> {
@@ -358,21 +361,51 @@ impl Store {
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
         rows::get_task(&tx, id)?;
-        let attachments = attachments::drop_of_task(&tx, id)?;
-        tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
-        tx.execute("UPDATE task_numbers SET last = MAX(last, ?1)", [id])?;
-        tx.execute(
-            "DELETE FROM events WHERE \
-             (json_extract(payload, '$.kind') = 'task' \
-             AND json_extract(payload, '$.task.id') = ?1) \
-             OR (json_extract(payload, '$.kind') = 'comment' \
-             AND json_extract(payload, '$.comment.task') = ?1)",
-            [id],
-        )?;
-        record(&tx, Change::TaskDeleted { task: id }, &mut out)?;
+        let attachments = delete_in(&tx, id, &mut out)?;
         tx.commit()?;
         self.events.extend(out);
         Ok(attachments)
+    }
+
+    /// Deletes the tasks done or cancelled longer before `now` than the user's setting
+    /// keeps them (`Settings::autodelete_days`), as `delete_task` does. One that holds
+    /// news its agent has not been handed stays until it has: the answer to a question
+    /// would go unread. Returns each with the attachments it had: the caller removes
+    /// their files.
+    pub fn delete_expired(&mut self, now: Millis) -> Result<Vec<(TaskId, Vec<Attachment>)>> {
+        let days = settings::get(&self.conn)?.autodelete_days;
+        if days == 0 {
+            return Ok(Vec::new());
+        }
+        let closed_before = now - Millis::from(days) * DAY;
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let expired: Vec<TaskId> = {
+            // A reopened task is open, whatever time it was closed at before.
+            let mut stmt = tx.prepare(
+                "SELECT id FROM tasks WHERE status IN ('done', 'cancelled') \
+                 AND finished_at <= ?1 ORDER BY id",
+            )?;
+            stmt.query_map([closed_before], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut deleted = Vec::new();
+        for id in expired {
+            if !news::waits_on(&tx, id)? {
+                deleted.push((id, delete_in(&tx, id, &mut out)?));
+            }
+        }
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(deleted)
+    }
+
+    pub fn has_task(&self, id: TaskId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Closes the task with a summary, which goes into its discussion as a comment marked
@@ -542,6 +575,23 @@ impl Store {
         self.events.extend(out);
         Ok(StopOutcome { task, news })
     }
+}
+
+/// Deletes a task there is, with what hangs on it, and returns its attachments.
+fn delete_in(tx: &Transaction, id: TaskId, out: &mut Vec<Event>) -> Result<Vec<Attachment>> {
+    let attachments = attachments::drop_of_task(tx, id)?;
+    tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+    tx.execute("UPDATE task_numbers SET last = MAX(last, ?1)", [id])?;
+    tx.execute(
+        "DELETE FROM events WHERE \
+         (json_extract(payload, '$.kind') = 'task' \
+         AND json_extract(payload, '$.task.id') = ?1) \
+         OR (json_extract(payload, '$.kind') = 'comment' \
+         AND json_extract(payload, '$.comment.task') = ?1)",
+        [id],
+    )?;
+    record(tx, Change::TaskDeleted { task: id }, out)?;
+    Ok(attachments)
 }
 
 pub(crate) fn task_change(task: &Task) -> Change {

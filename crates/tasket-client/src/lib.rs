@@ -16,8 +16,8 @@ use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
     Claim, Client as AgentClient, Complete, Health, Inbox, InboxQuery, NewComment, NewProject,
     NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch,
-    ProjectQuery, RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
-    TaskPatch, TaskQuery, UploadQuery, Wake,
+    ProjectQuery, RegisterAgent, ServerInfo, Settings, SettingsPatch, StopOutcome, StopRequest,
+    Task, TaskDetail, TaskId, TaskPatch, TaskQuery, UploadQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -207,6 +207,14 @@ impl Client {
 
     pub async fn update_project(&self, name: &str, patch: &ProjectPatch) -> Result<Project> {
         reply(self.request(Method::PATCH, &["projects", name]).json(patch)).await
+    }
+
+    pub async fn settings(&self) -> Result<Settings> {
+        reply(self.request(Method::GET, &["settings"])).await
+    }
+
+    pub async fn update_settings(&self, patch: &SettingsPatch) -> Result<Settings> {
+        reply(self.request(Method::PATCH, &["settings"]).json(patch)).await
     }
 
     pub async fn agents(&self, query: &AgentQuery) -> Result<Vec<AgentView>> {

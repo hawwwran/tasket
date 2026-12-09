@@ -13,6 +13,7 @@ mod pairings;
 mod projects;
 mod rows;
 mod schema;
+mod settings;
 mod tasks;
 
 use std::path::Path;
@@ -156,7 +157,9 @@ pub(crate) fn non_empty(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
-pub(crate) fn now() -> Millis {
+/// The clock the store stamps what it keeps with: a caller that hands the store a time
+/// hands it this one.
+pub fn now() -> Millis {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as Millis)

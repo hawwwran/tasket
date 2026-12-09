@@ -14,7 +14,7 @@ use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Lane, Load, Model, Snapshot};
 use crate::theme::{self, Appearance, Layout, T};
-use crate::{agents, integrations, lanes, prefs, queue, roll, task, update};
+use crate::{agents, integrations, lanes, prefs, queue, roll, settings, task, update};
 
 pub(crate) struct App {
     data: DataDir,
@@ -33,6 +33,7 @@ pub(crate) struct App {
     queue: queue::State,
     agents: agents::State,
     integrations: integrations::State,
+    settings: settings::State,
     update: update::State,
     /// The task that is open, over or beside the screen it was opened from.
     task: Option<task::State>,
@@ -91,6 +92,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) queue: &'a queue::State,
     pub(crate) agents: &'a agents::State,
     pub(crate) integrations: &'a integrations::State,
+    pub(crate) settings: &'a settings::State,
     pub(crate) appearance: Appearance,
     pub(crate) task: Option<&'a task::State>,
     pub(crate) drafts: &'a HashMap<TaskId, String>,
@@ -143,6 +145,7 @@ pub(crate) enum Message {
     Task(task::Message),
     Agents(agents::Message),
     Integrations(integrations::Message),
+    Settings(settings::Message),
     Update(update::Message),
     /// Ends the app, once Tasket is removed from the computer.
     Quit,
@@ -208,6 +211,7 @@ impl App {
             queue,
             agents: agents::State::default(),
             integrations: integrations::State::new(host, data.clone()),
+            settings: settings::State::default(),
             update: update::State::new(update::Running::current(), data.path().to_owned()),
             data,
             task: None,
@@ -413,6 +417,13 @@ impl App {
                 }
                 task
             }
+            Message::Settings(message) => {
+                let task = self.settings.update(message, &self.data);
+                if self.closing && self.is_idle() {
+                    return iced::exit();
+                }
+                task
+            }
             Message::Task(message) => match &mut self.task {
                 Some(task) => task.update(message, &self.data),
                 None => Task::none(),
@@ -452,7 +463,10 @@ impl App {
     }
 
     fn is_idle(&self) -> bool {
-        self.pending == 0 && !self.integrations.is_applying() && !self.update.is_busy()
+        self.pending == 0
+            && !self.integrations.is_applying()
+            && !self.update.is_busy()
+            && !self.settings.is_saving()
     }
 
     /// What the user typed for a request that failed, back in its field unless they
@@ -528,10 +542,12 @@ impl App {
         };
         // Coming to the integrations checks again: the user may have changed something in
         // a terminal meanwhile.
-        let check = if screen == Screen::Integrations && self.screen != screen {
-            self.integrations.check()
-        } else {
-            Task::none()
+        let check = match screen {
+            _ if self.screen == screen => Task::none(),
+            Screen::Integrations => self.integrations.check(),
+            // The server's settings may have changed since the page was last in view.
+            Screen::Settings => self.settings.read(&self.data),
+            Screen::Queue | Screen::Agents => Task::none(),
         };
         self.close_task();
         self.screen = screen;
@@ -690,6 +706,7 @@ impl App {
             queue: &self.queue,
             agents: &self.agents,
             integrations: &self.integrations,
+            settings: &self.settings,
             appearance: self.appearance,
             task: self.task.as_ref(),
             drafts: &self.drafts,

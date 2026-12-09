@@ -1,8 +1,9 @@
 use tasket_core::{CoreError, Replay, Store};
 use tasket_types::{
     AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, Event,
-    NewComment, NewProject, NewTask, Place, ProcessRef, ProjectPatch, RegisterAgent, SessionSource,
-    Source, Task, TaskPatch, TaskQuery, TaskStatus, Turn,
+    MAX_AUTODELETE_DAYS, NewComment, NewProject, NewTask, Place, ProcessRef, ProjectPatch,
+    RegisterAgent, SessionSource, SettingsPatch, Source, Task, TaskPatch, TaskQuery, TaskStatus,
+    Turn,
 };
 
 fn store() -> Store {
@@ -1737,4 +1738,95 @@ fn a_deleted_task_is_gone_with_its_comments_files_and_events() {
     assert_eq!(add(&mut store, "Next", None, None), gone + 1);
     store.delete_task(kept).unwrap();
     assert_eq!(add(&mut store, "And one more", None, None), gone + 2);
+}
+
+#[test]
+fn settings_hold_and_have_their_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasket.db");
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.settings().unwrap().autodelete_days, 0, "off at first");
+    let set = |days| SettingsPatch {
+        autodelete_days: Some(days),
+    };
+    assert_eq!(store.update_settings(&set(30)).unwrap().autodelete_days, 30);
+    // A patch that names nothing changes nothing.
+    let same = store.update_settings(&SettingsPatch::default()).unwrap();
+    assert_eq!(same.autodelete_days, 30);
+    assert!(matches!(
+        store.update_settings(&set(MAX_AUTODELETE_DAYS + 1)),
+        Err(CoreError::Invalid(_))
+    ));
+    drop(store);
+    // As after a restart of the server.
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.settings().unwrap().autodelete_days, 30);
+    assert_eq!(store.update_settings(&set(0)).unwrap().autodelete_days, 0);
+}
+
+#[test]
+fn only_tasks_closed_long_enough_ago_expire() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let open = add(&mut store, "Open", Some(&paul.name), None);
+    let done = add(&mut store, "Done", Some(&paul.name), None);
+    let reopened = add(&mut store, "Reopened", None, None);
+    let close = |store: &mut Store, task, status| {
+        let patch = TaskPatch {
+            status: Some(status),
+            ..TaskPatch::default()
+        };
+        store.update_task(task, &patch).unwrap().finished_at
+    };
+    let closed_at = close(&mut store, done, TaskStatus::Done).unwrap();
+    close(&mut store, reopened, TaskStatus::Cancelled);
+    close(&mut store, reopened, TaskStatus::Queued);
+
+    assert!(
+        store
+            .delete_expired(closed_at + 400 * DAY)
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .update_settings(&SettingsPatch {
+            autodelete_days: Some(30),
+        })
+        .unwrap();
+    assert!(
+        store
+            .delete_expired(closed_at + 30 * DAY - 1)
+            .unwrap()
+            .is_empty()
+    );
+    let gone: Vec<_> = store
+        .delete_expired(closed_at + 30 * DAY)
+        .unwrap()
+        .into_iter()
+        .map(|(task, _)| task)
+        .collect();
+    assert_eq!(gone, [done]);
+    assert!(!store.has_task(done).unwrap());
+    assert!(store.has_task(open).unwrap() && store.has_task(reopened).unwrap());
+    assert!(
+        store
+            .delete_expired(closed_at + 30 * DAY)
+            .unwrap()
+            .is_empty()
+    );
+
+    // The answer to a question of its own closes it. Until its agent has read the
+    // answer, the question stays, however long ago that was.
+    let question = asks(&mut store, paul.id, "Which one?", None, None);
+    let answered = store
+        .comment(question, &says("The left one", None))
+        .unwrap();
+    assert_eq!(answered.task.status, TaskStatus::Done);
+    let later = answered.task.finished_at.unwrap() + 400 * DAY;
+    assert!(store.delete_expired(later).unwrap().is_empty());
+    assert_eq!(store.take_news(paul.id).unwrap().len(), 1);
+    let gone = store.delete_expired(later).unwrap();
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].0, question);
 }

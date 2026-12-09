@@ -301,6 +301,8 @@ async fn a_paired_extension_gets_the_token_and_is_answered() {
         (Method::POST, "/pair/codes"),
         (Method::GET, "/pairings"),
         (Method::POST, "/app/focus"),
+        (Method::GET, "/settings"),
+        (Method::PATCH, "/settings"),
     ] {
         let managing = Request::builder()
             .method(method)
@@ -312,7 +314,7 @@ async fn a_paired_extension_gets_the_token_and_is_answered() {
         assert_eq!(
             call(&app, from(EXTENSION, managing)).await.0,
             StatusCode::UNAUTHORIZED,
-            "an extension does not manage pairings: {path}"
+            "an extension does not manage pairings or settings: {path}"
         );
     }
 
@@ -444,6 +446,29 @@ async fn unpairing_ends_the_extensions_event_stream() {
         .await
         .expect("the stream ends instead of waiting");
     assert!(after.is_none(), "{after:?}");
+}
+
+#[tokio::test]
+async fn the_user_reads_and_changes_the_settings() {
+    let app = app();
+    let (status, settings) = call(&app, request(Method::GET, "/settings", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settings, json!({"autodelete_days": 0}));
+    let set = |body| request(Method::PATCH, "/settings", Some(body));
+    let (status, settings) = call(&app, set(json!({"autodelete_days": 30}))).await;
+    assert_eq!(
+        (status, &settings["autodelete_days"]),
+        (StatusCode::OK, &json!(30))
+    );
+    let (_, settings) = call(&app, set(json!({}))).await;
+    assert_eq!(settings["autodelete_days"], 30);
+    let (status, body) = call(&app, set(json!({"autodelete_days": 100_000}))).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::BAD_REQUEST, &json!("invalid"))
+    );
+    let (_, settings) = call(&app, request(Method::GET, "/settings", None)).await;
+    assert_eq!(settings["autodelete_days"], 30);
 }
 
 #[tokio::test]

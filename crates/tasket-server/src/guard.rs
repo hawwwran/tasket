@@ -17,8 +17,9 @@ const OPEN_PATH: &str = "/health";
 /// Where the extension trades a code for the token, which it does not have yet.
 const PAIR_PATH: &str = "/pair";
 /// Only the data dir's token manages pairings: an extension that could pair itself
-/// again would outlive being unpaired. Nor does an extension stand in for the desktop app.
-const USER_ONLY: [&str; 3] = ["/pair/codes", "/pairings", "/app/"];
+/// again would outlive being unpaired. Nor does an extension stand in for the desktop app,
+/// or change the server's settings, one of which deletes tasks.
+const USER_ONLY: [&str; 4] = ["/pair/codes", "/pairings", "/app/", "/settings"];
 
 /// Who sent a request, as the guard found out. Routes behind it read it as an extension.
 #[derive(Debug, Clone, Copy)]

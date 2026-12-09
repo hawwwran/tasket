@@ -39,6 +39,25 @@ pub struct Health {
     pub pid: u32,
 }
 
+/// The most days `Settings::autodelete_days` takes: ten years.
+pub const MAX_AUTODELETE_DAYS: u32 = 3650;
+
+/// The server's settings (`GET, PATCH /settings`), which only the user reads and changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// A task is deleted for good, with its comments and files, this many days after it
+    /// was done or cancelled. 0, the default, deletes none.
+    #[serde(default)]
+    pub autodelete_days: u32,
+}
+
+/// Body of `PATCH /settings`: what is left out stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autodelete_days: Option<u32>,
+}
+
 /// Answer of `POST /app/focus` (plan section 10, One instance).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppFocus {

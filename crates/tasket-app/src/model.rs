@@ -319,6 +319,15 @@ impl Model {
             .count()
     }
 
+    /// How many tasks were closed before `before`, and are closed still.
+    pub(crate) fn closed_before(&self, before: tasket_types::Millis) -> usize {
+        self.tasks
+            .values()
+            .filter(|task| !task.status.is_open())
+            .filter(|task| task.finished_at.is_some_and(|at| at <= before))
+            .count()
+    }
+
     /// The tasks closed since `since`, newest first.
     pub(crate) fn closed_since(&self, since: tasket_types::Millis) -> Vec<&Task> {
         let mut closed: Vec<&Task> = self

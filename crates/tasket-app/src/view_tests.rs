@@ -13,8 +13,8 @@ use tasket_install::{
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Project, Source,
-    Task, TaskDetail, TaskStatus, Turn,
+    CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Project, Settings,
+    Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen, Shortcut};
@@ -23,7 +23,7 @@ use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::{Lane, Snapshot};
 use crate::theme::{self, Layout};
-use crate::{agents, integrations, task};
+use crate::{agents, integrations, settings, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -1701,5 +1701,95 @@ fn the_settings_page_sets_the_theme() {
         draws(&app, true);
         desktop(&mut app, iced::theme::Mode::Light);
         draws(&app, false);
+    }
+}
+
+#[test]
+fn the_settings_page_says_what_deleting_closed_tasks_takes() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let settings = |message| Message::Settings(settings::Message::Days(message));
+    // Each read names itself: the app's first of the page is read 1.
+    let read = |asked, days| {
+        let settings = Settings {
+            autodelete_days: days,
+        };
+        Message::Settings(settings::Message::Read(asked, Ok(settings)))
+    };
+    for (layout, name) in [(Layout::Lanes, "lanes"), (Layout::RollCall, "roll-call")] {
+        let mut app = loaded();
+        let _ = app.update(Message::Layout(layout));
+        // Closed ten days ago, where the snapshot's own closed task was closed just now.
+        let mut old = task(30, "Long done", TaskStatus::Done, Some((1, "Paul")));
+        old.finished_at = Some(now() - 10 * DAY);
+        let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+            id: 90,
+            at: now(),
+            change: Change::Task {
+                task: Box::new(old),
+            },
+        }))));
+        let _ = app.update(Message::Show(Screen::Settings));
+        assert!(screen(&app).find("Loading...").is_ok());
+        let _ = app.update(read(1, 0));
+        assert!(screen(&app).find("Delete closed tasks after").is_ok());
+        let deletes = "Saving deletes 1 task, closed more than 7 days ago, within the hour.";
+        assert!(screen(&app).find(deletes).is_err());
+
+        // Only a number of days is taken, and not more than the server keeps.
+        let _ = app.update(settings("soon".into()));
+        let _ = app.update(settings("7".into()));
+        assert!(screen(&app).find(deletes).is_ok());
+        keep(&app, &format!("{name}-settings-autodelete"));
+        let _ = app.update(settings("20".into()));
+        assert!(screen(&app).find(deletes).is_err(), "nothing is that old");
+        let _ = app.update(settings("9999".into()));
+        assert!(screen(&app).find("At most 3650 days.").is_ok());
+
+        let _ = app.update(settings("7".into()));
+        let mut ui = screen(&app);
+        ui.click("Save").unwrap();
+        let asked: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            matches!(asked[..], [Message::Settings(settings::Message::Save)]),
+            "{asked:?}"
+        );
+        let _ = app.update(Message::Settings(settings::Message::Save));
+        // A read that was under way when Save was pressed is older than the save.
+        let _ = app.update(read(1, 0));
+        let _ = app.update(Message::Settings(settings::Message::Saved(Ok(Settings {
+            autodelete_days: 7,
+        }))));
+        // Saved: nothing is left to warn of, or to save.
+        assert!(screen(&app).find(deletes).is_err());
+        let mut ui = screen(&app);
+        ui.click("Save").unwrap();
+        assert_eq!(ui.into_messages().count(), 0);
+
+        assert!(screen(&app).find("7").is_ok());
+
+        // Back on the page, a read that fails says so and offers another. The save
+        // was the second thing asked of the server, so this read is the third.
+        let _ = app.update(Message::Show(Screen::Queue));
+        let _ = app.update(Message::Show(Screen::Settings));
+        let failed = settings::Message::Read(3, Err("no server".into()));
+        let _ = app.update(Message::Settings(failed));
+        let unread = "The server's settings could not be read: no server";
+        assert!(screen(&app).find(unread).is_ok());
+        // What the user types next is said of that number alone.
+        let _ = app.update(settings("5".into()));
+        let fewer = "Saving deletes 1 task, closed more than 5 days ago, within the hour.";
+        assert!(screen(&app).find(unread).is_err() && screen(&app).find(fewer).is_ok());
+        let _ = app.update(settings("7".into()));
+        let _ = app.update(Message::Settings(settings::Message::Retry));
+        let _ = app.update(read(4, 30));
+        assert!(screen(&app).find("30").is_ok());
+
+        // A save that fails says so beside what the number would delete.
+        let _ = app.update(settings("5".into()));
+        let _ = app.update(Message::Settings(settings::Message::Save));
+        let unsaved = settings::Message::Saved(Err("no server".into()));
+        let _ = app.update(Message::Settings(unsaved));
+        assert!(screen(&app).find("Not saved: no server").is_ok());
+        assert!(screen(&app).find(fewer).is_ok());
     }
 }
