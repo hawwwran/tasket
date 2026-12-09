@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Attachment, AttachmentId, ImageType, MAX_IMAGE, MAX_PICTURE_PIXELS, MAX_SIDE};
+use crate::{Attachment, AttachmentId, ImageType, MAX_IMAGE, MAX_PICTURE_PIXELS, MAX_SIDE, TaskId};
 
 /// The type stored for a file whose sender gave none.
 pub const UNKNOWN_TYPE: &str = "application/octet-stream";
@@ -47,10 +47,10 @@ impl Attachment {
     /// number names the folder, as a title changes and a number does not.
     pub fn path_in(&self, dir: &Path) -> PathBuf {
         let folder = match self.task {
-            Some(task) => task.to_string(),
-            None => NEW_UPLOADS.to_owned(),
+            Some(task) => task_folder(dir, task),
+            None => dir.join(NEW_UPLOADS),
         };
-        dir.join(folder).join(self.file_name())
+        folder.join(self.file_name())
     }
 
     /// The name of its file: its own name after its id, as `17-build.log`, so that it opens
@@ -97,6 +97,12 @@ pub fn clean_name(given: &str) -> Option<String> {
         return None;
     }
     Some(shortened(&name))
+}
+
+/// The folder of a task's files, its comments' included, in the attachments folder `dir`.
+/// It is made when the first of them moves there.
+pub fn task_folder(dir: &Path, task: TaskId) -> PathBuf {
+    dir.join(task.to_string())
 }
 
 /// The attachment a file in the attachments folder is named for, by `Attachment::file_name`.
@@ -267,6 +273,8 @@ mod tests {
             log.path_in(dir),
             Path::new("/data/attachments/14/17-build.log")
         );
+
+        assert_eq!(task_folder(dir, 14), Path::new("/data/attachments/14"));
 
         assert_eq!(file_id("17-build.log"), Some(17));
         assert_eq!(file_id("17.png"), Some(17));

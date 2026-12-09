@@ -7,17 +7,18 @@ use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::Binding;
 use iced::widget::{
     Column, Row, button, column, container, image, markdown, pick_list, row, scrollable, space,
-    text, text_editor,
+    text, text_editor, tooltip,
 };
 use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, ImageType, MORE_SHOWN,
-    NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus,
+    NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus, task_folder,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
 use crate::chat;
+use crate::desktop;
 use crate::link;
 use crate::model::Model;
 use crate::queue;
@@ -61,6 +62,8 @@ pub(crate) enum Message {
     Status(TaskStatus),
     Assign(Target),
     Link(markdown::Uri),
+    /// Show the task's folder of files in the file manager.
+    OpenFolder,
 }
 
 impl State {
@@ -169,6 +172,13 @@ impl State {
             }
             Message::Assign(target) => return act(Action::Patch(self.id, target.patch())),
             Message::Link(uri) => open_link(&uri),
+            Message::OpenFolder => {
+                let files = data.attachments();
+                let folder = task_folder(&files, self.id);
+                // A file whose move to the task's folder is still to come waits beside
+                // it, in `new/`: the folder of them all shows where.
+                desktop::show_folder(if folder.is_dir() { &folder } else { &files });
+            }
         }
         Command::none()
     }
@@ -310,6 +320,9 @@ impl State {
         } else {
             meta.push(whose.width(Length::Fill))
         };
+        if has_files(detail) {
+            meta = meta.push(folder_button(t));
+        }
         for action in status_actions(task) {
             meta = meta.push(small_button(t, action.0, action.1));
         }
@@ -411,7 +424,7 @@ impl State {
                     .style(move |_| theme::fill(t.soft, t.panel_radius)),
             );
         }
-        let mut actions = Row::new().spacing(SPACING);
+        let mut actions = Row::new().spacing(SPACING).align_y(Alignment::Center);
         for (label, message) in status_actions(task) {
             actions = actions.push(small_button(t, label, message));
             if task.status.is_open() && label == "Mark done" {
@@ -421,6 +434,9 @@ impl State {
                     AppMessage::Queue(queue::Message::AssignMenu(task.id)),
                 ));
             }
+        }
+        if has_files(detail) {
+            actions = actions.push(folder_button(t));
         }
         story = story.push(space().height(2)).push(actions);
         if let Some(err) = &self.error {
@@ -818,18 +834,29 @@ fn open_link(uri: &markdown::Uri) {
     {
         return;
     }
-    // The desktop's handler, through the portal inside a Flatpak.
-    #[cfg(target_os = "linux")]
-    {
-        let opened = std::process::Command::new("xdg-open")
-            .arg(uri.as_str())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        // Waited for, so it does not linger as a zombie while the app runs.
-        if let Ok(mut child) = opened {
-            std::thread::spawn(move || child.wait());
-        }
-    }
+    desktop::open_link(uri.as_str());
+}
+
+/// Whether the task has a folder of files: its own attachments or a comment's.
+fn has_files(detail: &TaskDetail) -> bool {
+    let commented = detail
+        .comments
+        .iter()
+        .any(|said| !said.attachments.is_empty());
+    !detail.attachments.is_empty() || !detail.files.is_empty() || commented
+}
+
+/// Opens the task's folder of files in the file manager.
+fn folder_button<'a>(t: T) -> Element<'a, AppMessage> {
+    let open = button(ui::icon(Icon::Folder, 20.0).color(t.muted))
+        .padding([1.0, 6.0])
+        .style(t.ghost())
+        .on_press(AppMessage::Task(Message::OpenFolder));
+    tooltip(
+        open,
+        container(ui::small_label(t, "Open data folder")).padding([3.0, 7.0]),
+        tooltip::Position::Bottom,
+    )
+    .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius))
+    .into()
 }

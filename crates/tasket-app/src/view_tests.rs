@@ -1513,3 +1513,47 @@ fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attach
     drop(ui);
     keep(&app, "lanes-task-done-with-summary");
 }
+
+#[test]
+fn a_task_with_files_offers_its_folder() {
+    // The folder of `Tasket-Icons.ttf`.
+    const FOLDER: &str = "\u{E007}";
+    let bare = || TaskDetail {
+        attachments: Vec::new(),
+        ..detail()
+    };
+
+    let mut app = loaded();
+    open(&mut app, 14);
+    assert!(
+        screen(&app).find(FOLDER).is_ok(),
+        "the task has a screenshot"
+    );
+    keep(&app, "lanes-task-with-folder");
+
+    open_with(&mut app, 14, bare());
+    assert!(screen(&app).find(FOLDER).is_err(), "nothing is attached");
+
+    // A comment's file lies in the task's folder too.
+    let mut commented = bare();
+    commented.comments[0].attachments = vec![Attachment {
+        id: 9,
+        task: Some(14),
+        comment: Some(1),
+        name: Some("build.log".into()),
+        mime: "text/plain".into(),
+        size: 2048,
+        created_at: now(),
+        width: None,
+        height: None,
+    }];
+    open_with(&mut app, 14, commented.clone());
+    assert!(screen(&app).find(FOLDER).is_ok(), "a comment has a file");
+
+    let mut app = loaded_in_roll_call();
+    open_with(&mut app, 14, commented);
+    assert!(screen(&app).find(FOLDER).is_ok());
+    keep(&app, "roll-call-task-with-folder");
+    open_with(&mut app, 14, bare());
+    assert!(screen(&app).find(FOLDER).is_err());
+}

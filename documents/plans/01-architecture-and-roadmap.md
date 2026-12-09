@@ -1850,6 +1850,12 @@ So:
   the image or the files that are there.
 - A drop goes to the box with the focus, else to the open task's reply box, else to the
   new-task box. While files are dragged over the window, it says which box takes them.
+- A task that has a file, its own or a comment's, shows a folder icon, "Open data folder"
+  (the user, 2026-12-09): it opens `attachments/<task id>/` in the file manager. The app
+  runs the desktop's opener (`xdg-open`) for it, and inside the Flatpak the host's, through
+  `flatpak-spawn --host` as for `tasket`: the host sees the data dir at the same path,
+  and the portal would first ask which app opens a folder. The side panel has no such
+  button, as a page cannot open a local folder.
 - Open copies a file attachment to a temporary file named after its `name`, made safe,
   and hands that to the portal's `OpenURI.OpenFile`, so the desktop picks the app by the
   real name. Save as goes through `FileChooser.SaveFile`.
