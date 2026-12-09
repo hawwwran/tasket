@@ -1,0 +1,105 @@
+# Tasket
+
+A local task queue between you and coding agents: Claude Code, Codex, any MCP client. You
+file tasks from the desktop app, the browser extension or the CLI. Agents register over
+MCP, show their Tasket name in their status line, and take tasks as they finish what they
+are doing, so filing work never waits for an agent to be free.
+
+The design and the roadmap are in
+[documents/plans/01-architecture-and-roadmap.md](documents/plans/01-architecture-and-roadmap.md).
+
+## Install
+
+Tasket ships as a Flatpak on the hwnhub channel:
+
+    flatpak remote-add --if-not-exists hwnhub https://hawwwran.github.io/hwnhub/hwnhub.flatpakrepo
+    flatpak install hwnhub com.hawwwran.tasket
+
+Start the app from the launcher. Its Integrations view sets up the rest: the server's
+start at login, Claude Code, Codex, and the browser extension in Chrome.
+
+## Picking widgets in your Rust app
+
+Planned (Phase 8 of the plan), not built or published yet; the names below are the plan's
+and may change while it is built.
+
+What the browser extension does on a web page, `tasket-probe` will do in a Rust desktop
+app: start *Pick element* from Tasket, click a widget in your app's window, and file a task
+with the widget's text, its place in the window and a screenshot. It is for Iced 0.14
+first, then egui. It is licensed MIT OR Apache-2.0, apart from the rest of Tasket, so any
+app can take it.
+
+It goes into dev builds only. Each Tasket release publishes it to a Cargo registry on
+hwnhub; name the registry once, in your app's `.cargo/config.toml`, with an alias for the
+dev build:
+
+```toml
+[registries.hwnhub]
+index = "sparse+https://hawwwran.github.io/hwnhub/cargo/index/"
+
+[alias]
+dev = "run --features tasket"
+```
+
+Take the crate as an optional dependency behind a feature of your own, in `Cargo.toml`:
+
+```toml
+[dependencies]
+tasket-probe = { version = "0.1", registry = "hwnhub", features = ["iced"], optional = true }
+
+[features]
+tasket = ["dep:tasket-probe"]
+```
+
+In an Iced app it takes four additions, each under the feature:
+
+```rust
+struct App {
+    #[cfg(feature = "tasket")]
+    probe: tasket_probe::Probe,
+    // ...
+}
+
+enum Message {
+    #[cfg(feature = "tasket")]
+    Probe(tasket_probe::Message),
+    // ...
+}
+
+// in update
+#[cfg(feature = "tasket")]
+Message::Probe(message) => return self.probe.update(message).map(Message::Probe),
+
+// in view, around the root element
+#[cfg(feature = "tasket")]
+let content = self.probe.wrap(content, Message::Probe);
+
+// in subscription
+#[cfg(feature = "tasket")]
+subscriptions.push(self.probe.subscription().map(Message::Probe));
+```
+
+- `cargo dev` runs the app with the picker. Every running Tasket server of a release that
+  supports it lists the app, and any of them can start a pick.
+- `TASKET_DATA_DIR=<data dir> cargo dev` talks to that one server only, such as a dev
+  server on a port of its own.
+- `cargo build --release` does not compile the crate, so the release binary holds nothing
+  of it. Switching the feature on in a release build fails, so the picker cannot ship.
+  Cargo still puts the crate in `Cargo.lock`, so hwnhub has to be reachable when the lock
+  is made or the dependencies are vendored.
+- `cargo update` brings new releases of the crate. Its version follows the toolkits it
+  supports: 0.1 is for Iced 0.14.
+
+## Developing Tasket
+
+`scripts/dev` builds and runs a second Tasket beside the installed one, on its own data
+dir, port, Claude Code config dir and Chrome profile; `scripts/dev check` tells whether it
+is set up so that it cannot touch the installed one. `scripts/dev help` lists the rest.
+The browser extension and the Vite plugin have their own READMEs:
+[extension](extension/README.md), [integrations/vite-plugin](integrations/vite-plugin/README.md).
+
+Rust code passes `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+
+## License
+
+AGPL-3.0-only, apart from `tasket-probe`, which will be MIT OR Apache-2.0.

@@ -4,7 +4,8 @@ Status: Phase 1 built and accepted on 2026-12-07, Phase 2 built and found viable
 in section 12), Phases 3 to 5 built. Live on 2026-12-08, with Chrome and Claude Code: the
 install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the idle wake
 (Phase 4). Of Phase 3b only the removal test is left, which is the very last step. Phase 7,
-working from the browser, is planned. Phase 6, extended support, comes after it: the
+working from the browser, is built but for its step 5 and the live half of its spikes, and
+Phase 8, picking in Rust desktop apps, is planned. Phase 6, extended support, comes after them: the
 other platforms and browsers, Brave's live test included, Codex's live test and its wake
 through `codex queue`, which is not built yet, and the source locations' live test
 (Phase 5). Facts about Claude Code,
@@ -44,6 +45,12 @@ Made by the user on 2026-12-07:
 | Each agent's queue can be paused | Paused and resumed by the agent, when the user tells it ("stop after the task you are on"), or by the user in the desktop app. A pause lets the current task finish and stops new ones. Chaining otherwise goes on after every turn, also in plain conversation with the user, except a turn that ends with a question to the user (section 6). |
 | Questions go on the task | An agent that finds a task unclear asks on the task and moves on to its next one. The user answers in the desktop app, or tells the agent, which clarifies the task. The agent gets the answered task back first when it next looks for work, unless its queue is paused (section 7). |
 | One app installs everything | The user installs the desktop app, a Flatpak from the hwnhub channel, and the app sets up the rest: `tasket` on the host, the service, the Claude Code integration and the browser extension, which is signed and installed by the app. Updates reach all of them. Ubuntu and Zorin work completely before macOS and Windows start (Phase 3b). |
+
+Made by the user on 2026-12-09:
+
+| Decision | Detail |
+|---|---|
+| `tasket-probe` is **MIT OR Apache-2.0** | The crate that Rust desktop apps build in to pick widgets (Phase 8) is licensed apart from the rest of Tasket, which stays AGPL-3.0-only, so that any app can take it. It is for dev builds only: a release build holds nothing of it. |
 
 ## 3. Stack
 
@@ -723,6 +730,8 @@ tasket/
     tasket-install/           detects and installs the Claude Code and Codex integrations
     tasket-cli/               the `tasket` binary: serve, mcp, hook, statusline, watch, user commands
     tasket-app/               the `tasket-app` binary (Iced)
+    tasket-probe/             dev-only picker a Rust desktop app builds in (Phase 8),
+                              MIT OR Apache-2.0 and published to hwnhub's Cargo registry
   extension/                  WXT browser extension; src/api holds the types ts-rs generates
                               from tasket-types (a tasket-types test checks they are current)
   integrations/
@@ -752,7 +761,7 @@ tasket/
 Each phase ends with something usable. Its "done when" is the acceptance test.
 
 The phases run in the order written here, which since 2026-12-08 is not the order of their
-numbers: Phase 6, extended support, comes after Phase 7. The live test of
+numbers: Phase 6, extended support, comes after Phases 7 and 8. The live test of
 *Remove Tasket from this computer* (Phase 3b) is the very last step, once everything else
 works.
 
@@ -1639,6 +1648,174 @@ Flatpak app puts its own `tasket` in the data dir whenever the bytes differ
 (`host.rs`, `provide`), at each start. It would replace a newer `tasket` with 0.1.1's,
 which refuses a database that migration 7 has touched. The phase reaches a machine with
 the release that carries it; before that it runs on a data dir and a port of its own.
+
+### Phase 8: picking in Rust desktop apps
+
+Planned on 2026-12-09, at the user's request: do in a Rust desktop app what the extension
+does on a web page. The user starts *Pick element*, points at a widget in the app's window,
+clicks it and files a task. The agent gets the widget's text, where it sits in the window,
+a screenshot and, where the app can give one, its source location. It comes after Phase 7
+and before Phase 6: it is Linux, and only what is not Linux or not Chrome waits for
+Phase 6. The user's Rust apps are Iced 0.14 (Tasket itself, bakkit) and egui 0.33 through
+eframe (easy-player, not-teams).
+
+**Why inside the app**
+
+On GNOME's Wayland session a program cannot draw over another program's window, does not
+learn where the pointer is over it, and takes screenshots only through the portal.
+Accessibility (AT-SPI) would give the widget tree from outside, but Iced 0.14 has no
+accessibility support and egui has it only with its `accesskit` feature. So the app picks
+for itself, through a crate it builds in, as a web app takes the Vite plugin (Phase 5).
+For an app without the crate, a screenshot the user marks in Tasket's own window is all
+that is possible; that stays an option for later.
+
+**The crate**
+
+- `crates/tasket-probe`, one crate with a feature per toolkit: `iced` first, `egui` after
+  it. Its version follows its toolkits, not Tasket's: 0.1 for Iced 0.14, and a new minor
+  version when an Iced release changes the types it uses, as Iced's types do not cross
+  between two Iced versions. An app on an older Iced stays on the older line.
+- MIT OR Apache-2.0, with its own license files, as the user decided on 2026-12-09
+  (section 2), so that any app can build it in. It therefore depends on no crate of this
+  workspace, which are AGPL-3.0-only: it has its own copy of the few types it sends and
+  reads, and a test in the workspace checks them against `tasket-types`, as a test checks
+  the extension's TypeScript types now.
+- Dev builds only. The app adds it as an optional dependency behind a feature of its own,
+  and puts its calls under `#[cfg(feature = "tasket")]`; a build without the feature never
+  compiles the crate. Cargo still resolves it into the app's `Cargo.lock`, so the registry
+  has to be reachable when the lock is made or the dependencies are vendored. Cargo cannot
+  tie a dependency to the dev profile, so the crate also refuses to build without debug
+  assertions while a toolkit feature is on: a release build that switches the app's
+  feature on by mistake fails instead of shipping the picker, and a release build of this
+  workspace, which builds the crate without a toolkit, still works.
+- An Iced app adds four things: a `Probe` in its state, a message variant for it, its
+  subscription, and its `wrap` around the root element in `view`. An egui app calls it
+  once per frame.
+
+**Getting it**
+
+- Each Tasket release publishes the crate to a Cargo registry on hwnhub, beside the Flatpak
+  and the extension, when its version is not there yet. A sparse registry is static files
+  over HTTPS: a `config.json`, an index file per crate with a line per version, and the
+  `.crate` files `cargo package` makes. The release script writes them into the hwnhub
+  clone it already publishes from. The registry has no publish API, so `cargo publish` is
+  not used. GitHub Pages caches for some minutes, so a new version can take that long to
+  show.
+- The crate's index lines name crates.io's index for its dependencies from there, Iced
+  among them, as Cargo requires of a crate in another registry.
+- An app names the registry once, in its `.cargo/config.toml`, where an alias can start
+  the dev build:
+
+  ```toml
+  [registries.hwnhub]
+  index = "sparse+https://hawwwran.github.io/hwnhub/cargo/index/"
+
+  [alias]
+  dev = "run --features tasket"
+  ```
+
+  and takes the crate in its `Cargo.toml`:
+
+  ```toml
+  [dependencies]
+  tasket-probe = { version = "0.1", registry = "hwnhub", features = ["iced"], optional = true }
+
+  [features]
+  tasket = ["dep:tasket-probe"]
+  ```
+
+  `cargo dev` runs it with the picker and `cargo build --release` without it; `cargo update`
+  brings the newest 0.1 release.
+- An app published on crates.io cannot take a dependency from another registry. For such an
+  app the release would publish the crate to crates.io too; not planned until one needs it.
+
+**Finding the servers**
+
+- Each server lists itself in `$XDG_RUNTIME_DIR/tasket/`: one file per server, named by its
+  port, with its data dir, port, pid and version. The server writes it once it listens and
+  removes it when it stops. Only the user can read the folder, and it holds no token.
+- The crate reads the folder, connects to every server listed whose pid is alive and whose
+  version knows the crate's calls, and watches the folder for servers that start later. It
+  reads each token from the server's data dir, as the CLI and the Claude Code plugin do. A
+  server too old for the crate's calls is skipped; the released 0.1.1 writes no entry, so
+  the crate never finds it.
+- `TASKET_DATA_DIR`, as for every other client, narrows it to that one server; a call in
+  code names one or several. `scripts/dev claude` sets the variable, so an app started
+  from that session talks to the dev server only.
+- `scripts/dev check` checks that the dev server's entry names the dev data dir.
+
+**Picking**
+
+- The crate registers the app with each server it reaches: its name, window title, pid and
+  toolkit. The server forgets the app when its connection ends.
+- *Pick element* in Tasket desktop, beside the app in a list of the connected apps, puts
+  the app into pick mode. So does a key the crate catches in the app; the spike picks one
+  that apps do not use for themselves. Started in the app while several servers are
+  connected, the crate asks which of them, naming each by its data dir.
+- In pick mode the crate outlines the widget under the pointer and keeps the app's own
+  clicks from it. A click picks the widget; Esc ends the mode.
+- The capture: the widget's text, its path of containers and texts down from the window,
+  its bounds, the window's title, and a screenshot of the window cut to the widget and a
+  margin, as the extension cuts its own. It goes to the server that asked.
+- Tasket desktop comes forward with the new-task form filled from the capture. The user
+  writes what should change, picks who it is for and files it. One form serves every
+  toolkit, and the crate draws no form of its own: the outline and the choice between
+  servers are all it shows.
+- Shift+click for several widgets and a dragged region, as in Phase 5, can follow once one
+  widget works.
+
+**Per toolkit**
+
+- Iced: the crate wraps the root element. The layout tree gives every widget's bounds;
+  `operate()` gives each text with its bounds and each container's id, which is how the
+  view tests find "Set up"; `window::screenshot` gives the picture. Iced keeps no widget
+  type names, so the path is what the operations report. The spike checks whether it tells
+  an agent enough beside the text.
+- egui: the widgets of the last pass with their ids and rectangles (`WidgetRect`), what a
+  widget reports of itself (`WidgetInfo`), and the screenshot through
+  `ViewportCommand::Screenshot`. egui's `callstack` feature already shows the call stack of
+  the widget under the pointer; the spike checks whether the crate can use it for the
+  source location.
+
+**Source locations**
+
+- Without one, the agent finds the widget by its text and the screenshot, as on a web page
+  without the Vite plugin.
+- Iced keeps none. The crate can offer a `#[track_caller]` wrapper for the widgets that
+  matter, and then an attribute macro on `view` functions that tags each widget call with
+  its file and line: the Rust counterpart of the Vite plugin.
+
+**Data and interfaces** (sections 7 and 8 change as this is built)
+
+- A task's captured context gains a kind for a desktop app beside the web page's: the app,
+  its window's title, the widget's path, text and bounds, and its source location when
+  there is one.
+- REST for the crate: register an app, follow its pick requests, send a capture. Tasket
+  desktop asks for the connected apps and starts a pick. The brief and the MCP tools show
+  the new context to agents.
+
+**Order**
+
+0. Spike: the Iced picker in Tasket's own dev app, run through `scripts/dev`: the outline,
+   the path from `operate()`, the screenshot, and how much the capture tells an agent.
+1. The servers' entries in the shared folder, and the crate finding them, with the
+   `TASKET_DATA_DIR` override.
+2. Registering apps, pick requests and captures: server, the crate for Iced, Tasket
+   desktop's list and form, the brief and MCP.
+3. The key in the app and the choice between servers.
+4. The registry on hwnhub and the release step that publishes to it.
+5. egui.
+6. Source locations for Iced: the wrapper, then the macro.
+
+Each step comes with its tests, as in the phases before.
+
+Done when: bakkit takes the crate from hwnhub's registry. With two servers of this phase's
+build running, the dev one and another on a data dir of its own, both list bakkit's dev
+build, started from a shell without `TASKET_DATA_DIR`, without any setup. The user picks a button in bakkit's window from Tasket desktop and
+files a task; an agent started with `scripts/dev claude` gets the button's text, path and
+screenshot and changes the right code. With `TASKET_DATA_DIR` set, bakkit talks to that
+server only. bakkit's release build holds nothing of the crate, and fails to build if the
+feature is switched on.
 
 ### Phase 6: extended support
 
