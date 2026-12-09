@@ -6,6 +6,8 @@ const PATHS = {
   // Sliders: at 16 px a gear's teeth read as a sun.
   options: "M2.5 5h5M11 5h2.5M2.5 11h2.5M8.5 11h5M9.25 3.25v3.5M6.75 9.25v3.5",
   out: "M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5 7.5 8.5",
+  // A window with a pane down its right side.
+  panel: "M2.5 3.5h11v9h-11zM9.5 3.5v9",
 } as const;
 
 export type IconName = keyof typeof PATHS;

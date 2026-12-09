@@ -216,3 +216,52 @@ test("a question of its own and a new comment wait in the panels until seen", as
   await popup.locator("li", { hasText: "Is the staging database" }).getByRole("button").click();
   await expect(panel.locator(".title")).toHaveText(`#${second.id} ${agent.name} asks`);
 });
+
+test("the toolbar panel lists the page's open tasks and the side panel every task", async () => {
+  const extension = await harness.paired();
+  const agent = await agentOf("e2e-lists");
+  const url = `${harness.shopUrl}/lists`;
+  const filed = (body: string) =>
+    api("POST", "/tasks", {
+      body,
+      source: "browser",
+      assignee: agent.name,
+      page: url,
+      element: "h1",
+    });
+  const open = await filed("Open on the lists page");
+  const done = await filed("Done on the lists page");
+  await api("POST", "/tasks/next", { agent: agent.id, task: done.id });
+  await api("POST", `/tasks/${done.id}/complete`, { summary: "Made it green", by: agent.id });
+
+  const page = await harness.context.newPage();
+  await page.goto(url);
+  const popup = await harness.context.newPage();
+  await popup.goto(`${extension}/popup.html?tab=${await harness.tabOf(url)}`);
+  const openRow = `#${open.id} Open on the lists page`;
+  await expect(popup.locator("li", { hasText: openRow })).toBeVisible();
+  await expect(popup.locator("li", { hasText: "Done on the lists page" })).toHaveCount(0);
+
+  // The toolbar panel's button turns the side panel to its list.
+  const panel = await harness.context.newPage();
+  await panel.goto(`${extension}/sidepanel.html?task=${open.id}`);
+  await expect(panel.locator(".title")).toContainText("Open on the lists page");
+  await popup.locator("#open-panel").click();
+  await expect(panel.getByRole("heading", { name: "Open tasks" })).toBeVisible();
+  await expect(panel.locator("li", { hasText: openRow })).toBeVisible();
+  const closed = panel.locator("li", { hasText: `#${done.id} Done on the lists page` });
+  await expect(closed).toHaveCount(0);
+  await panel.locator("#closed").click();
+  await expect(closed).toContainText("done");
+
+  // A comment on the done task reopens it, first in its agent's queue.
+  await closed.getByRole("button").click();
+  const words = panel.getByPlaceholder(`A comment for ${agent.name} reopens the task`);
+  await words.fill("Revert the change.");
+  await panel.keyboard.press("Control+Enter");
+  await expect(panel.getByText("reopened", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Earlier result" })).toBeVisible();
+  const reopened = (await api("GET", `/tasks/${done.id}`)).task;
+  expect(reopened.status).toBe("queued");
+  expect(reopened.result).toBe("Made it green");
+});

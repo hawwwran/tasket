@@ -38,6 +38,13 @@ export interface Site {
   pins: boolean;
 }
 
+export interface AllTasks {
+  /** Newest first. */
+  open: Task[];
+  /** The latest closed, last closed first; null unless asked for. */
+  closed: Task[] | null;
+}
+
 export interface Filed {
   task: Task;
   /** Why the task went without a screenshot. */
@@ -49,7 +56,10 @@ export type Request =
   | { type: "pair"; port: number; code: string }
   | { type: "forget" }
   | { type: "site"; url: string }
+  /** The page's open tasks, newest first. */
   | { type: "tasks"; url: string }
+  /** Every open task, and the latest closed ones when asked for. */
+  | { type: "all-tasks"; closed: boolean }
   /** Adds the page's origin to the project's URL prefixes; a new name makes a project. */
   | { type: "map"; url: string; project: string }
   | { type: "choose"; url: string; target: Target }
@@ -73,10 +83,10 @@ export type Request =
   /** An attachment's image, as a data URL. */
   | { type: "image"; id: number }
   /**
-   * Opens the task in the side panel, from a click: the background opens the panel
-   * before anything else, while Chrome still counts the click.
+   * Opens the task in the side panel, or its list with none, from a click: the background
+   * opens the panel before anything else, while Chrome still counts the click.
    */
-  | { type: "show-task"; task: number };
+  | { type: "show-task"; task: number | null };
 
 export interface Replies {
   status: Status;
@@ -84,6 +94,7 @@ export interface Replies {
   forget: Status;
   site: Site;
   tasks: Task[];
+  "all-tasks": AllTasks;
   map: Project;
   choose: null;
   pick: null;

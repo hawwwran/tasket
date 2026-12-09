@@ -449,7 +449,8 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 
 - `GET /health`
 - `GET, POST /tasks` (`?page=` gives the tasks filed from a page, its query aside, and its
-  fragment unless that is a hash route like `#/orders`); `GET, PATCH /tasks/{id}`;
+  fragment unless that is a hash route like `#/orders`; `?status=done,cancelled&latest=20`
+  the last 20 to close, the latest first); `GET, PATCH /tasks/{id}`;
   `POST /tasks/{id}/comments` (with `reply_to`, and `page` and `element` for a question
   about an element); `POST /tasks/{id}/complete`; `POST /tasks/next` (claim the next task
   for the calling agent); `POST /tasks/{id}/seen` (the user has read its comments)
@@ -528,8 +529,9 @@ needs field X" for the agent in the backend repo.
      tasks filed for it wait in its queue;
    - a *Pick element* button;
    - the questions agents wait on the user for, whatever page they are about;
-   - the tasks of this page, the open ones first, with their status and a mark for
-     comments not read yet;
+   - the open tasks of this page, with their status and a mark for comments not read
+     yet; the closed ones are in the side panel, which a button in the panel's header
+     opens on its list;
    - the switch for this site's pins and notes, and one that hides them on every site.
 
    The icon counts the questions and the tasks with comments not read yet.
@@ -547,8 +549,8 @@ needs field X" for the agent in the backend repo.
    badge (Phase 7). Both let clicks through to the page; with Alt held, a click opens the
    task in the side panel.
 5. **Side panel.** A task with its state, what was picked, its screenshot and its
-   discussion, and a box to answer or reply in; with no task chosen, the questions and the
-   tasks with news (Phase 7).
+   discussion, and a box to answer or reply in; with no task chosen, the questions, the
+   tasks with news and every open task, and the latest closed ones on request (Phase 7).
 
 ### Captured context
 
@@ -1518,7 +1520,7 @@ a comment can answer another by its id.
 **The panel and the side panel**
 
 - The toolbar panel lists the questions for the user, from every agent and page, newest
-  first, and the tasks filed from this page with their state and new comments.
+  first, and the open tasks filed from this page with their state and new comments.
 - A task's discussion opens in Chrome's side panel (`chrome.sidePanel`), from the toolbar
   panel or from a pin or note. It stays open beside the page: the task, its state and agent,
   the discussion with ids, Reply on each comment, and a box for a new one. It is an

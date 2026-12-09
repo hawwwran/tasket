@@ -1,6 +1,7 @@
 // The toolbar panel: the button that starts the picker and who the task is for, the
-// questions agents wait on the user for, the tasks of this page, and the switches that
-// show them on pages. A question or a task opens in the side panel.
+// questions agents wait on the user for, the open tasks of this page, and the switches
+// that show them on pages. A question or a task opens in the side panel, and so does the
+// list of every task, closed ones included.
 
 import { browser } from "#imports";
 import type { Inbox } from "@/api/Inbox";
@@ -71,7 +72,7 @@ function render(tab: Tab, status: Status, inbox: Inbox, site: Site | null, tasks
   const elsewhere = inbox.unseen.filter((task) => !here.has(task.id));
   show(
     app,
-    bar(),
+    bar(tab, fail),
     site && tab.id !== undefined
       ? picking(tab.id, tab.url!, site, fail)
       : h(
@@ -246,15 +247,34 @@ function projectQuestion(url: string, site: Site): HTMLElement {
   return question;
 }
 
-function bar(): HTMLElement {
+/** With a tab, a button that opens the side panel on the list of every task. */
+function bar(tab?: Tab, fail?: (error: unknown) => void): HTMLElement {
   const options = h("button", { className: "ghost", title: "Options" });
   options.append(icon("options"));
   options.addEventListener("click", () => void browser.runtime.openOptionsPage());
+  const windowId = tab?.windowId;
+  let panel: HTMLElement | null = null;
+  if (windowId !== undefined) {
+    panel = h("button", {
+      className: "ghost",
+      id: "open-panel",
+      title: "All tasks, questions and news, in the side panel",
+    });
+    panel.append(icon("panel"));
+    panel.addEventListener("click", () => {
+      // In the click itself, as for a task: Chrome opens the panel only then.
+      openPanel(windowId);
+      ask({ type: "show-task", task: null }).then(() => {
+        if (!new URLSearchParams(location.search).has("tab")) window.close();
+      }, fail);
+    });
+  }
   return h(
     "header",
     { className: "section bar line" },
     h("img", { className: "logo", src: "/icon/48.png", alt: "" }),
     h("h1", { className: "grow" }, "Tasket"),
+    panel,
     options,
   );
 }

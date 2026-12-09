@@ -2,7 +2,7 @@ use tasket_core::{CoreError, Replay, Store};
 use tasket_types::{
     AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, Event,
     NewComment, NewProject, NewTask, Place, ProcessRef, ProjectPatch, RegisterAgent, SessionSource,
-    Source, TaskPatch, TaskQuery, TaskStatus, Turn,
+    Source, Task, TaskPatch, TaskQuery, TaskStatus, Turn,
 };
 
 fn store() -> Store {
@@ -1330,6 +1330,38 @@ fn the_inbox_of_a_page_holds_the_questions_about_it() {
         ..TaskQuery::default()
     };
     assert_eq!(store.tasks(&on_page).unwrap()[0].id, about_orders);
+}
+
+#[test]
+fn the_latest_closed_tasks_come_last_closed_first() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let close = |store: &mut Store, title: &str, status: TaskStatus| {
+        let id = add(store, title, Some(&paul.name), None);
+        let patch = TaskPatch {
+            status: Some(status),
+            ..TaskPatch::default()
+        };
+        store.update_task(id, &patch).unwrap();
+        // Each closes in a millisecond of its own.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        id
+    };
+    let first = close(&mut store, "first", TaskStatus::Done);
+    let second = close(&mut store, "second", TaskStatus::Cancelled);
+    let third = close(&mut store, "third", TaskStatus::Done);
+    add(&mut store, "open", Some(&paul.name), None);
+    let latest = |count| TaskQuery {
+        status: Some("done,cancelled".into()),
+        latest: Some(count),
+        ..TaskQuery::default()
+    };
+    let ids = |tasks: Vec<Task>| tasks.iter().map(|task| task.id).collect::<Vec<_>>();
+    assert_eq!(ids(store.tasks(&latest(2)).unwrap()), [third, second]);
+    assert_eq!(
+        ids(store.tasks(&latest(9)).unwrap()),
+        [third, second, first]
+    );
 }
 
 #[test]

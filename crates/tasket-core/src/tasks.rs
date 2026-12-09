@@ -98,7 +98,7 @@ impl Store {
         rows::get_detail(&self.conn, id)
     }
 
-    /// Tasks in queue order.
+    /// Tasks in queue order, or the latest closed first (`TaskQuery::latest`).
     pub fn tasks(&self, query: &TaskQuery) -> Result<Vec<Task>> {
         let statuses = query
             .statuses()
@@ -128,7 +128,13 @@ impl Store {
             sql.push_str(" AND t.page = ?");
             args.push(projects::page_key(page).into());
         }
-        sql.push_str(" ORDER BY t.position, t.id");
+        match query.latest {
+            Some(count) => {
+                sql.push_str(" ORDER BY t.finished_at DESC, t.id DESC LIMIT ?");
+                args.push(i64::from(count).into());
+            }
+            None => sql.push_str(" ORDER BY t.position, t.id"),
+        }
         let mut stmt = self.conn.prepare(&sql)?;
         let tasks = stmt
             .query_map(rusqlite::params_from_iter(args), rows::task)?

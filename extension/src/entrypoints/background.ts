@@ -13,7 +13,14 @@ import type { ProjectPatch } from "@/api/ProjectPatch";
 import type { Task } from "@/api/Task";
 import type { TaskDetail } from "@/api/TaskDetail";
 import { installComponentReader, READER_ARGS } from "@/lib/components";
-import { errorText, type Filed, type Replies, type Request, type Site } from "@/lib/messages";
+import {
+  errorText,
+  type AllTasks,
+  type Filed,
+  type Replies,
+  type Request,
+  type Site,
+} from "@/lib/messages";
 import {
   grantedNow,
   notesOf,
@@ -140,6 +147,8 @@ async function answer(
       return site(await paired(), request.url);
     case "tasks":
       return pageTasks(await paired(), request.url);
+    case "all-tasks":
+      return allTasks(await paired(), request.closed);
     case "map":
       return map(await paired(), request.url, request.project);
     case "choose":
@@ -271,15 +280,26 @@ async function site(server: Connection, url: string): Promise<Site> {
   return { project, projects, agents, target, pins };
 }
 
-/** The page's tasks the panel lists: the open ones, then the last closed, newest first. */
+/** The page's tasks the toolbar panel lists: the open ones only, newest first. */
 const PAGE_TASKS = 8;
+/** The closed tasks the side panel lists, when asked for. */
+const CLOSED_TASKS = 20;
 
 async function pageTasks(server: Connection, url: string): Promise<Task[]> {
-  const tasks = await call<Task[]>(server, "GET", `/tasks?page=${encodeURIComponent(url)}`);
-  const open = (task: Task) => ["queued", "in_progress", "blocked"].includes(task.status);
-  return tasks
-    .sort((a, b) => Number(open(b)) - Number(open(a)) || b.created_at - a.created_at)
-    .slice(0, PAGE_TASKS);
+  const page = encodeURIComponent(url);
+  const tasks = await call<Task[]>(server, "GET", `/tasks?page=${page}&open=true`);
+  return tasks.sort((a, b) => b.created_at - a.created_at).slice(0, PAGE_TASKS);
+}
+
+/** The closed ones only on request: they pile up, and the side panel asks every 2 s. */
+async function allTasks(server: Connection, closed: boolean): Promise<AllTasks> {
+  const [open, done] = await Promise.all([
+    call<Task[]>(server, "GET", "/tasks?open=true"),
+    closed
+      ? call<Task[]>(server, "GET", `/tasks?status=done,cancelled&latest=${CLOSED_TASKS}`)
+      : null,
+  ]);
+  return { open: open.sort((a, b) => b.created_at - a.created_at), closed: done };
 }
 
 /** None, which stops the page's pins, when the site is off or nothing is paired. */

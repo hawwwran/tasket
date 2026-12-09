@@ -1,7 +1,7 @@
 // The side panel (plan, Phase 7): a task beside the page it is about, with its state, its
 // discussion and a box to answer in. With no task chosen it lists what waits for the
-// user. The toolbar panel and a click on a pin or note choose the task; the panel follows
-// it while it is in view.
+// user and every open task, and the latest closed ones on request. The toolbar panel and
+// a click on a pin or note choose the task; the panel follows it while it is in view.
 
 import { browser } from "#imports";
 import type { Comment } from "@/api/Comment";
@@ -10,7 +10,7 @@ import type { TaskDetail } from "@/api/TaskDetail";
 import { h, show } from "@/lib/dom";
 import { icon } from "@/lib/icons";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
-import { ask, errorText } from "@/lib/messages";
+import { ask, errorText, type AllTasks } from "@/lib/messages";
 import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
 import { CHIP, reopened, statusWord } from "@/lib/status";
 import { ago } from "@/lib/time";
@@ -61,26 +61,51 @@ function failed(error: unknown): HTMLElement {
   return h("p", { className: "section error" }, errorText(error));
 }
 
+/** The list shows the latest closed tasks too. It stays so while a task is open. */
+let showClosed = false;
+
 class List implements View {
   private shown = "";
 
   async refresh(): Promise<void> {
     let inbox: Inbox;
+    let tasks: AllTasks;
     try {
       if (!(await ask({ type: "status" })).paired) {
         this.draw("unpaired", () => show(app, bar(), unpaired()));
         return;
       }
-      inbox = await ask({ type: "inbox" });
+      [inbox, tasks] = await Promise.all([
+        ask({ type: "inbox" }),
+        ask({ type: "all-tasks", closed: showClosed }),
+      ]);
     } catch (error) {
       if (view === this) show(app, bar(), failed(error));
       this.shown = "";
       return;
     }
+    // An answer for the switch's earlier setting, which a poll asked for before a click.
+    if ((tasks.closed !== null) !== showClosed) return;
     // The ages on the rows change with the minute.
-    const stamp = JSON.stringify(inbox) + Math.floor(Date.now() / 60_000);
+    const stamp = JSON.stringify([inbox, tasks]) + Math.floor(Date.now() / 60_000);
     this.draw(stamp, () => {
-      const nothing = inbox.questions.length + inbox.unseen.length === 0;
+      // A task waiting for an answer is listed as the question; one with news is listed
+      // with the others, marked, and only the rest under New comments.
+      const asked = new Set(inbox.questions.map((question) => question.task.id));
+      const openTasks = tasks.open.filter((task) => !asked.has(task.id));
+      const listed = new Set([...openTasks, ...(tasks.closed ?? [])].map((task) => task.id));
+      const elsewhere = inbox.unseen.filter((task) => !listed.has(task.id));
+      const nothing = inbox.questions.length + elsewhere.length + openTasks.length === 0;
+      // From the answer, not the setting: an answer to an earlier setting may come last.
+      const toggle = h("button", {
+        className: "link",
+        id: "closed",
+        textContent: tasks.closed ? "Hide closed tasks" : "Show closed tasks",
+      });
+      toggle.addEventListener("click", () => {
+        showClosed = !tasks.closed;
+        void this.refresh();
+      });
       show(
         app,
         bar(),
@@ -91,7 +116,8 @@ class List implements View {
             "Questions for you",
             ...inbox.questions.map((question) => questionRow(question, open)),
           ),
-          section("New comments", ...inbox.unseen.map((task) => taskRow(task, open))),
+          section("New comments", ...elsewhere.map((task) => taskRow(task, open))),
+          section("Open tasks", ...openTasks.map((task) => taskRow(task, open))),
           nothing &&
             h(
               "div",
@@ -104,6 +130,10 @@ class List implements View {
                   "or note on the page.",
               ),
             ),
+          tasks.closed &&
+            (section("Closed lately", ...tasks.closed.map((task) => taskRow(task, open))) ??
+              h("p", { className: "section muted" }, "No task is closed yet.")),
+          h("div", { className: "section" }, toggle),
         ),
       );
     });
@@ -144,7 +174,7 @@ class TaskView implements View {
   private busy = false;
 
   constructor(readonly id: number) {
-    const back = h("button", { className: "ghost line", title: "All questions and news" });
+    const back = h("button", { className: "ghost line", title: "All tasks, questions and news" });
     back.append(icon("back"), "All");
     back.addEventListener("click", () => open(null));
     this.words.addEventListener("keydown", (event) => {

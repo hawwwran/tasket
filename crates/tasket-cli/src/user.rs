@@ -133,6 +133,7 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
         project: ls.project.map(resolve_project).transpose()?,
         page: None,
         open: !ls.all,
+        latest: None,
     };
     let tasks = client.tasks(&query).await?;
     if tasks.is_empty() {

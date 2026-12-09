@@ -210,6 +210,10 @@ pub struct TaskQuery {
     /// Only queued, in-progress and blocked tasks.
     #[serde(default)]
     pub open: bool,
+    /// Ordered by when they closed, the latest first, in place of queue order, and only
+    /// this many: with `status` naming the closed ones, the last to close, which pile up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<u32>,
 }
 
 impl TaskQuery {
