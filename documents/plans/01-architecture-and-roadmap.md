@@ -1856,9 +1856,13 @@ So:
   `flatpak-spawn --host` as for `tasket`: the host sees the data dir at the same path,
   and the portal would first ask which app opens a folder. The side panel has no such
   button, as a page cannot open a local folder.
-- Open copies a file attachment to a temporary file named after its `name`, made safe,
-  and hands that to the portal's `OpenURI.OpenFile`, so the desktop picks the app by the
-  real name. Save as goes through `FileChooser.SaveFile`.
+- Open hands the attachment's file to the desktop's opener, as "Open data folder" does
+  its folder: with a folder per task the file lies under its own name, so the desktop
+  picks the app by it, and no copy to a temporary file is needed. Only a file of a kind
+  that merely shows something is opened so: a picture, a PDF, text, an archive. An agent
+  or a page may have attached anything, so a launcher, a script, a program or a page with
+  scripts is shown in its folder instead, where the file manager's own rules for running
+  things hold. Save as goes through `FileChooser.SaveFile`.
 - No new crate is expected: zbus 6.3.0 (through notify-rust) and smithay-client-toolkit
   0.20.0 (through Iced's clipboard) are in `Cargo.lock` already, and are taken at exactly
   those versions so that no third copy comes in. Taking them directly may switch on
@@ -1876,7 +1880,11 @@ So:
    `complete` with `attachments` for agents; the CLI's `--attach`. Built on 2026-12-09,
    but for the setup's rule that lets Claude Code read the attachments folder without
    asking, which is still to be tried. Until steps 3 and 4 the chat names a message's
-   attachments, a line each, and shows the task's own images as before.
+   attachments, a line each, and shows the task's own images as before. Opening them was
+   taken ahead of those steps (the user, 2026-12-09: "the attachments should be
+   openable"): in the app a click on a line or a picture opens the file in the desktop's
+   app for it, and in the side panel it downloads a file and opens a picture in a new
+   tab. Built on 2026-12-09.
 3. The extension: the side panel's box, then the picker's; attachments in the chat.
 4. The app: first a spike of paste and drop, on which nothing in steps 1 to 3 depends. A
    second data device beside the clipboard's has to get an image pasted and a file dropped

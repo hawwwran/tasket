@@ -80,7 +80,7 @@ export type Request =
   | { type: "comment"; task: number; body: string; replyTo: number | null }
   /** The user has the task's discussion in view. */
   | { type: "seen"; task: number }
-  /** An attachment's image, as a data URL. */
+  /** An attachment's bytes as a data URL: an image to show, or any file to hand over. */
   | { type: "image"; id: number }
   /**
    * Opens the task in the side panel, or its list with none, from a click: the background

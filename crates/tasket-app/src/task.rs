@@ -6,10 +6,10 @@
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::Binding;
 use iced::widget::{
-    Column, Row, button, column, container, image, markdown, pick_list, row, scrollable, space,
-    text, text_editor, tooltip,
+    Column, Row, button, column, container, image, markdown, mouse_area, pick_list, row,
+    scrollable, space, text, text_editor, tooltip,
 };
-use iced::{Alignment, Element, Length, Padding, Task as Command, border};
+use iced::{Alignment, Element, Length, Padding, Task as Command, border, mouse};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, ImageType, MORE_SHOWN,
@@ -27,6 +27,8 @@ use crate::theme::{self, Layout, MONO, T};
 use crate::ui::{self, Icon, SPACING, ago, caption, muted};
 
 const REPLY: &str = "reply";
+/// What the task says after the name of an attachment whose file is not on the disk.
+const NO_FILE: &str = ": its file is not in Tasket's folder";
 /// The width of the names beside what the browser captured.
 const CAPTURE_LABELS: f32 = 68.0;
 
@@ -64,6 +66,8 @@ pub(crate) enum Message {
     Link(markdown::Uri),
     /// Show the task's folder of files in the file manager.
     OpenFolder,
+    /// Open an attachment of the task or of a comment in the desktop's app for it.
+    OpenFile(AttachmentId),
 }
 
 impl State {
@@ -178,6 +182,26 @@ impl State {
                 // A file whose move to the task's folder is still to come waits beside
                 // it, in `new/`: the folder of them all shows where.
                 desktop::show_folder(if folder.is_dir() { &folder } else { &files });
+            }
+            Message::OpenFile(id) => {
+                let Some(file) = self
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| attachment(detail, id))
+                else {
+                    return Command::none();
+                };
+                let files = data.attachments();
+                let places = [file.path_in(&files), file.waiting_path_in(&files)];
+                let missed = |error: &String| error.ends_with(NO_FILE);
+                match places.iter().find(|place| place.is_file()) {
+                    Some(place) => {
+                        desktop::open_file(place);
+                        // An earlier miss is over; another error stays.
+                        self.error = self.error.take().filter(|error| !missed(error));
+                    }
+                    None => self.error = Some(format!("{}{NO_FILE}", file.label())),
+                }
             }
         }
         Command::none()
@@ -344,7 +368,7 @@ impl State {
         if let Some(shots) = self.shots(t) {
             opening = opening.push(shots);
         }
-        if let Some(files) = chat::attached(t, other_files(detail)) {
+        if let Some(files) = chat::attached(t, other_files(detail), open_file) {
             opening = opening.push(files);
         }
         let filed = match task.kind {
@@ -400,7 +424,7 @@ impl State {
         if let Some(done_when) = &task.done_when {
             story = story.push(fact(t, "Done when", done_when));
         }
-        if let Some(files) = chat::attached(t, other_files(detail)) {
+        if let Some(files) = chat::attached(t, other_files(detail), open_file) {
             story = story.push(files);
         }
         let shots = self.shots(t);
@@ -511,16 +535,20 @@ impl State {
             return None;
         }
         let mut shots = Column::new().spacing(SPACING);
-        for (_, handle) in &self.images {
+        for (id, handle) in &self.images {
             shots = shots.push(match handle {
                 Some(handle) => Element::from(
-                    container(
-                        image(handle.clone())
-                            .width(Length::Shrink)
-                            .border_radius(t.panel_radius - 1.0),
+                    mouse_area(
+                        container(
+                            image(handle.clone())
+                                .width(Length::Shrink)
+                                .border_radius(t.panel_radius - 1.0),
+                        )
+                        .padding(1)
+                        .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius)),
                     )
-                    .padding(1)
-                    .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius)),
+                    .on_press(open_file(*id))
+                    .interaction(mouse::Interaction::Pointer),
                 ),
                 None => muted(t, "Loading the screenshot...").into(),
             });
@@ -535,9 +563,11 @@ impl State {
         detail: &'a TaskDetail,
         opening: Option<Element<'a, AppMessage>>,
     ) -> Element<'a, AppMessage> {
-        chat::view(t, task, &detail.comments, &self.fresh, opening, |comment| {
-            AppMessage::Task(Message::ReplyTo(Some(comment)))
-        })
+        let asks = chat::Asks {
+            reply: |comment| AppMessage::Task(Message::ReplyTo(Some(comment))),
+            open: open_file,
+        };
+        chat::view(t, task, &detail.comments, &self.fresh, opening, asks)
     }
 
     fn reply_box<'a>(&'a self, t: T, task: &Task) -> Element<'a, AppMessage> {
@@ -835,6 +865,21 @@ fn open_link(uri: &markdown::Uri) {
         return;
     }
     desktop::open_link(uri.as_str());
+}
+
+fn open_file(id: AttachmentId) -> AppMessage {
+    AppMessage::Task(Message::OpenFile(id))
+}
+
+/// The task's own attachment or a comment's.
+fn attachment(detail: &TaskDetail, id: AttachmentId) -> Option<&Attachment> {
+    let commented = detail.comments.iter().flat_map(|said| &said.attachments);
+    let mut all = detail
+        .attachments
+        .iter()
+        .chain(&detail.files)
+        .chain(commented);
+    all.find(|attachment| attachment.id == id)
 }
 
 /// Whether the task has a folder of files: its own attachments or a comment's.

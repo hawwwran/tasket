@@ -46,11 +46,16 @@ impl Attachment {
     /// `14/17-build.log`, and in `new/` until a task or a comment takes it. The task's
     /// number names the folder, as a title changes and a number does not.
     pub fn path_in(&self, dir: &Path) -> PathBuf {
-        let folder = match self.task {
-            Some(task) => task_folder(dir, task),
-            None => dir.join(NEW_UPLOADS),
-        };
-        folder.join(self.file_name())
+        match self.task {
+            Some(task) => task_folder(dir, task).join(self.file_name()),
+            None => self.waiting_path_in(dir),
+        }
+    }
+
+    /// Where its file waited until a task took it. A file whose move to the task's folder
+    /// failed is still there.
+    pub fn waiting_path_in(&self, dir: &Path) -> PathBuf {
+        dir.join(NEW_UPLOADS).join(self.file_name())
     }
 
     /// The name of its file: its own name after its id, as `17-build.log`, so that it opens
@@ -272,6 +277,10 @@ mod tests {
         assert_eq!(
             log.path_in(dir),
             Path::new("/data/attachments/14/17-build.log")
+        );
+        assert_eq!(
+            log.waiting_path_in(dir),
+            Path::new("/data/attachments/new/17-build.log")
         );
 
         assert_eq!(task_folder(dir, 14), Path::new("/data/attachments/14"));

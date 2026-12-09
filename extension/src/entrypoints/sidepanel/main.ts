@@ -388,6 +388,9 @@ class TaskView implements View {
     }
     for (const attachment of pictures) {
       const shot = h("img", { className: "shot", alt: "The screenshot filed with the task" });
+      const larger = h("button", { className: "picture", title: "Open the picture in a new tab" });
+      larger.append(shot);
+      larger.addEventListener("click", () => void openAttachment(attachment, larger));
       const known = this.images.get(attachment.id);
       if (known) {
         shot.src = known;
@@ -397,10 +400,10 @@ class TaskView implements View {
             this.images.set(attachment.id, data);
             shot.src = data;
           },
-          () => shot.replaceWith(h("span", { className: "muted small" }, "No screenshot")),
+          () => larger.replaceWith(h("span", { className: "muted small" }, "No screenshot")),
         );
       }
-      said.append(shot);
+      said.append(larger);
     }
     const others = attached(files.filter((file) => !isPicture(file)));
     if (others) said.append(others);
@@ -578,9 +581,19 @@ function isPicture(attachment: Attachment): boolean {
   return ["image/png", "image/jpeg", "image/webp"].includes(attachment.mime) && pixels <= 24e6;
 }
 
+/** What to call an attachment: its name, or its file's when it came without one. */
+function nameOf(attachment: Attachment): string {
+  const kinds: Record<string, string> = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+  };
+  return attachment.name ?? `${attachment.id}.${kinds[attachment.mime] ?? "bin"}`;
+}
+
 /**
- * What is attached, a line each with its name and size. Showing the images and downloading
- * the files comes with the extension's attachments (Phase 7b, step 3).
+ * What is attached, a line each with its name and size: a click opens it. Showing the
+ * comments' images comes with the extension's attachments (Phase 7b, step 3).
  */
 function attached(attachments: Attachment[]): HTMLElement | null {
   if (attachments.length === 0) return null;
@@ -588,10 +601,67 @@ function attached(attachments: Attachment[]): HTMLElement | null {
   for (const attachment of attachments) {
     const kib = Math.ceil(attachment.size / 1024);
     const size = kib < 1024 ? `${kib} KiB` : `${(attachment.size / (1 << 20)).toFixed(1)} MiB`;
-    const name = attachment.name ?? `attachment ${attachment.id}`;
-    lines.append(h("span", { className: "mono muted small" }, `${name} · ${size}`));
+    const name = nameOf(attachment);
+    const line = h("button", {
+      className: "link mono",
+      title: isPicture(attachment) ? `Open ${name} in a new tab` : `Download ${name}`,
+      textContent: `${name} · ${size}`,
+    });
+    line.addEventListener("click", () => void openAttachment(attachment, line));
+    lines.append(line);
   }
   return lines;
+}
+
+/**
+ * The addresses of the pictures opened in tabs, by attachment. Each is asked for once, also
+ * while it is on its way, and its tab shows it for as long as this panel, which made the
+ * address, is open.
+ */
+const shown = new Map<number, Promise<string>>();
+
+/** An address in this page for an attachment's bytes. */
+async function addressOf(id: number): Promise<string> {
+  // They come through the background, which holds the server's token.
+  const data = await ask({ type: "image", id });
+  return URL.createObjectURL(await (await fetch(data)).blob());
+}
+
+/** Puts why a click failed under what was clicked, or takes that away again. */
+function notOpened(from: HTMLElement, why: string | null): void {
+  const said = from.nextElementSibling;
+  if (said?.classList.contains("why")) said.remove();
+  from.classList.toggle("error", why !== null);
+  if (why !== null) from.after(h("span", { className: "why error small" }, why));
+}
+
+/**
+ * Shows a picture in a tab of its own and hands any other file to the browser as a
+ * download under its name: a page cannot open a file on the disk. `from` is what was
+ * clicked.
+ */
+async function openAttachment(attachment: Attachment, from: HTMLElement): Promise<void> {
+  const picture = isPicture(attachment);
+  let address = shown.get(attachment.id);
+  if (!address) {
+    address = addressOf(attachment.id);
+    if (picture) shown.set(attachment.id, address);
+  }
+  try {
+    const url = await address;
+    if (picture) {
+      // Not `window.open`, which Chrome refuses once the click is a few seconds old.
+      await browser.tabs.create({ url });
+    } else {
+      h("a", { href: url, download: nameOf(attachment) }).click();
+      // After the browser has taken the download.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+    notOpened(from, null);
+  } catch (error) {
+    shown.delete(attachment.id);
+    notOpened(from, errorText(error));
+  }
 }
 
 /** One message on its speaker's side. The first of a run carries the name, an agent's its tile. */

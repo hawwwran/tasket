@@ -1557,3 +1557,41 @@ fn a_task_with_files_offers_its_folder() {
     open_with(&mut app, 14, bare());
     assert!(screen(&app).find(FOLDER).is_err());
 }
+
+#[test]
+fn a_click_on_an_attachment_opens_its_file() {
+    let log = |id, comment| Attachment {
+        id,
+        task: Some(14),
+        comment,
+        name: Some("build.log".into()),
+        mime: "text/plain".into(),
+        size: 2048,
+        created_at: now(),
+        width: None,
+        height: None,
+    };
+    let mut with_files = detail();
+    with_files.files = vec![log(8, None)];
+    with_files.comments[0].attachments = vec![Attachment {
+        name: Some("after.pdf".into()),
+        ..log(9, Some(1))
+    }];
+    for mut app in [loaded(), loaded_in_roll_call()] {
+        open_with(&mut app, 14, with_files.clone());
+        // The task's own file and a comment's each ask for their own.
+        for (line, id) in [("build.log · 2 KiB", 8), ("after.pdf · 2 KiB", 9)] {
+            let mut ui = screen(&app);
+            ui.click(line).unwrap();
+            let messages: Vec<Message> = ui.into_messages().collect();
+            assert!(
+                matches!(messages[..], [Message::Task(task::Message::OpenFile(asked))] if asked == id),
+                "{messages:?}"
+            );
+        }
+        // This test's data dir holds no file: the app says so instead of opening nothing.
+        let _ = app.update(Message::Task(task::Message::OpenFile(9)));
+        let missing = "after.pdf: its file is not in Tasket's folder";
+        assert!(screen(&app).find(missing).is_ok());
+    }
+}

@@ -6,7 +6,9 @@
 use iced::alignment::Horizontal;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, border};
-use tasket_types::{AgentId, Attachment, Author, Comment, CommentId, CommentKind, Task, TaskKind};
+use tasket_types::{
+    AgentId, Attachment, AttachmentId, Author, Comment, CommentId, CommentKind, Task, TaskKind,
+};
 
 use crate::app::Message as AppMessage;
 use crate::theme::{self, BOLD, MEDIUM, MONO, T};
@@ -43,6 +45,13 @@ enum Entry<'a> {
     Mark(&'static str),
 }
 
+/// What the chat asks for: a reply to a comment, and an attachment opened.
+#[derive(Clone, Copy)]
+pub(crate) struct Asks {
+    pub(crate) reply: fn(CommentId) -> AppMessage,
+    pub(crate) open: fn(AttachmentId) -> AppMessage,
+}
+
 /// The chat of `task`. `opening` is the task itself, shown as its filer's first message
 /// where no page beside the chat shows it. `fresh` comments are marked as new.
 pub(crate) fn view<'a>(
@@ -51,7 +60,7 @@ pub(crate) fn view<'a>(
     comments: &'a [Comment],
     fresh: &[CommentId],
     opening: Option<Element<'a, AppMessage>>,
-    on_reply: fn(CommentId) -> AppMessage,
+    asks: Asks,
 ) -> Element<'a, AppMessage> {
     let mut entries = Vec::new();
     if let Some(words) = opening {
@@ -84,7 +93,7 @@ pub(crate) fn view<'a>(
         entries.push(Entry::Said {
             speaker: Speaker::of(&comment.author),
             asks: comment.kind == CommentKind::Question,
-            words: said(t, comment, fresh.contains(&comment.id), on_reply),
+            words: said(t, comment, fresh.contains(&comment.id), asks),
         });
     }
     entries.extend(summary);
@@ -139,12 +148,7 @@ fn result<'a>(t: T, label: &'static str, said: &'a str) -> Element<'a, AppMessag
 }
 
 /// A comment's words over its id, what it is, its age and the way to reply to it.
-fn said<'a>(
-    t: T,
-    comment: &'a Comment,
-    fresh: bool,
-    on_reply: fn(CommentId) -> AppMessage,
-) -> Element<'a, AppMessage> {
+fn said<'a>(t: T, comment: &'a Comment, fresh: bool, asks: Asks) -> Element<'a, AppMessage> {
     let mut about = row![
         text(format!("c{}", comment.id))
             .size(t.size.small)
@@ -180,7 +184,7 @@ fn said<'a>(
         button(ui::small_label(t, "Reply").color(t.muted))
             .padding([0.0, 4.0])
             .style(t.ghost())
-            .on_press(on_reply(comment.id)),
+            .on_press((asks.reply)(comment.id)),
     );
     let mut words = Column::new().spacing(2);
     if comment.done {
@@ -190,18 +194,19 @@ fn said<'a>(
     if !comment.body.is_empty() {
         words = words.push(text(&comment.body).size(t.size.lead).color(t.ink));
     }
-    if let Some(files) = attached(t, &comment.attachments) {
+    if let Some(files) = attached(t, &comment.attachments, asks.open) {
         words = words.push(files);
     }
     // In a narrow pane the line breaks before it is squeezed.
     words.push(about.wrap()).into()
 }
 
-/// What is attached, a line each with its name and size. Showing the images and opening
-/// the files comes with the app's attachments (Phase 7b, step 4).
+/// What is attached, a line each with its name and size: a click opens the file. Showing
+/// the comments' images comes with the app's attachments (Phase 7b, step 4).
 pub(crate) fn attached<'a, 'b>(
     t: T,
     attachments: impl IntoIterator<Item = &'b Attachment>,
+    on_open: fn(AttachmentId) -> AppMessage,
 ) -> Option<Element<'a, AppMessage>> {
     let mut attachments = attachments.into_iter().peekable();
     attachments.peek()?;
@@ -211,11 +216,14 @@ pub(crate) fn attached<'a, 'b>(
             bytes if bytes < 1 << 20 => format!("{} KiB", (bytes + 1023) / 1024),
             bytes => format!("{:.1} MiB", bytes as f64 / f64::from(1 << 20)),
         };
+        let line = text(format!("{} · {size}", attachment.label()))
+            .size(t.size.small)
+            .font(MONO);
         lines = lines.push(
-            text(format!("{} · {size}", attachment.label()))
-                .size(t.size.small)
-                .font(MONO)
-                .color(t.muted),
+            button(line)
+                .padding([1.0, 4.0])
+                .style(t.link())
+                .on_press(on_open(attachment.id)),
         );
     }
     Some(lines.into())

@@ -390,6 +390,19 @@ impl Tokens {
         }
     }
 
+    /// A name that opens what it names, in the ink of the links in a task's words.
+    pub(crate) fn link(&'static self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hovered.then(|| self.soft.into()),
+                text_color: self.accent_ink,
+                border: Border::default().rounded(self.corner(true)),
+                ..button::Style::default()
+            }
+        }
+    }
+
     /// An action in a line of text: no outline until the pointer is on it.
     pub(crate) fn ghost(&'static self) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| {

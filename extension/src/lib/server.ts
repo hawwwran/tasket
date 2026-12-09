@@ -43,7 +43,10 @@ export async function inbox(connection: Connection, page?: string): Promise<Inbo
   }
 }
 
-/** An attachment's image as a data URL, for a page of the extension to show. */
+/**
+ * An attachment's bytes as a data URL, for a page of the extension to show as an image or
+ * to hand to the user as a file.
+ */
 export async function image(connection: Connection, id: number): Promise<string> {
   const headers = { Authorization: `Bearer ${connection.token}` };
   const response = await send(connection.port, `/attachments/${id}`, { method: "GET", headers });

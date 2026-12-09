@@ -2,6 +2,8 @@
 // the element it is about, the toolbar counts what waits, and the side panel answers. The
 // side panel is opened as a page of its own: a headless Chromium shows none.
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { overlayParts, start, type Harness } from "./harness";
 
@@ -272,4 +274,55 @@ test("the toolbar panel lists the page's open tasks and the side panel every tas
   const reopened = (await api("GET", `/tasks/${done.id}`)).task;
   expect(reopened.status).toBe("queued");
   expect(reopened.result).toBe("Made it green");
+});
+
+/** Uploads a file as a client does before it files what takes it, and gives its id. */
+async function upload(name: string, bytes: Buffer): Promise<number> {
+  const token = readFileSync(join(harness.dataDir, "token"), "utf8").trim();
+  const address = `http://127.0.0.1:${harness.port}/attachments?name=${encodeURIComponent(name)}`;
+  const response = await fetch(address, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: new Uint8Array(bytes),
+  });
+  expect(response.status).toBe(201);
+  return (await response.json()).id;
+}
+
+test("a click on an attachment downloads a file and opens a picture", async () => {
+  const extension = await harness.paired();
+  const onePixel =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const log = await upload("build.log", Buffer.from("all green\n"));
+  const shot = await upload("after.png", Buffer.from(onePixel, "base64"));
+  const task = await api("POST", "/tasks", {
+    body: "Check the build",
+    source: "cli",
+    attachments: [log, shot],
+  });
+  const notes = await upload("notes.txt", Buffer.from("see line 3\n"));
+  await api("POST", `/tasks/${task.id}/comments`, { body: "My notes", attachments: [notes] });
+
+  const panel = await harness.context.newPage();
+  await panel.goto(`${extension}/sidepanel.html?task=${task.id}`);
+
+  // The task's own file and a comment's come as downloads under their names.
+  for (const [name, holds] of [
+    ["build.log", "all green\n"],
+    ["notes.txt", "see line 3\n"],
+  ] as const) {
+    const line = panel.getByTitle(`Download ${name}`);
+    await expect(line).toContainText(`${name} · 1 KiB`);
+    const [download] = await Promise.all([panel.waitForEvent("download"), line.click()]);
+    expect(download.suggestedFilename()).toBe(name);
+    expect(readFileSync(await download.path(), "utf8")).toBe(holds);
+  }
+
+  // The picture opens in a tab of its own.
+  const picture = panel.getByTitle("Open the picture in a new tab");
+  await expect(picture.locator("img")).toHaveJSProperty("naturalWidth", 1);
+  const [tab] = await Promise.all([harness.context.waitForEvent("page"), picture.click()]);
+  await tab.waitForLoadState();
+  expect(tab.url()).toMatch(/^blob:chrome-extension:/);
+  expect(await tab.evaluate(() => document.images[0]?.naturalWidth)).toBe(1);
 });

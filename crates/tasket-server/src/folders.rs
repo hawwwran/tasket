@@ -28,7 +28,7 @@ pub(crate) fn read(dir: &Path, of: &Attachment) -> io::Result<Vec<u8>> {
     match fs::read(of.path_in(dir)) {
         // Its move to the task's folder failed, or is still to come.
         Err(err) if err.kind() == ErrorKind::NotFound && of.task.is_some() => {
-            fs::read(waiting(of).path_in(dir))
+            fs::read(of.waiting_path_in(dir))
         }
         read => read,
     }
@@ -49,7 +49,7 @@ pub(crate) fn remove(dir: &Path, dropped: &[Attachment]) {
 /// will not move is still read where it waits (`read`), and `tidy` tries again.
 pub(crate) fn settle(dir: &Path, taken: &[Attachment]) {
     for attachment in taken {
-        let from = waiting(attachment).path_in(dir);
+        let from = attachment.waiting_path_in(dir);
         match move_file(&from, &attachment.path_in(dir)) {
             // Taken by a guess of its id while its upload still runs: `tidy` moves it.
             Err(err) if err.kind() != ErrorKind::NotFound => {
@@ -110,7 +110,7 @@ pub(crate) fn tidy<E: Display>(
             if to == path {
                 continue;
             }
-            if to.exists() || (flat && waiting(&of).path_in(dir).exists()) {
+            if to.exists() || (flat && of.waiting_path_in(dir).exists()) {
                 // The flat layout's leftover of an id given again: the record's own file
                 // is in its place, or waits for its move.
                 remove_file(&path);
@@ -144,14 +144,6 @@ fn files_in(folder: &Path) -> Vec<(PathBuf, String)> {
 fn flat_name(name: &str, id: AttachmentId) -> bool {
     name.strip_prefix(&format!("{id}."))
         .is_some_and(|end| !end.is_empty() && end.chars().all(|c| c.is_ascii_alphanumeric()))
-}
-
-/// The record as it was before a task took it, which names where its file waited.
-fn waiting(of: &Attachment) -> Attachment {
-    Attachment {
-        task: None,
-        ..of.clone()
-    }
 }
 
 /// No attachment's file is named so: its name starts with its id.
