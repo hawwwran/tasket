@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tasket design direction 3: Roll call</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Direction 3, Roll call. The agents have names, so the app reads as a roll call of
+   colleagues: each one a sentence about what it is doing, its question a speech bubble that
+   is answered where it stands. Every agent has a colour of its own, used for its tile, its
+   speech and its pins and for nothing else; actions are ink. Space Grotesk for names and
+   titles, Inter for everything said. */
+.d3 { --paper: #ffffff; --soft: #f3f4f6; --ink: #15171c; --muted: #676d7a; --line: #e4e6ea; --done: #2b7a4b;
+  --paul: #d9480f; --paul-bg: #fff1e8; --zoe: #0b7285; --zoe-bg: #e3f4f7; --erik: #6741d9; --erik-bg: #efeafc; --kira: #868e96; --kira-bg: #f1f3f5;
+  font: 400 14px/1.5 Inter, sans-serif; color: var(--ink); }
+.d3 .g { font-family: "Space Grotesk", sans-serif; }
+.d3 .mono { font-family: "JetBrains Mono", monospace; font-size: 12.5px; }
+.d3 .mut { color: var(--muted); }
+.d3 .id { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.d3.app { background: var(--paper); display: flex; flex-direction: column; }
+.d3 .top { height: 52px; display: flex; align-items: center; gap: 24px; padding: 0 28px; }
+.d3 .top .logo { font: 700 18px "Space Grotesk"; display: flex; gap: 9px; align-items: center; }
+.d3 .top .logo svg { width: 22px; height: 22px; }
+.d3 .top .sp { flex: 1; }
+.d3 .top a { color: var(--muted); }
+.d3 .top a.on { color: var(--ink); font-weight: 600; box-shadow: 0 2px 0 var(--ink); padding: 3px 0; }
+.d3 .cols { flex: 1; display: flex; min-height: 0; padding: 0 28px; gap: 36px; }
+.d3 .roll { flex: 1; min-width: 0; }
+.d3 .ask-bar { display: flex; align-items: center; gap: 10px; height: 46px; border: 1.5px solid var(--ink); border-radius: 23px; padding: 0 6px 0 18px; font-size: 15px; }
+.d3 .ask-bar .pick { background: var(--soft); border-radius: 14px; padding: 2px 26px 2px 11px; position: relative; font-weight: 500; }
+.d3 .ask-bar .pick::after { content: ""; position: absolute; right: 10px; top: 11px; border: 4px solid transparent; border-top-color: var(--muted); }
+.d3 .ask-bar .ph { flex: 1; color: var(--muted); }
+.d3 .btn { display: inline-block; height: 34px; line-height: 34px; padding: 0 16px; border-radius: 17px; background: var(--ink); color: #fff; font-weight: 500; white-space: nowrap; }
+.d3 .btn.quiet { background: none; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--line); }
+.d3 .btn.small { height: 28px; line-height: 28px; padding: 0 12px; font-size: 13px; }
+
+.d3 .tile { width: 40px; height: 40px; border-radius: 12px; color: #fff; font: 700 20px/40px "Space Grotesk"; text-align: center; flex: none; }
+.d3 .tile.paul { background: var(--paul); } .d3 .tile.zoe { background: var(--zoe); } .d3 .tile.erik { background: var(--erik); }
+.d3 .tile.kira { background: none; color: var(--kira); box-shadow: inset 0 0 0 2px #ced4da; }
+.d3 .tile.sm { width: 26px; height: 26px; border-radius: 8px; font-size: 14px; line-height: 26px; }
+.d3 .person { display: flex; gap: 14px; padding: 15px 0; border-top: 1px solid var(--line); }
+.d3 .person:first-of-type { border-top: 0; }
+.d3 .person .what { flex: 1; min-width: 0; }
+.d3 .person .line { font-size: 16px; line-height: 1.4; }
+.d3 .person .line b { font: 700 18px "Space Grotesk"; margin-right: 2px; }
+.d3 .person .next { color: var(--muted); margin-top: 1px; }
+.d3 .person .side-note { color: var(--muted); font-size: 13px; white-space: nowrap; padding-top: 3px; }
+/* Speech: a bubble in the speaker's tint, square at the corner nearest the speaker. */
+.d3 .speech { margin-top: 9px; border-radius: 4px 14px 14px 14px; padding: 11px 14px; font-size: 15px; }
+.d3 .speech.paul { background: var(--paul-bg); }
+.d3 .speech .meta { font-size: 12.5px; color: var(--paul); font-weight: 600; margin-bottom: 1px; display: flex; gap: 8px; }
+.d3 .speech .meta span { color: var(--muted); font-weight: 400; }
+.d3 .speech .meta .cid { margin-left: auto; }
+.d3 .answer { margin-top: 8px; display: flex; gap: 8px; align-items: center; border: 1.5px solid var(--ink); border-radius: 14px 14px 4px 14px; padding: 5px 5px 5px 14px; }
+.d3 .answer div { flex: 1; }
+.d3 .rest h4 { margin: 20px 0 2px; font: 700 15px "Space Grotesk"; }
+.d3 .rest .t { display: flex; gap: 10px; padding: 5px 0; }
+.d3 .rest .t span:nth-child(2) { flex: 1; }
+.d3 .aside { width: 300px; padding-top: 4px; }
+.d3 .aside h4 { margin: 0 0 6px; font: 700 15px "Space Grotesk"; }
+.d3 .aside .d { display: flex; gap: 9px; padding: 6px 0; align-items: flex-start; }
+.d3 .aside .d .tick { color: var(--done); font-weight: 700; }
+.d3 .aside .d div { flex: 1; } .d3 .aside .d small { display: block; color: var(--muted); font-size: 12.5px; }
+.d3 .aside .setup { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.d3 .aside .setup b { color: var(--ink); font-weight: 500; }
+
+.d3 .page { flex: 1; display: flex; gap: 36px; padding: 0 28px; min-height: 0; }
+.d3 .page .col { flex: 1; min-width: 0; }
+.d3 .back { color: var(--muted); margin-bottom: 6px; }
+.d3 .page h3 { margin: 0 0 4px; font: 700 26px/1.25 "Space Grotesk"; }
+.d3 .page h3 span { color: var(--muted); font-weight: 500; margin-right: 8px; }
+.d3 .sub { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-bottom: 16px; }
+.d3 .sub .sp { flex: 1; }
+.d3 .page p { margin: 0 0 14px; font-size: 16px; }
+.d3 .figure { display: flex; gap: 14px; background: var(--soft); border-radius: 14px; padding: 12px; }
+.d3 .figure .shot { width: 250px; border-radius: 8px; background: #f6f4ee; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.d3 .figure .shot span { padding: 7px 14px; border-radius: 4px; font: 600 13px "Noto Sans"; }
+.d3 .figure .shot .c { background: #e6e2d6; color: #26302a; } .d3 .figure .shot .s { background: #1f5c46; color: #fff; outline: 2px solid var(--paul); outline-offset: 3px; }
+.d3 .figure dl { margin: 2px 0; display: grid; grid-template-columns: 64px 1fr; row-gap: 2px; flex: 1; }
+.d3 .figure dt { color: var(--muted); font-size: 13px; } .d3 .figure dd { margin: 0; }
+.d3 .talkcol { width: 440px; display: flex; flex-direction: column; padding-bottom: 20px; }
+.d3 .talkcol h4 { margin: 34px 0 4px; font: 700 15px "Space Grotesk"; }
+.d3 .talkcol .turn { display: flex; gap: 10px; }
+.d3 .talkcol .turn .speech { flex: 1; margin-top: 6px; }
+.d3 .talkcol .turn .tile { margin-top: 6px; }
+.d3 .talkcol .sp { flex: 1; }
+
+/* The extension. */
+.d3.popup { position: absolute; top: 6px; right: 10px; width: 348px; background: var(--paper); border-radius: 16px; padding: 16px;
+  box-shadow: 0 0 0 1px var(--line), 0 14px 34px rgba(20,24,40,.24); }
+.d3.popup .hd { display: flex; align-items: center; gap: 8px; font: 700 17px "Space Grotesk"; margin-bottom: 12px; }
+.d3.popup .hd svg { width: 20px; height: 20px; }
+.d3.popup .hd span { margin-left: auto; font: 400 12.5px Inter; color: var(--done); }
+.d3.popup .ask-bar { height: 42px; font-size: 14px; padding-left: 14px; gap: 8px; white-space: nowrap; }
+.d3.popup .turn { display: flex; gap: 9px; margin-top: 14px; }
+.d3.popup .turn .speech { flex: 1; margin: 0; font-size: 14px; }
+.d3.popup h4 { margin: 16px 0 2px; font: 700 14px "Space Grotesk"; }
+.d3.popup .t { display: flex; gap: 9px; padding: 4px 0; align-items: center; }
+.d3.popup .t span:nth-child(2) { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d3.popup .sw { display: flex; gap: 9px; align-items: center; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.d3 .toggle { width: 32px; height: 18px; border-radius: 9px; background: var(--ink); position: relative; }
+.d3 .toggle::after { content: ""; position: absolute; right: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+.d3 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.d3.side { width: 372px; border-left: 1px solid #cfd2d9; background: var(--paper); padding: 16px; display: flex; flex-direction: column; }
+.d3.side h3 { margin: 0 0 4px; font: 700 20px/1.25 "Space Grotesk"; }
+.d3.side h3 span { color: var(--muted); font-weight: 500; margin-right: 6px; }
+.d3.side p { margin: 12px 0; font-size: 15px; }
+.d3.side .turn { display: flex; gap: 9px; }
+.d3.side .turn .speech { flex: 1; margin: 0; }
+.d3.side .sp { flex: 1; }
+
+.d3.pin { position: absolute; top: -17px; right: -14px; height: 22px; padding: 0 8px 0 3px; border-radius: 11px; display: flex; align-items: center; gap: 5px;
+  font: 600 11.5px Inter, sans-serif; color: #fff; box-shadow: 0 0 0 2px #fff; white-space: nowrap; font-style: normal; }
+.d3.pin b { width: 16px; height: 16px; border-radius: 50%; background: #fff; font: 700 11px/16px "Space Grotesk"; text-align: center; }
+.d3.pin.paul { background: var(--paul); } .d3.pin.paul b { color: var(--paul); }
+.d3.note { position: absolute; right: -6px; top: 48px; width: 268px; background: var(--paul-bg); border-radius: 14px 4px 14px 14px; padding: 11px 14px;
+  box-shadow: 0 0 0 1.5px var(--paul), 0 10px 26px rgba(20,24,40,.2); font: 400 14px/1.45 Inter, sans-serif; color: var(--ink); text-align: left; white-space: normal; }
+.d3.note .meta { font-size: 12.5px; color: var(--paul); font-weight: 600; display: flex; justify-content: space-between; }
+.d3.note .meta b { color: var(--muted); font-weight: 400; }
+.d3.note .hint { margin-top: 6px; color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+
+<section class="sheet" id="app">
+  <h1>Direction 3: Roll call</h1>
+  <p>The agents have names, so the app reads as a roll call: each agent is a sentence about what it is
+     doing, and its question is a speech bubble you answer right where it stands, without opening the task.
+     Each agent has a colour of its own, on its tile, its speech and its pins; actions are ink.</p>
+
+  <h2>Desktop app: the roll, with Paul's question answered in place</h2>
+  <div class="window d3 app">
+    <div class="top"><span class="logo"><svg viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="26" fill="#15171c"/><rect x="26" y="30" width="76" height="18" rx="9" fill="#fff"/><rect x="26" y="56" width="76" height="18" rx="9" fill="#fff" fill-opacity=".82"/><rect x="26" y="82" width="54" height="18" rx="9" fill="#fff" fill-opacity=".58"/></svg>Tasket</span>
+      <span class="sp"></span><a class="on">Roll</a><a>Done</a><a>Agents</a><a>Setup</a></div>
+    <div class="cols">
+      <div class="roll">
+        <div class="ask-bar"><span>Ask</span><span class="pick">whoever is free on shop-web</span><span>to</span><span class="ph">change something</span><span class="btn">Queue it</span></div>
+        <div style="height:8px"></div>
+        <div class="person"><i class="tile paul">P</i><div class="what">
+          <div class="line"><b>Paul</b> is waiting for your answer on <span class="id">#14</span> Remove the … in the button.</div>
+          <div class="speech paul"><div class="meta">Paul asks <span>5 min ago</span></div>There are two Save buttons on that page. Which one?</div>
+          <div class="answer"><div>The one in the cart form, next to Cancel.</div><span class="btn small">Answer</span></div>
+          <div class="next" style="margin-top:8px">Then <span class="id">#15</span> Align the totals.</div></div>
+          <span class="side-note">shop-web</span></div>
+        <div class="person"><i class="tile zoe">Z</i><div class="what">
+          <div class="line"><b>Zoe</b> is working on <span class="id">#21</span> Keep the coupon after a reload.</div>
+          <div class="next">Then <span class="id">#22</span> Show the last viewed items in an empty cart.</div></div>
+          <span class="side-note">checkout flow</span></div>
+        <div class="person"><i class="tile erik">E</i><div class="what">
+          <div class="line"><b>Erik</b> is idle, with nothing queued.</div></div>
+          <span class="btn quiet small">Give Erik a task</span></div>
+        <div class="person"><i class="tile kira">K</i><div class="what">
+          <div class="line"><b>Kira</b> has left. <span class="id">#19</span> Tidy the order summary needs someone.</div></div>
+          <span class="btn quiet small">Reassign</span></div>
+        <div class="rest">
+          <h4 class="g">Nobody's yet</h4>
+          <div class="t"><span class="id">#16</span><span>Translate the error page</span><span class="mut">for anyone on shop-web</span></div>
+          <div class="t"><span class="id">#17</span><span>Try the dark theme</span><span class="mut">backlog</span></div>
+        </div>
+      </div>
+      <div class="aside">
+        <h4>Done today</h4>
+        <div class="d"><span class="tick">✓</span><div><span class="id">#9</span> Round the totals to two places<small>Zoe, 1 h ago</small></div></div>
+        <div class="d"><span class="tick">✓</span><div><span class="id">#8</span> Fix the focus ring on the coupon field<small>Paul, 2 h ago</small></div></div>
+        <div class="d"><span class="tick">✓</span><div><span class="id">#6</span> Move the cart badge into the header<small>Zoe, this morning</small></div></div>
+        <div class="setup"><b>Everything is set up.</b> The server starts at login; Claude Code and Chrome are connected.</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Desktop app: task #14 as a page, its discussion as a conversation</h2>
+  <div class="window d3 app">
+    <div class="top"><span class="logo"><svg viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="26" fill="#15171c"/><rect x="26" y="30" width="76" height="18" rx="9" fill="#fff"/><rect x="26" y="56" width="76" height="18" rx="9" fill="#fff" fill-opacity=".82"/><rect x="26" y="82" width="54" height="18" rx="9" fill="#fff" fill-opacity=".58"/></svg>Tasket</span>
+      <span class="sp"></span><a class="on">Roll</a><a>Done</a><a>Agents</a><a>Setup</a></div>
+    <div class="page">
+      <div class="col">
+        <div class="back">← Back to the roll</div>
+        <h3><span>#14</span>Remove the … in the button</h3>
+        <div class="sub"><i class="tile paul sm">P</i><span>Paul's, waiting for your answer. Filed from the cart page 20 min ago.</span></div>
+        <p>Remove the … in the button. It reads <i>Save...</i> on the cart page.</p>
+        <div class="figure"><div class="shot"><span class="c">Cancel</span><span class="s">Save...</span></div>
+          <dl><dt>Page</dt><dd>localhost:5173/cart</dd><dt>Element</dt><dd class="mono">#save</dd><dt>Reads</dt><dd>Save...</dd>
+            <dt>Source</dt><dd class="mono">src/cart/SaveButton.tsx:12:5</dd><dt>React</dt><dd>SaveButton in CartPage</dd></dl></div>
+        <div style="margin-top:18px;display:flex;gap:8px"><span class="btn quiet small">Mark done</span><span class="btn quiet small">Give to someone else</span><span class="btn quiet small">Cancel task</span></div>
+      </div>
+      <div class="talkcol">
+        <h4>Conversation</h4>
+        <div class="turn"><i class="tile paul sm">P</i><div class="speech paul"><div class="meta">Paul asks <span>5 min ago</span><span class="cid">c31</span></div>There are two Save buttons on that page. Which one?</div></div>
+        <div class="sp"></div>
+        <div class="answer"><div>The one in the cart form, next to Cancel.</div><span class="btn small">Answer</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="ext">
+  <h1>Direction 3: Roll call, in Chrome</h1>
+  <p>On the page an agent speaks in its own colour: Paul's pin and Paul's bubble are orange wherever they
+     appear, so you know who asks before you read. The panel opens with the same sentence as the app.</p>
+  <h2>Toolbar panel over the page, with pins and a note</h2>
+  <div class="browser" id="b1"></div>
+  <h2>Side panel: the conversation, answered beside the page</h2>
+  <div class="browser" id="b2"></div>
+</section>
+
+<script src="shared.js"></script>
+<script>
+const pins = {
+  save: `<i class="d3 pin paul"><b>P</b>#14 ?</i><div class="d3 note"><div class="meta">Paul asks <b>#14</b></div>There are two Save buttons on that page. Which one?<div class="hint">Alt+click to answer in the side panel</div></div>`,
+  totals: `<i class="d3 pin paul"><b>P</b>#15</i>`,
+};
+const popup = `<div class="d3 popup">
+  <div class="hd">${ICON.replace("#4750d4", "#15171c")}Tasket<span>Connected</span></div>
+  <div class="ask-bar"><span>Ask</span><span class="pick">Paul</span><span class="ph">about an element</span><span class="btn small">Pick it</span></div>
+  <div class="turn"><i class="tile paul sm">P</i><div class="speech paul"><div class="meta">Paul asks <span>#14, 5 min ago</span></div>There are two Save buttons on that page. Which one?</div></div>
+  <h4>From this page</h4>
+  <div class="t"><i class="dot" style="background:var(--paul)"></i><span><span class="id">#14</span> Remove the … in the button</span><span class="mut">asks you</span></div>
+  <div class="t"><i class="dot" style="background:var(--paul)"></i><span><span class="id">#15</span> Align the totals</span><span class="mut">queued</span></div>
+  <div class="t"><i class="dot" style="background:var(--zoe)"></i><span><span class="id">#9</span> Round the totals to two places</span><span style="color:var(--done)">done</span></div>
+  <div class="sw"><i class="toggle"></i><span>Show tasks and questions on this site</span></div>
+  <div class="mut" style="font-size:12.5px;margin-top:8px">localhost:5173 belongs to shop-web. <u>Change</u></div>
+</div>`;
+const side = `<div class="d3 side">
+  <h3><span>#14</span>Remove the … in the button</h3>
+  <div class="sub" style="margin:0"><i class="tile paul sm">P</i><span>Paul's, waiting for your answer</span></div>
+  <p>Remove the … in the button. It reads <i>Save...</i> on the cart page.</p>
+  <div class="turn"><i class="tile paul sm">P</i><div class="speech paul"><div class="meta">Paul asks <span>5 min ago</span><span class="cid">c31</span></div>There are two Save buttons on that page. Which one?</div></div>
+  <div class="sp"></div>
+  <div class="answer"><div>The one in the cart form, next to Cancel.</div><span class="btn small">Answer</span></div>
+</div>`;
+browser(document.getElementById("b1"), { badge: "1", badgeColor: "#d9480f", save: pins.save, totals: pins.totals, popup });
+browser(document.getElementById("b2"), { badge: "1", badgeColor: "#d9480f", save: pins.save, totals: pins.totals, side });
+</script>
+</body>
+</html>

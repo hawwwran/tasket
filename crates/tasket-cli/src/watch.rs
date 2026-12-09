@@ -10,7 +10,7 @@ use std::time::Duration;
 use tasket_client::{Client, ClientError, EventStream, StreamItem};
 use tasket_mcp::brief;
 use tasket_types::paths::DataDir;
-use tasket_types::{Client as Kind, ProcessQuery, ProcessRef, TaskBrief, TaskId};
+use tasket_types::{Client as Kind, CommentId, News, ProcessQuery, ProcessRef, TaskBrief, TaskId};
 
 use crate::output::say;
 use crate::process;
@@ -46,6 +46,7 @@ pub(crate) async fn run(data: &DataDir) -> anyhow::Result<()> {
             procs: ProcessRef::join(&procs),
         },
         told: None,
+        told_news: None,
     };
     let mut failed = None;
     loop {
@@ -94,6 +95,9 @@ struct Watcher {
     /// until its agent has been seen busy, waiting or paused. A `/clear` starts another
     /// session, which never saw the line.
     told: Option<(String, TaskId)>,
+    /// The session last told of news, and the newest comment it was told of: each piece
+    /// of news gets one line.
+    told_news: Option<(String, CommentId)>,
 }
 
 impl Watcher {
@@ -123,8 +127,12 @@ impl Watcher {
                 // Each change may be the one that queues a task or frees the agent.
                 Some(StreamItem::Ready(_) | StreamItem::Change(_) | StreamItem::Reload(_)) => {
                     settle(&mut stream).await?;
-                    if let Some(task) = self.check(client).await? {
-                        // Ends the watch once nobody reads.
+                    let (task, news) = self.check(client).await?;
+                    // A line nobody reads ends the watch.
+                    for piece in &news {
+                        say!("{}", brief::wake_news(piece));
+                    }
+                    if let Some(task) = task {
                         say!("{}", brief::wake(&task));
                     }
                 }
@@ -133,17 +141,36 @@ impl Watcher {
         }
     }
 
-    /// The task to wake the agent for, unless it was told of it already.
-    async fn check(&mut self, client: &Client) -> Result<Option<TaskBrief>, ClientError> {
-        let woken = match client.agent_by_process(&self.query).await? {
-            Some(agent) => client
-                .agent_wake(agent.agent.id)
-                .await?
-                .task
-                .map(|task| (agent.agent.session_key, task)),
-            None => None,
+    /// The task and the news to wake the agent for, less what it was told of already.
+    async fn check(
+        &mut self,
+        client: &Client,
+    ) -> Result<(Option<TaskBrief>, Vec<News>), ClientError> {
+        let Some(agent) = client.agent_by_process(&self.query).await? else {
+            return Ok((self.wakes(None), Vec::new()));
         };
-        Ok(self.wakes(woken))
+        let wake = client.agent_wake(agent.agent.id).await?;
+        let session = agent.agent.session_key;
+        let news = self.untold(&session, wake.news);
+        let task = self.wakes(wake.task.map(|task| (session, task)));
+        Ok((task, news))
+    }
+
+    /// The news the session has not been told of. Comment ids only grow, so the newest
+    /// told is all there is to remember.
+    fn untold(&mut self, session: &str, news: Vec<News>) -> Vec<News> {
+        let told = match &self.told_news {
+            Some((of, newest)) if of == session => *newest,
+            _ => 0,
+        };
+        let untold: Vec<News> = news
+            .into_iter()
+            .filter(|piece| piece.comment.id > told)
+            .collect();
+        if let Some(newest) = untold.iter().map(|piece| piece.comment.id).max() {
+            self.told_news = Some((session.to_owned(), newest));
+        }
+        untold
     }
 
     fn wakes(&mut self, woken: Option<(String, TaskBrief)>) -> Option<TaskBrief> {
@@ -179,6 +206,7 @@ mod tests {
                 procs: String::new(),
             },
             told: None,
+            told_news: None,
         };
         let woken = |session: &str, id| {
             Some((

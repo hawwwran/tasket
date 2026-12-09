@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentKind, ImageType, Millis, PairingId,
-    Source, TaskId, TaskStatus, Turn, USER_NAME,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, CommentKind, ImageType, Millis,
+    PairingId, Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -58,6 +58,15 @@ pub struct Task {
     pub claimed_at: Option<Millis>,
     pub finished_at: Option<Millis>,
     pub updated_at: Millis,
+    // The fields below default, so that events stored before they came still replay.
+    #[serde(default)]
+    pub kind: TaskKind,
+    /// Where a question of its own points, when it is about an element.
+    #[serde(default)]
+    pub anchor: Option<Anchor>,
+    /// Agents' comments the user has not seen yet.
+    #[serde(default)]
+    pub new_comments: u32,
 }
 
 impl Task {
@@ -79,12 +88,64 @@ pub struct TaskBrief {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Comment {
-    pub id: i64,
+    /// Shown as `c31`.
+    pub id: CommentId,
     pub task: TaskId,
     pub author: Author,
     pub body: String,
     pub kind: CommentKind,
     pub created_at: Millis,
+    /// The earlier comment of the same task that this one answers.
+    #[serde(default)]
+    pub reply_to: Option<CommentId>,
+    /// The element a question is about, when not the task's own.
+    #[serde(default)]
+    pub anchor: Option<Anchor>,
+}
+
+/// An element of a page that a question is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Anchor {
+    /// The page's URL.
+    pub page: String,
+    /// A CSS selector, or a source location such as `src/orders/SaveButton.tsx:12`. None
+    /// when it is about the page as a whole.
+    pub element: Option<String>,
+}
+
+/// A question that waits for the user's answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Question {
+    pub task: Task,
+    /// The task's last question, or the body of a question of its own.
+    pub text: String,
+    /// The comment that asks it; none for a question of its own.
+    pub comment: Option<CommentId>,
+    pub asked_at: Millis,
+    /// The element it is about: the one the question names, else the one its task was
+    /// filed on.
+    pub anchor: Option<Anchor>,
+}
+
+/// What waits for the user (`GET /inbox`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Inbox {
+    /// The open questions, the newest first.
+    pub questions: Vec<Question>,
+    /// The other tasks with comments the user has not seen, the newest comment first.
+    pub unseen: Vec<Task>,
+}
+
+/// The user's comment that its task's agent has not been handed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct News {
+    pub task: TaskBrief,
+    /// The task is a question of the agent's own, and the comment its answer.
+    pub answers_question: bool,
+    pub comment: Comment,
 }
 
 /// A task with its discussion, oldest comment first, and its images.

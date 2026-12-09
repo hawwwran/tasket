@@ -1,19 +1,20 @@
-//! The agents view (plan section 10, Agents): each live agent with its note, project,
-//! current task, queue and last-seen time, and what the user can do to it. Sessions that
-//! ended wait behind a toggle, as every Claude Code session registers (Phase 1 results).
+//! The agents (plan section 10, Agents): what the user can do to one, and Roll call's list
+//! of them all. Sessions that ended wait behind a toggle, as every Claude Code session
+//! registers (Phase 1 results). Lanes lists the agents in its rail and shows an agent's
+//! controls in its lane.
 
 use std::fmt;
 
 use iced::widget::{
-    Column, button, column, container, mouse_area, pick_list, row, scrollable, space, text,
-    text_input,
+    Column, Row, button, column, container, pick_list, row, scrollable, text_input,
 };
 use iced::{Alignment, Element, Length, Task};
 use tasket_types::{Agent, AgentId, AgentPatch, AutoTake};
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
 use crate::model::Model;
-use crate::ui::{PADDING, SPACING, ago, heading, muted};
+use crate::theme::{self, T};
+use crate::ui::{self, SPACING, ago, muted};
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -116,6 +117,7 @@ impl State {
         }
     }
 
+    /// The keys on Roll call's list of agents.
     pub(crate) fn key(&mut self, key: Shortcut, model: &Model) -> Task<AppMessage> {
         let shown: Vec<&Agent> = self.shown(model);
         let at = self
@@ -162,137 +164,183 @@ impl State {
         shown
     }
 
-    pub(crate) fn view<'a>(&'a self, model: &'a Model) -> Element<'a, AppMessage> {
-        let mut list = Column::new().spacing(SPACING);
-        let live = model.live_agents();
-        if live.is_empty() {
-            list = list.push(muted(
-                "No agent is running. A Claude Code session with Tasket set up registers as it starts.",
-            ));
-        }
-        for agent in live {
-            list = list.push(self.card(model, agent));
-        }
-        let ended = model.ended_agents();
-        if !ended.is_empty() {
-            let label = match (self.show_ended, ended.len()) {
-                (true, _) => "Hide the ended sessions".to_owned(),
-                (false, 1) => "Show the ended session".to_owned(),
-                (false, count) => format!("Show {count} ended sessions"),
-            };
-            list = list.push(
-                button(text(label).size(13))
-                    .style(button::text)
-                    .on_press(AppMessage::Agents(Message::ToggleEnded)),
-            );
-            if self.show_ended {
-                for agent in ended {
-                    list = list.push(self.card(model, agent));
-                }
-            }
-        }
-        scrollable(list.padding(PADDING))
-            .height(Length::Fill)
-            .into()
+    pub(crate) fn shows_ended(&self) -> bool {
+        self.show_ended
     }
 
-    fn card<'a>(&'a self, model: &'a Model, agent: &'a Agent) -> Element<'a, AppMessage> {
-        let id = agent.id;
-        let name: Element<'a, AppMessage> = match &self.renaming {
-            Some((renaming, draft)) if *renaming == id => row![
+    /// The field the agent is renamed in, while it is.
+    pub(crate) fn renaming_field<'a>(
+        &'a self,
+        t: T,
+        agent: AgentId,
+    ) -> Option<Element<'a, AppMessage>> {
+        let (renaming, draft) = self.renaming.as_ref()?;
+        (*renaming == agent).then(|| {
+            row![
                 text_input("Name", draft)
                     .on_input(|name| AppMessage::Agents(Message::RenameText(name)))
                     .on_submit(AppMessage::Agents(Message::RenameSave))
-                    .width(200),
-                button(text("Save").size(13)).on_press(AppMessage::Agents(Message::RenameSave)),
-                button(text("Cancel").size(13))
-                    .style(button::text)
-                    .on_press(AppMessage::Agents(Message::RenameCancel)),
+                    .size(t.size.body)
+                    .padding([5.0, 9.0])
+                    .width(200)
+                    .style(t.field()),
+                small(t, "Save", true, Message::RenameSave),
+                small(t, "Cancel", false, Message::RenameCancel),
             ]
-            .spacing(4)
+            .spacing(6)
             .align_y(Alignment::Center)
-            .into(),
-            _ => heading(agent.name.clone()).into(),
-        };
-        let ended = agent.ended_at.is_some();
-        let state = if ended {
-            "session ended".to_owned()
-        } else if agent.paused {
-            format!("{}, paused", agent.turn)
-        } else {
-            agent.turn.to_string()
-        };
-        let mut facts = vec![agent.client.to_string()];
-        if let Some(project) = &agent.project {
-            facts.push(project.clone());
-        }
-        facts.push(state);
-        facts.push(format!("seen {}", ago(agent.last_seen)));
+            .into()
+        })
+    }
 
-        let mut card = column![
-            row![name, muted(facts.join(" · "))]
-                .spacing(SPACING)
-                .align_y(Alignment::Center)
-        ]
-        .spacing(4);
-        if let Some(note) = &agent.note {
-            card = card.push(text(note).size(14));
+    /// What the user can do to an agent: pause it, rename it, say what it takes by itself,
+    /// or forget it once its session ended.
+    pub(crate) fn controls<'a>(&'a self, t: T, agent: &'a Agent) -> Element<'a, AppMessage> {
+        let id = agent.id;
+        if let Some(field) = self.renaming_field(t, id) {
+            return field;
         }
-        let queued = model.queued_for(id);
-        let mut work = row![].spacing(SPACING).align_y(Alignment::Center);
-        if let Some(task) = model.current_task(id) {
-            work = work.push(
-                button(text(format!("Now: #{} {}", task.id, task.title)).size(13))
-                    .style(button::text)
-                    .padding(0)
-                    .on_press(AppMessage::Open(task.id)),
-            );
-        }
-        if queued > 0 {
-            work = work.push(muted(format!("{queued} queued")));
-        }
-        card = card.push(work);
-
-        let mut actions = row![].spacing(SPACING).align_y(Alignment::Center);
-        if ended {
-            actions = actions.push(
-                button(text("Forget").size(13))
-                    .style(button::secondary)
-                    .on_press(AppMessage::Agents(Message::Forget(id))),
-            );
+        let rename = small(t, "Rename", false, Message::Rename(id, agent.name.clone()));
+        let mut actions = Row::new().spacing(SPACING).align_y(Alignment::Center);
+        if agent.ended_at.is_some() {
+            actions = actions
+                .push(small(t, "Forget", false, Message::Forget(id)))
+                .push(rename);
         } else {
             actions = actions
-                .push(
-                    button(text(if agent.paused { "Resume" } else { "Pause" }).size(13))
-                        .style(button::secondary)
-                        .on_press(AppMessage::Agents(Message::Pause(id, !agent.paused))),
-                )
+                .push(small(
+                    t,
+                    if agent.paused { "Resume" } else { "Pause" },
+                    false,
+                    Message::Pause(id, !agent.paused),
+                ))
+                .push(rename)
                 .push(
                     pick_list(SCOPES, Some(Scope(agent.auto_take)), move |scope| {
                         AppMessage::Agents(Message::Scope(id, scope))
                     })
-                    .text_size(13),
+                    .text_size(t.size.small)
+                    .padding([4.0, 10.0])
+                    .style(t.select())
+                    .menu_style(t.menu())
+                    .handle(ui::handle(t)),
                 );
         }
-        actions = actions.push(space::horizontal()).push(
-            button(text("Rename").size(13))
-                .style(button::text)
-                .on_press(AppMessage::Agents(Message::Rename(id, agent.name.clone()))),
-        );
-        card = card.push(actions);
+        actions.into()
+    }
+
+    /// Roll call's Agents: every agent with its facts and controls.
+    pub(crate) fn view<'a>(&'a self, t: T, model: &'a Model) -> Element<'a, AppMessage> {
+        let mut list = Column::new().spacing(SPACING);
+        let live = model.live_agents();
+        if live.is_empty() {
+            list = list.push(ui::body(
+                t,
+                "No agent is running. A Claude Code session with Tasket set up registers as it starts.",
+            ).color(t.muted));
+        }
+        for agent in live {
+            list = list.push(self.card(t, model, agent));
+        }
+        let ended = model.ended_agents();
+        if !ended.is_empty() {
+            list = list.push(
+                button(muted(t, ended_toggle(self.show_ended, ended.len())))
+                    .padding([4.0, 6.0])
+                    .style(t.ghost())
+                    .on_press(AppMessage::Agents(Message::ToggleEnded)),
+            );
+            if self.show_ended {
+                for agent in ended {
+                    list = list.push(self.card(t, model, agent));
+                }
+            }
+        }
+        scrollable(list.padding([0.0, ui::gutter(t)]))
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn card<'a>(&'a self, t: T, model: &'a Model, agent: &'a Agent) -> Element<'a, AppMessage> {
+        let id = agent.id;
+        let ended = agent.ended_at.is_some();
+        let mut about = column![
+            iced::widget::text(agent.name.as_str())
+                .size(18)
+                .font(t.display)
+                .color(t.ink),
+            muted(t, facts(agent)),
+        ]
+        .spacing(2);
+        if let Some(note) = &agent.note {
+            about = about.push(ui::body(t, note.as_str()));
+        }
+        let mut work = Row::new().spacing(SPACING).align_y(Alignment::Center);
+        if let Some(task) = model.current_task(id) {
+            work = work.push(
+                button(ui::body(t, format!("Now #{} {}", task.id, task.title)))
+                    .style(t.ghost())
+                    .padding(0)
+                    .on_press(AppMessage::Open(task.id)),
+            );
+        }
+        let queued = model.queued_for(id);
+        if queued > 0 {
+            work = work.push(muted(t, format!("{queued} queued")));
+        }
+        about = about.push(work).push(self.controls(t, agent));
 
         let selected = self.selected == Some(id);
-        mouse_area(
-            container(card)
-                .padding(PADDING)
+        iced::widget::mouse_area(
+            container(row![ui::tile(t, Some(id), &agent.name, 40.0, ended), about].spacing(14))
+                .padding(14)
                 .width(Length::Fill)
-                .style(if selected {
-                    container::bordered_box
-                } else {
-                    container::rounded_box
+                .style(move |_| {
+                    theme::outline(
+                        t.paper,
+                        if selected { t.ink } else { t.line },
+                        if selected { 1.5 } else { 1.0 },
+                        t.panel_radius,
+                    )
                 }),
         )
         .on_press(AppMessage::Agents(Message::Select(id)))
         .into()
     }
+}
+
+/// "Claude Code in shop-web, idle, seen 2 min ago".
+pub(crate) fn facts(agent: &Agent) -> String {
+    let mut facts = match &agent.project {
+        Some(project) => format!("{} in {project}", agent.client),
+        None => agent.client.to_string(),
+    };
+    let state = if agent.ended_at.is_some() {
+        "session ended".to_owned()
+    } else if agent.paused {
+        format!("{}, paused", agent.turn)
+    } else {
+        agent.turn.to_string()
+    };
+    facts.push_str(&format!(", {state}, seen {}", ago(agent.last_seen)));
+    facts
+}
+
+pub(crate) fn ended_toggle(shown: bool, count: usize) -> String {
+    match (shown, count) {
+        (true, _) => "Hide the ended sessions".to_owned(),
+        (false, 1) => "Show the ended session".to_owned(),
+        (false, count) => format!("Show {count} ended sessions"),
+    }
+}
+
+fn small<'a>(t: T, label: &'a str, main: bool, message: Message) -> Element<'a, AppMessage> {
+    let button = button(ui::small_label(t, label)).padding(ui::button_padding(t, true));
+    if main {
+        button.style(t.primary())
+    } else {
+        button.style(t.quiet())
+    }
+    .on_press(AppMessage::Agents(message))
+    .into()
 }

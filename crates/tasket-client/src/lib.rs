@@ -14,9 +14,10 @@ use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
-    Claim, Client as AgentClient, Complete, Health, NewComment, NewProject, NewTask, NextRequest,
-    PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch, ProjectQuery, RegisterAgent,
-    ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, Wake,
+    Claim, Client as AgentClient, Complete, Health, Inbox, InboxQuery, NewComment, NewProject,
+    NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch,
+    ProjectQuery, RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
+    TaskPatch, TaskQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -162,6 +163,15 @@ impl Client {
         .await
     }
 
+    /// Marks the task's comments as seen by the user.
+    pub async fn seen(&self, id: TaskId) -> Result<Task> {
+        reply(self.request(Method::POST, &["tasks", &id.to_string(), "seen"])).await
+    }
+
+    pub async fn inbox(&self, query: &InboxQuery) -> Result<Inbox> {
+        reply(self.request(Method::GET, &["inbox"]).query(query)).await
+    }
+
     pub async fn complete(&self, id: TaskId, req: &Complete) -> Result<Task> {
         reply(
             self.request(Method::POST, &["tasks", &id.to_string(), "complete"])
@@ -265,6 +275,11 @@ impl Client {
 
     pub async fn agent_wake(&self, id: AgentId) -> Result<Wake> {
         reply(self.request(Method::GET, &["agents", &id.to_string(), "wake"])).await
+    }
+
+    /// The agent's news, which this call hands over.
+    pub async fn agent_news(&self, id: AgentId) -> Result<Vec<News>> {
+        reply(self.request(Method::POST, &["agents", &id.to_string(), "news"])).await
     }
 
     pub async fn agent_prompt(&self, id: AgentId) -> Result<AgentView> {

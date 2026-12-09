@@ -3,8 +3,8 @@
 //!
 //! `TASKET_APP_SNAPSHOTS=<dir>` also writes each screen as a PNG there, to look at.
 
-use iced::{Theme, window};
-use iced_test::simulator;
+use iced::{Size, window};
+use iced_test::Simulator;
 use tasket_client::StreamItem;
 use tasket_install::{
     CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary, SkippedSummary,
@@ -16,12 +16,13 @@ use tasket_types::{
     Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
-use crate::app::{App, Message, Screen};
+use crate::app::{App, Message, Screen, Shortcut};
 use crate::host::Host;
 use crate::integrations::Part;
 use crate::link::Signal;
-use crate::model::Snapshot;
-use crate::{agents, integrations, queue, task};
+use crate::model::{Lane, Snapshot};
+use crate::theme::{self, Layout};
+use crate::{agents, integrations, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -56,10 +57,13 @@ fn task(id: i64, title: &str, status: TaskStatus, assignee: Option<(i64, &str)>)
         source: Source::App,
         context: None,
         result: None,
-        created_at: 1,
+        created_at: now() - 20 * 60_000,
         claimed_at: None,
         finished_at: None,
         updated_at: 1,
+        kind: tasket_types::TaskKind::Task,
+        anchor: None,
+        new_comments: 0,
     }
 }
 
@@ -130,9 +134,23 @@ pub(crate) fn snapshot() -> Snapshot {
             urls: vec!["http://localhost:5173".into()],
             created_at: 1,
         }],
+        questions: vec![Comment {
+            id: 9,
+            task: 12,
+            author: Author::Agent {
+                id: Some(1),
+                name: "Paul".into(),
+            },
+            body: "Euro or the shop's own currency?".into(),
+            kind: CommentKind::Question,
+            created_at: now() - 300_000,
+            reply_to: None,
+            anchor: None,
+        }],
     }
 }
 
+/// The app in Lanes, its layout when nothing else was chosen.
 pub(crate) fn loaded() -> App {
     let (mut app, _) = App::boot(
         DataDir::at("/nonexistent/tasket"),
@@ -142,6 +160,26 @@ pub(crate) fn loaded() -> App {
     // The stream's Ready started the first load.
     let _ = app.update(Message::Loaded(1, Ok(snapshot())));
     app
+}
+
+fn loaded_in_roll_call() -> App {
+    let mut app = loaded();
+    let _ = app.update(Message::Layout(Layout::RollCall));
+    app
+}
+
+/// The window as the app draws it, at the size the app believes it has and with the
+/// fonts it ships.
+fn screen(app: &App) -> Simulator<'_, Message> {
+    Simulator::with_size(
+        theme::settings(),
+        app.size(),
+        app.view(window::Id::unique()),
+    )
+}
+
+fn resize(app: &mut App, width: f32, height: f32) {
+    let _ = app.update(Message::Resized(Size::new(width, height)));
 }
 
 fn png() -> Vec<u8> {
@@ -208,6 +246,8 @@ pub(crate) fn detail() -> TaskDetail {
             body: "There are two Save buttons on that page. Which one?".into(),
             kind: CommentKind::Question,
             created_at: now() - 300_000,
+            reply_to: None,
+            anchor: None,
         }],
         attachments: vec![Attachment {
             id: 7,
@@ -220,98 +260,265 @@ pub(crate) fn detail() -> TaskDetail {
 }
 
 /// Writes the screen as `<name>.png` into `$TASKET_APP_SNAPSHOTS`, when that is set.
-fn keep(ui: &mut iced_test::Simulator<'_, Message>, name: &str) {
+fn keep(app: &App, name: &str) {
     if let Some(dir) = std::env::var_os("TASKET_APP_SNAPSHOTS") {
         let path = std::path::Path::new(&dir).join(name);
         let _ = std::fs::remove_file(path.with_extension("png"));
-        ui.snapshot(&Theme::Light)
+        screen(app)
+            .snapshot(&app.theme(window::Id::unique()))
             .unwrap()
             .matches_image(path)
             .unwrap();
     }
 }
 
+fn open(app: &mut App, id: i64) {
+    open_with(app, id, detail());
+}
+
+fn open_with(app: &mut App, id: i64, detail: TaskDetail) {
+    let _ = app.update(Message::Open(id));
+    let _ = app.update(Message::Task(task::Message::Detail(
+        id,
+        Ok(Box::new(detail)),
+    )));
+    let _ = app.update(Message::Task(task::Message::Image(id, 7, Ok(png()))));
+}
+
+/// Paul asked on #14 after the queue loaded: the events bring the task's new status and
+/// the question.
+fn paul_asks(app: &mut App) {
+    let asked = detail();
+    for (id, change) in [
+        Change::Task {
+            task: Box::new(asked.task),
+        },
+        Change::Comment {
+            comment: asked.comments[0].clone(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+            id: id as i64 + 1,
+            at: now(),
+            change,
+        }))));
+    }
+}
+
 #[test]
-fn the_queue_groups_tasks_by_who_they_are_for() {
+fn lanes_lists_the_agents_in_its_rail_and_the_queue_by_who_it_is_for() {
     let app = loaded();
-    let mut ui = simulator(app.view(window::Id::unique()));
-    for heading in [
-        "Questions for you",
+    let mut ui = screen(&app);
+    for text in [
+        "Needs you",
+        "All tasks",
         "Paul",
+        "asks you",
+        "#12 Which currency on the cart page?",
+        "Zoe",
+        "paused",
         "Kira",
-        "Project pool: shop-web",
+        "1 task to reassign",
+        "shop-web pool",
         "Backlog",
+        "Paul asks: Euro or the shop's own currency?",
         "Remove the ... in the button",
-        "session ended: reassign",
+        "reassign",
+        "Integrations",
     ] {
-        assert!(ui.find(heading).is_ok(), "{heading} is not on the queue");
+        assert!(ui.find(text).is_ok(), "{text} is not on the queue");
     }
     assert!(
         ui.find("Fix the footer links").is_err(),
         "closed tasks wait behind Closed"
     );
-    keep(&mut ui, "queue");
+    drop(ui);
+    keep(&app, "lanes-queue");
 }
 
 #[test]
-fn a_click_on_a_task_selects_it_and_a_second_opens_it() {
+fn a_lane_shows_its_own_tasks_and_what_to_do_with_its_agent() {
     let mut app = loaded();
-    let mut ui = simulator(app.view(window::Id::unique()));
-    ui.click("Align the totals").unwrap();
+    let mut ui = screen(&app);
+    ui.click("Zoe").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
-        matches!(messages[..], [Message::Queue(queue::Message::Click(15))]),
+        matches!(messages[..], [Message::Lane(Lane::Agent(2))]),
         "{messages:?}"
     );
-    for message in messages {
-        let _ = app.update(message);
+    let _ = app.update(Message::Lane(Lane::Agent(1)));
+    let mut ui = screen(&app);
+    for text in [
+        "Which currency on the cart page?",
+        "Align the totals",
+        "Pause Paul, rename it or change what it takes by itself.",
+        "Pause",
+        "Rename",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not in Paul's lane");
     }
-    let mut ui = simulator(app.view(window::Id::unique()));
-    keep(&mut ui, "queue-selected");
+    assert!(
+        ui.find("Translate the error page").is_err(),
+        "the pool's task is not Paul's"
+    );
+    drop(ui);
+    keep(&app, "lanes-agent");
+
+    // A session that ended is forgotten from its lane.
+    let _ = app.update(Message::Lane(Lane::Agent(3)));
+    let mut ui = screen(&app);
+    ui.click("Forget").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Agents(agents::Message::Forget(3))]),
+        "{messages:?}"
+    );
 }
 
 #[test]
-fn the_task_view_shows_the_capture_the_question_and_an_answer_box() {
+fn a_click_on_a_task_opens_it_beside_its_list() {
     let mut app = loaded();
-    // Paul asked on #14 after the queue loaded: the event brings the task's new status.
-    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
-        id: 1,
-        at: now(),
-        change: Change::Task {
-            task: Box::new(detail().task),
-        },
-    }))));
-    let _ = app.update(Message::Open(14));
-    let _ = app.update(Message::Task(task::Message::Detail(
-        14,
-        Ok(Box::new(detail())),
-    )));
-    let _ = app.update(Message::Task(task::Message::Image(14, 7, Ok(png()))));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
+    ui.click("Align the totals").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(matches!(messages[..], [Message::Open(15)]), "{messages:?}");
+    paul_asks(&mut app);
+    open(&mut app, 14);
+    let mut ui = screen(&app);
     for text in [
+        "Align the totals",
         "http://localhost:5173/cart",
         "#save",
         "src/cart/SaveButton.tsx:12:5",
         "SaveButton in CartPage",
         "#cancel",
+        "Paul asks",
         "There are two Save buttons on that page. Which one?",
-        "Answer",
+        "Mark done",
     ] {
-        assert!(ui.find(text).is_ok(), "{text} is not on the task view");
+        assert!(ui.find(text).is_ok(), "{text} is not on the window");
     }
-    keep(&mut ui, "task");
+    drop(ui);
+    keep(&app, "lanes-task");
+
+    // At the least width that shows both, the pane's buttons still read in one line.
+    resize(&mut app, crate::lanes::BESIDE, 700.0);
+    let mut ui = screen(&app);
+    assert!(ui.find("Cancel task").is_ok());
+    assert!(ui.find("Align the totals").is_ok());
+    drop(ui);
+    keep(&app, "lanes-task-tight");
+
+    // The keys still move in the list, and the task beside it follows.
+    let _ = app.update(Message::Key(Shortcut::Down));
+    assert_eq!(app.selected(), Some(15));
+
+    // Too narrow for both: the task takes the list's place, and leads back to it.
+    resize(&mut app, 900.0, 700.0);
+    let mut ui = screen(&app);
+    assert!(ui.find("Align the totals").is_err());
+    ui.click("Back to the list").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(matches!(messages[..], [Message::Back]), "{messages:?}");
+    keep(&app, "lanes-task-narrow");
 }
 
 #[test]
-fn the_agents_view_lists_live_agents_and_hides_ended_sessions() {
+fn answer_on_a_question_opens_its_task() {
+    let app = loaded();
+    let mut ui = screen(&app);
+    ui.click("Answer").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Answer(12)]),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn the_layouts_switch_and_keep_what_is_open() {
     let mut app = loaded();
-    let _ = app.update(Message::Show(crate::app::Screen::Agents));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    open(&mut app, 14);
+    let mut ui = screen(&app);
+    ui.click("Roll call").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Layout(Layout::RollCall)]),
+        "{messages:?}"
+    );
+    let _ = app.update(Message::Key(Shortcut::Layout));
+    let mut ui = screen(&app);
+    assert!(ui.find("Back to the roll").is_ok());
+    assert!(ui.find("src/cart/SaveButton.tsx:12:5").is_ok());
+    drop(ui);
+    keep(&app, "roll-task");
+    let _ = app.update(Message::Back);
+    let mut ui = screen(&app);
+    assert!(ui.find("Nobody's yet").is_ok());
+    ui.click("Lanes").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Layout(Layout::Lanes)]),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn roll_call_shows_a_question_where_its_agent_stands_and_takes_the_answer_there() {
+    let mut app = loaded_in_roll_call();
+    let mut ui = screen(&app);
+    for text in [
+        "Paul asks",
+        "Euro or the shop's own currency?",
+        "Reassign",
+        "Nobody's yet",
+        "for anyone on shop-web",
+        "Done since yesterday",
+        "Paul, just now",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the roll");
+    }
+    drop(ui);
+    keep(&app, "roll");
+
+    let _ = app.update(Message::Reply(12, "Euro".into()));
+    let mut ui = screen(&app);
+    assert!(ui.find("Euro").is_ok(), "the answer stays in its field");
+    ui.click("Answer").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::SendReply(12)]),
+        "{messages:?}"
+    );
+    let _ = app.update(Message::SendReply(12));
+    let mut ui = screen(&app);
+    assert!(ui.find("Euro").is_err(), "sent, the field is empty again");
+}
+
+#[test]
+fn roll_call_lists_what_is_done_and_the_agents() {
+    let mut app = loaded_in_roll_call();
+    let mut ui = screen(&app);
+    ui.click("Done").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    for message in messages {
+        let _ = app.update(message);
+    }
+    let mut ui = screen(&app);
+    assert!(ui.find("Pointed them at the new routes").is_ok());
+    assert!(ui.find("Nobody's yet").is_err());
+    drop(ui);
+    keep(&app, "roll-done");
+
+    let _ = app.update(Message::Show(Screen::Agents));
+    let mut ui = screen(&app);
     assert!(ui.find("Paul").is_ok());
     assert!(ui.find("Resume").is_ok(), "Zoe is paused");
     assert!(ui.find("Show the ended session").is_ok());
     assert!(ui.find("Kira").is_err());
-    keep(&mut ui, "agents");
     ui.click("Show the ended session").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
@@ -321,6 +528,27 @@ fn the_agents_view_lists_live_agents_and_hides_ended_sessions() {
         ),
         "{messages:?}"
     );
+    keep(&app, "roll-agents");
+}
+
+#[test]
+fn both_layouts_draw_in_the_dark() {
+    for (layout, name) in [
+        (Layout::Lanes, "lanes-dark"),
+        (Layout::RollCall, "roll-dark"),
+    ] {
+        let mut app = loaded();
+        let _ = app.update(Message::Layout(layout));
+        let _ = app.update(Message::Mode(iced::theme::Mode::Dark));
+        paul_asks(&mut app);
+        if layout == Layout::Lanes {
+            open(&mut app, 14);
+        }
+        let mut ui = screen(&app);
+        assert!(ui.find("Tasket").is_ok());
+        drop(ui);
+        keep(&app, name);
+    }
 }
 
 fn not_set_up() -> CheckSummary {
@@ -384,14 +612,14 @@ fn a_banner_offers_to_set_up_what_is_not() {
     let mut stopped = service_set_up();
     stopped.set_up = false;
     checked(&mut app, stopped, not_set_up());
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("The server at login is not set up yet.").is_ok());
     assert!(ui.find("Tasket is not set up for Claude Code yet.").is_ok());
-    keep(&mut ui, "banner");
+    keep(&app, "banner");
 
     let mut app = loaded();
     checked(&mut app, service_set_up(), not_set_up());
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("The server at login is not set up yet.").is_err());
     ui.click("Set up").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
@@ -422,13 +650,13 @@ fn codex_is_offered_from_the_same_check_as_claude_code() {
         ],
     };
     checked(&mut app, service_set_up(), clients);
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("Tasket is not set up for Codex yet.").is_ok());
     drop(ui);
     let _ = app.update(Message::Show(Screen::Integrations));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("  MCP server tasket: not added").is_ok());
-    keep(&mut ui, "integrations-codex");
+    keep(&app, "integrations-codex");
 }
 
 #[test]
@@ -442,7 +670,7 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
     let mut older_plugin = not_set_up();
     older_plugin.claude_code.outdated = true;
     checked(&mut app, outdated_service(), older_plugin);
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("The server runs another version of Tasket than this app.")
             .is_err(),
@@ -477,14 +705,14 @@ fn after_an_update_the_server_restarts_once_and_the_plugin_waits_for_the_user() 
         4,
         Ok(still.into()),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("The server runs another version of Tasket than this app.")
             .is_ok()
     );
     drop(ui);
     let _ = app.update(Message::Show(Screen::Integrations));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     for text in [
         "Set up by another version",
         "Server: run by the service, pid 4343, of version 0.0.9",
@@ -522,7 +750,7 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
         3,
         Ok(extension(false).into()),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("Set up").is_err(),
         "the extension is offered on the Integrations view only, not in the banner"
@@ -537,7 +765,7 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
         Ok(extension(true).into()),
     )));
     let _ = app.update(Message::Show(Screen::Integrations));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("Browser extension").is_ok());
     assert!(
         ui.find(
@@ -574,7 +802,7 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
         7,
         code("1111-1111"),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
             .is_ok()
@@ -587,7 +815,7 @@ fn chrome_is_set_up_then_the_extension_paired_with_a_code() {
         )
         .is_ok()
     );
-    keep(&mut ui, "pairing");
+    keep(&app, "pairing");
 }
 
 #[test]
@@ -597,7 +825,7 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
     let _ = app.update(Message::Show(Screen::Integrations));
     let paired = |paired| integrations(integrations::Message::Pairings(paired));
     let _ = app.update(paired(Ok(Vec::new())));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("No extension is paired yet.").is_ok());
     assert!(
         ui.find("Pair the extension with this computer's Tasket:")
@@ -621,7 +849,7 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
         }),
     )));
     let _ = app.update(paired(Ok(vec![unpacked.clone()])));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("In the Tasket extension's options, enter port 7787 and code 1234-5678.")
             .is_ok(),
@@ -642,7 +870,7 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
         paired_at: now(),
     };
     let _ = app.update(paired(Ok(vec![unpacked, released])));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("Paired just now: the extension the browsers install")
             .is_ok()
@@ -652,11 +880,11 @@ fn the_paired_extensions_are_listed_and_a_new_one_takes_the_code_down() {
             .is_err(),
         "the code works once"
     );
-    keep(&mut ui, "paired");
+    keep(&app, "paired");
     drop(ui);
 
     let _ = app.update(paired(Err("no Tasket server answers".into())));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("Which extensions are paired is not known: No Tasket server answers.")
             .is_ok()
@@ -687,7 +915,7 @@ fn setting_up_shows_the_changes_before_making_them() {
         4,
         Ok(plan),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     for text in [
         "Server at login",
         "Starts at login: yes",
@@ -708,7 +936,7 @@ fn setting_up_shows_the_changes_before_making_them() {
             .is_err(),
         "the banner leads here and is not shown here"
     );
-    keep(&mut ui, "integrations");
+    keep(&app, "integrations");
     ui.click("Apply").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
@@ -746,11 +974,8 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
         Ok(plan),
     )));
     // Tall enough for the removal under every section, without scrolling.
-    let mut ui = iced_test::Simulator::with_size(
-        iced::Settings::default(),
-        (1024.0, 1400.0),
-        app.view(window::Id::unique()),
-    );
+    resize(&mut app, 1240.0, 1700.0);
+    let mut ui = screen(&app);
     for text in [
         "Remove Tasket from this computer",
         "2. stop the server a client started, pid 4242",
@@ -762,7 +987,7 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
             "{text} is not on the integrations view"
         );
     }
-    keep(&mut ui, "removal");
+    keep(&app, "removal");
     ui.click("Remove").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
@@ -777,10 +1002,13 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
     let _ = app.update(integrations(integrations::Message::Removed(Ok(
         "Done. Restart the Claude Code sessions that are open.".into(),
     ))));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("Tasket is removed from this computer").is_ok());
-    assert!(ui.find("Queue").is_err(), "nothing else is left to show");
-    keep(&mut ui, "removed");
+    assert!(
+        ui.find("All tasks").is_err(),
+        "nothing else is left to show"
+    );
+    keep(&app, "removed");
     ui.click("Quit").unwrap();
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(matches!(messages[..], [Message::Quit]), "{messages:?}");
@@ -796,7 +1024,7 @@ fn a_late_detail_of_another_task_is_dropped() {
         14,
         Ok(Box::new(detail())),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(ui.find("Loading...").is_ok(), "#12 still loads");
     assert!(ui.find("src/cart/SaveButton.tsx:12:5").is_err());
 }
@@ -812,6 +1040,8 @@ fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
         body: "The one in the footer".into(),
         kind: CommentKind::Answer,
         created_at: now(),
+        reply_to: None,
+        anchor: None,
     };
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
         id: 1,
@@ -822,10 +1052,61 @@ fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
         14,
         Ok(Box::new(detail())),
     )));
-    let mut ui = simulator(app.view(window::Id::unique()));
+    let mut ui = screen(&app);
     assert!(
         ui.find("There are two Save buttons on that page. Which one?")
             .is_ok()
     );
     assert!(ui.find("The one in the footer").is_ok());
+}
+
+#[test]
+fn a_comment_shows_its_id_and_a_reply_names_the_one_it_answers() {
+    let mut app = loaded();
+    let mut unseen = detail();
+    unseen.task.new_comments = 1;
+    open_with(&mut app, 14, unseen);
+    let mut ui = screen(&app);
+    for text in ["c1", "new", "Reply"] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the window");
+    }
+    ui.click("Reply").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Task(task::Message::ReplyTo(Some(1)))]
+        ),
+        "{messages:?}"
+    );
+    let _ = app.update(Message::Task(task::Message::ReplyTo(Some(1))));
+    let mut ui = screen(&app);
+    assert!(ui.find("Replying to c1").is_ok());
+    drop(ui);
+    keep(&app, "lanes-task-reply");
+
+    // Seen once, a comment is not new the next time the task opens.
+    open(&mut app, 14);
+    assert!(screen(&app).find("new").is_err());
+}
+
+#[test]
+fn a_question_of_its_own_is_dismissed_not_done() {
+    let mut app = loaded();
+    let mut asked = detail();
+    asked.task.kind = tasket_types::TaskKind::Question;
+    asked.task.body = "May I update the lock file while I am at it?".into();
+    asked.comments.clear();
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+        id: 1,
+        at: now(),
+        change: Change::Task {
+            task: Box::new(asked.task.clone()),
+        },
+    }))));
+    open_with(&mut app, 14, asked);
+    let mut ui = screen(&app);
+    assert!(ui.find("Dismiss").is_ok());
+    assert!(ui.find("Mark done").is_err());
+    assert!(ui.find("Cancel task").is_err());
 }

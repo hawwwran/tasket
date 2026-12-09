@@ -26,6 +26,17 @@ pub(crate) fn question(state: &AppState, detail: &TaskDetail) {
     }
 }
 
+/// The question of its own an agent has just asked.
+pub(crate) fn asked(state: &AppState, question: &Task) {
+    send(
+        state,
+        Note {
+            summary: format!("{} asks", question.created_by.name()),
+            body: clip(&question.body),
+        },
+    );
+}
+
 /// The task an agent has just completed.
 pub(crate) fn finished(state: &AppState, task: &Task) {
     send(state, finished_note(task));
@@ -138,6 +149,9 @@ mod tests {
             claimed_at: Some(2),
             finished_at: None,
             updated_at: 5,
+            kind: tasket_types::TaskKind::Task,
+            anchor: None,
+            new_comments: 0,
         }
     }
 
@@ -149,6 +163,8 @@ mod tests {
             body: body.into(),
             kind,
             created_at: 4,
+            reply_to: None,
+            anchor: None,
         }
     }
 

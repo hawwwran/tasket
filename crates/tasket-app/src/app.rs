@@ -4,17 +4,17 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button, column, container, row, rule, space, text};
-use iced::{Element, Length, Subscription, Task, Theme, system, theme, window};
+use iced::widget::{center, container, opaque, stack};
+use iced::{Color, Element, Length, Size, Subscription, Task, Theme, system, window};
 use tasket_client::StreamItem;
 use tasket_types::paths::DataDir;
 use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, TaskPatch};
 
 use crate::host::Host;
 use crate::link::{self, Signal};
-use crate::model::{Load, Model, Snapshot};
-use crate::ui::{PADDING, SPACING, muted};
-use crate::{agents, integrations, queue, task, update};
+use crate::model::{Lane, Load, Model, Snapshot};
+use crate::theme::{self, Layout, T};
+use crate::{agents, integrations, lanes, prefs, queue, roll, task, update};
 
 pub(crate) struct App {
     data: DataDir,
@@ -22,17 +22,20 @@ pub(crate) struct App {
     /// Set while the window closes to open again: on Wayland that is the only way to
     /// bring it forward (plan section 10, One instance).
     reopening: bool,
-    mode: theme::Mode,
+    dark: bool,
+    layout: Layout,
+    /// The window's size: a task shows beside its list only where both fit.
+    size: Size,
     model: Model,
     screen: Screen,
-    /// The list the task view goes back to.
-    list: Screen,
     queue: queue::State,
     agents: agents::State,
     integrations: integrations::State,
     update: update::State,
+    /// The task that is open, over or beside the screen it was opened from.
     task: Option<task::State>,
-    /// Replies typed on a task and not sent, kept while the user is elsewhere.
+    /// Replies typed on a task and not sent: kept while the user is elsewhere, and typed
+    /// where Roll call shows a question.
     drafts: HashMap<TaskId, String>,
     connection: Connection,
     /// The last request that failed, until one succeeds.
@@ -53,21 +56,63 @@ enum Connection {
     Lost(String),
 }
 
+/// What the window shows under an open task. Lanes has no screen of the agents: they are
+/// its rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     Queue,
     Agents,
     Integrations,
-    Task,
+}
+
+/// How the app stands with the server, for where a layout says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Online,
+    Connecting,
+    Offline,
+}
+
+/// What a layout draws from.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame<'a> {
+    pub(crate) t: T,
+    /// The window's width.
+    pub(crate) width: f32,
+    pub(crate) model: &'a Model,
+    loaded: bool,
+    /// Why no server answers.
+    lost: Option<&'a str>,
+    pub(crate) link: Link,
+    pub(crate) screen: Screen,
+    pub(crate) queue: &'a queue::State,
+    pub(crate) agents: &'a agents::State,
+    pub(crate) integrations: &'a integrations::State,
+    pub(crate) task: Option<&'a task::State>,
+    pub(crate) drafts: &'a HashMap<TaskId, String>,
+    /// The last request that failed.
+    pub(crate) problem: Option<&'a str>,
+}
+
+impl Frame<'_> {
+    /// What to say in place of the queue while it is not there yet.
+    pub(crate) fn waiting(&self) -> Option<String> {
+        (!self.loaded).then(|| match self.lost {
+            Some(err) => format!("Waiting for the Tasket server: {err}"),
+            None => "Loading...".to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     WindowOpened,
     WindowClosed,
+    Resized(Size),
     /// Redraws the view, so "seen 2 min ago" moves on with the clock.
     Tick,
-    Mode(theme::Mode),
+    Mode(iced::theme::Mode),
+    Layout(Layout),
     Stream(Signal),
     Loaded(Load, Result<Snapshot, String>),
     /// A request went through.
@@ -77,8 +122,16 @@ pub(crate) enum Message {
     Failed(Action, String),
     Key(Shortcut),
     Show(Screen),
+    /// Shows a lane of the queue.
+    Lane(Lane),
     Open(TaskId),
+    /// Opens a task with the keyboard in its reply box.
+    Answer(TaskId),
+    /// Closes the open task.
     Back,
+    /// A reply typed where Roll call shows the question.
+    Reply(TaskId, String),
+    SendReply(TaskId),
     Act(Action),
     Queue(queue::Message),
     Task(task::Message),
@@ -98,6 +151,8 @@ pub(crate) enum Action {
     Create(Box<NewTask>),
     Patch(TaskId, TaskPatch),
     Comment(TaskId, NewComment),
+    /// The user has the task's discussion in view.
+    Seen(TaskId),
     PatchAgent(AgentId, AgentPatch),
     Forget(AgentId),
 }
@@ -115,9 +170,13 @@ pub(crate) enum Shortcut {
     Assign,
     Pause,
     Escape,
+    /// Switches to the other layout.
+    Layout,
     Screen(Screen),
 }
 
+/// Wide enough for Lanes to show a task beside its list.
+const WINDOW: Size = Size::new(1240.0, 800.0);
 const LOAD_RETRY: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_secs(30);
 const CODE_TICK: Duration = Duration::from_secs(1);
@@ -126,14 +185,18 @@ impl App {
     /// `host` checks and installs the integrations, or says why it cannot.
     pub(crate) fn boot(data: DataDir, host: Result<Host, String>) -> (Self, Task<Message>) {
         let (id, opened) = open_window();
+        let layout = prefs::layout(&data);
+        let mut queue = queue::State::default();
+        queue.arrange(layout);
         let mut app = Self {
             window: Some(id),
             reopening: false,
-            mode: theme::Mode::None,
+            dark: false,
+            layout,
+            size: WINDOW,
             model: Model::default(),
             screen: Screen::Queue,
-            list: Screen::Queue,
-            queue: queue::State::default(),
+            queue,
             agents: agents::State::default(),
             integrations: integrations::State::new(host, data.clone()),
             update: update::State::new(update::Running::current(), data.path().to_owned()),
@@ -168,19 +231,28 @@ impl App {
     }
 
     pub(crate) fn theme(&self, _window: window::Id) -> Theme {
-        self.current_theme()
+        self.tokens().theme()
     }
 
-    fn current_theme(&self) -> Theme {
-        match self.mode {
-            theme::Mode::Dark => Theme::Dark,
-            theme::Mode::Light | theme::Mode::None => Theme::Light,
-        }
+    fn tokens(&self) -> T {
+        self.layout.tokens(self.dark)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The task the keys act on.
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> Option<TaskId> {
+        self.queue.selected()
     }
 
     pub(crate) fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             window::close_events().map(|_| Message::WindowClosed),
+            window::resize_events().map(|(_, size)| Message::Resized(size)),
             system::theme_changes().map(Message::Mode),
             keyboard::listen().filter_map(shortcut),
             iced::time::every(TICK).map(|_| Message::Tick),
@@ -203,7 +275,15 @@ impl App {
 
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::WindowOpened => Task::none(),
+            // A tiling desktop may have given it another size than asked for.
+            Message::WindowOpened => match self.window {
+                Some(id) => window::size(id).map(Message::Resized),
+                None => Task::none(),
+            },
+            Message::Resized(size) => {
+                self.size = size;
+                Task::none()
+            }
             Message::Tick => self.integrations.tick(),
             Message::WindowClosed if self.reopening => {
                 self.reopening = false;
@@ -221,9 +301,11 @@ impl App {
                 Task::none()
             }
             Message::Mode(mode) => {
-                self.mode = mode;
+                self.dark = mode == iced::theme::Mode::Dark;
                 Task::none()
             }
+            Message::Key(Shortcut::Layout) => self.arrange(self.layout.other()),
+            Message::Layout(layout) => self.arrange(layout),
             Message::Stream(signal) => self.stream(signal),
             Message::Loaded(load, Ok(snapshot)) => {
                 if self.model.is_current(load) {
@@ -256,29 +338,32 @@ impl App {
                 self.finished()
             }
             Message::Key(Shortcut::Screen(screen)) | Message::Show(screen) => self.show(screen),
-            Message::Key(key) => match self.screen {
-                Screen::Queue => self.queue.key(key, &self.model),
-                Screen::Agents => self.agents.key(key, &self.model),
-                Screen::Integrations => Task::none(),
-                Screen::Task if key == Shortcut::Escape => Task::done(Message::Back),
-                Screen::Task => self
-                    .task
-                    .as_mut()
-                    .map_or_else(Task::none, |task| task.key(key, &self.model)),
-            },
-            Message::Open(id) => {
-                self.close_task();
-                let draft = self.drafts.remove(&id);
-                let (state, load) = task::State::open(&self.data, id, draft);
-                self.task = Some(state);
-                self.screen = Screen::Task;
-                load
+            Message::Key(key) => self.key(key),
+            Message::Lane(lane) => {
+                let shown = self.show(Screen::Queue);
+                self.queue.set_lane(lane);
+                shown
             }
+            Message::Open(id) => self.open(id, false),
+            Message::Answer(id) => self.open(id, true),
             Message::Back => {
                 self.close_task();
-                self.screen = self.list;
                 Task::none()
             }
+            Message::Reply(id, reply) => {
+                if reply.is_empty() {
+                    self.drafts.remove(&id);
+                } else {
+                    self.drafts.insert(id, reply);
+                }
+                Task::none()
+            }
+            Message::SendReply(id) => match self.drafts.remove(&id) {
+                Some(reply) if !reply.trim().is_empty() => {
+                    Task::done(Message::Act(task::answer(id, reply.trim().to_owned())))
+                }
+                _ => Task::none(),
+            },
             Message::Act(action) => {
                 self.pending += 1;
                 let data = self.data.clone();
@@ -288,7 +373,16 @@ impl App {
                     Err(err) => Message::Failed(sent, err),
                 })
             }
-            Message::Queue(message) => self.queue.update(message, &self.model),
+            Message::Queue(message) => {
+                // Open and Closed are lists of the queue: they show in place of whatever
+                // is in view.
+                let shown = if matches!(message, queue::Message::Show(_)) {
+                    self.show(Screen::Queue)
+                } else {
+                    Task::none()
+                };
+                Task::batch([shown, self.queue.update(message, &self.model)])
+            }
             Message::Agents(message) => self.agents.update(message, &self.model),
             Message::Integrations(message) => {
                 let task = self.integrations.update(message);
@@ -345,7 +439,7 @@ impl App {
         match action {
             Action::Create(task) => self.queue.give_back(task.body),
             Action::Comment(id, comment) => match &mut self.task {
-                Some(task) if task.id() == id => task.give_back(comment.body),
+                Some(task) if task.id() == id => task.give_back(comment.body, comment.reply_to),
                 _ => {
                     self.drafts.entry(id).or_insert(comment.body);
                 }
@@ -356,7 +450,7 @@ impl App {
                     name: Some(name), ..
                 },
             ) => self.agents.give_back(id, name),
-            Action::Patch(..) | Action::PatchAgent(..) | Action::Forget(_) => {}
+            Action::Patch(..) | Action::Seen(_) | Action::PatchAgent(..) | Action::Forget(_) => {}
         }
     }
 
@@ -369,6 +463,15 @@ impl App {
     }
 
     fn show(&mut self, screen: Screen) -> Task<Message> {
+        // Lanes lists the agents in its rail.
+        let screen = match (screen, self.layout) {
+            // Already there: the task beside the list stays open.
+            (Screen::Agents, Layout::Lanes) if self.screen == Screen::Queue => {
+                return Task::none();
+            }
+            (Screen::Agents, Layout::Lanes) => Screen::Queue,
+            _ => screen,
+        };
         // Coming to the integrations checks again: the user may have changed something in
         // a terminal meanwhile.
         let check = if screen == Screen::Integrations && self.screen != screen {
@@ -376,12 +479,79 @@ impl App {
         } else {
             Task::none()
         };
-        if screen != Screen::Task {
-            self.list = screen;
-            self.close_task();
-        }
+        self.close_task();
         self.screen = screen;
         check
+    }
+
+    /// Switches the layout and remembers it. What is open stays open.
+    fn arrange(&mut self, layout: Layout) -> Task<Message> {
+        if layout == self.layout {
+            return Task::none();
+        }
+        self.layout = layout;
+        self.queue.arrange(layout);
+        if layout == Layout::Lanes && self.screen == Screen::Agents {
+            self.screen = Screen::Queue;
+        }
+        prefs::keep_layout(&self.data, layout);
+        Task::none()
+    }
+
+    fn open(&mut self, id: TaskId, answering: bool) -> Task<Message> {
+        self.queue.select(id);
+        if let Some(task) = &mut self.task
+            && task.id() == id
+        {
+            return if answering {
+                task.answer()
+            } else {
+                Task::none()
+            };
+        }
+        self.close_task();
+        let draft = self.drafts.remove(&id);
+        let (state, load) = task::State::open(&self.data, id, draft, answering);
+        self.task = Some(state);
+        load
+    }
+
+    /// Whether the open task shows beside its list, which then keeps the keys that move
+    /// in it.
+    fn task_is_beside(&self) -> bool {
+        self.layout == Layout::Lanes
+            && self.screen == Screen::Queue
+            && self.size.width >= lanes::BESIDE
+    }
+
+    fn key(&mut self, key: Shortcut) -> Task<Message> {
+        if self.queue.is_assigning() {
+            return self.queue.key(key, &self.model);
+        }
+        let beside = self.task_is_beside();
+        match (&mut self.task, self.screen) {
+            (_, Screen::Integrations) => Task::none(),
+            (Some(_), _) if key == Shortcut::Escape => {
+                if beside {
+                    let _ = self.queue.key(key, &self.model);
+                }
+                Task::done(Message::Back)
+            }
+            (Some(task), _) if !beside || key == Shortcut::Comment => task.key(key, &self.model),
+            (Some(task), _) => {
+                let open = task.id();
+                let moved = self.queue.key(key, &self.model);
+                // The pane follows the selection.
+                match self.queue.selected() {
+                    Some(selected) if selected != open => {
+                        Task::batch([moved, Task::done(Message::Open(selected))])
+                    }
+                    _ => moved,
+                }
+            }
+            (None, Screen::Queue) => self.queue.key(key, &self.model),
+            (None, Screen::Agents) => self.agents.key(key, &self.model),
+        }
     }
 
     fn stream(&mut self, signal: Signal) -> Task<Message> {
@@ -399,15 +569,16 @@ impl App {
                 self.load()
             }
             Signal::Item(StreamItem::Change(event)) => {
-                if let Some(task) = &mut self.task {
-                    task.on_change(&event.change);
-                }
+                let seen = match &mut self.task {
+                    Some(task) => task.on_change(&event.change),
+                    None => Task::none(),
+                };
                 if let Change::AgentForgotten { agent } = &event.change {
                     self.agents.forgotten(*agent);
                     self.queue.forgotten(*agent);
                 }
                 self.model.apply(event.change);
-                Task::none()
+                seen
             }
             // A start that gave up waiting for this one: it ends all the same.
             Signal::Item(StreamItem::Focus) if self.leaving => Task::none(),
@@ -439,78 +610,73 @@ impl App {
     }
 
     pub(crate) fn view(&self, _window: window::Id) -> Element<'_, Message> {
-        if let Some(removed) = self.integrations.removed_view() {
-            return removed;
+        let t = self.tokens();
+        if let Some(removed) = self.integrations.removed_view(t) {
+            return paper(t, removed).into();
         }
-        // The integrations need no server.
-        let content: Element<'_, Message> = if self.screen == Screen::Integrations {
-            self.integrations.view()
-        } else if !self.model.is_loaded() {
-            container(muted(match &self.connection {
-                Connection::Lost(err) => format!("Waiting for the Tasket server: {err}"),
-                Connection::Connecting | Connection::Online => "Loading...".into(),
-            }))
-            .padding(PADDING)
-            .into()
-        } else {
-            match (self.screen, &self.task) {
-                (Screen::Task, Some(task)) => task.view(&self.model, &self.current_theme()),
-                (Screen::Agents, _) => self.agents.view(&self.model),
-                _ => self.queue.view(&self.model),
-            }
+        let frame = Frame {
+            t,
+            width: self.size.width,
+            model: &self.model,
+            loaded: self.model.is_loaded(),
+            lost: match &self.connection {
+                Connection::Lost(err) => Some(err.as_str()),
+                Connection::Connecting | Connection::Online => None,
+            },
+            link: match &self.connection {
+                Connection::Online => Link::Online,
+                Connection::Connecting => Link::Connecting,
+                Connection::Lost(_) => Link::Offline,
+            },
+            screen: self.screen,
+            queue: &self.queue,
+            agents: &self.agents,
+            integrations: &self.integrations,
+            task: self.task.as_ref(),
+            drafts: &self.drafts,
+            problem: self.problem.as_deref(),
         };
-        let mut page = column![self.top_bar(), rule::horizontal(1)];
-        if let Some(banner) = self.update.banner(self.is_idle()) {
-            page = page.push(banner).push(rule::horizontal(1));
+        let mut notices = Vec::new();
+        notices.extend(self.update.banner(t, self.is_idle()));
+        if self.screen != Screen::Integrations {
+            notices.extend(self.integrations.banner(t));
         }
-        if let Some(banner) = self.integrations.banner()
-            && self.screen != Screen::Integrations
-        {
-            page = page.push(banner).push(rule::horizontal(1));
+        let page = paper(
+            t,
+            match self.layout {
+                Layout::Lanes => lanes::view(frame, notices),
+                Layout::RollCall => roll::view(frame, notices),
+            },
+        );
+        match self.queue.assign_menu(t, &self.model) {
+            Some(menu) => stack![
+                page,
+                opaque(center(menu).style(move |_| container::Style {
+                    background: Some(Color { a: 0.55, ..t.paper }.into()),
+                    ..container::Style::default()
+                }))
+            ]
+            .into(),
+            None => page.into(),
         }
-        page = page.push(content);
-        if let Some(problem) = &self.problem {
-            page = page.push(rule::horizontal(1)).push(
-                container(text(problem).size(13).style(text::danger)).padding([4.0, PADDING]),
-            );
-        }
-        page.height(Length::Fill).into()
     }
+}
 
-    fn top_bar(&self) -> Element<'_, Message> {
-        let tab = |label: &'static str, screen: Screen| {
-            let active = self.list == screen;
-            button(text(label).size(14))
-                .style(if active {
-                    button::primary
-                } else {
-                    button::text
-                })
-                .on_press(Message::Show(screen))
-        };
-        let state = match &self.connection {
-            Connection::Online => muted(""),
-            Connection::Connecting => muted("connecting"),
-            Connection::Lost(_) => text("server offline").size(13).style(text::danger),
-        };
-        row![
-            tab("Queue", Screen::Queue),
-            tab("Agents", Screen::Agents),
-            tab("Integrations", Screen::Integrations),
-            space::horizontal(),
-            state,
-        ]
-        .spacing(SPACING)
-        .padding([6.0, PADDING])
-        .align_y(iced::Alignment::Center)
-        .into()
-    }
+/// The window's ground, under everything.
+fn paper<'a>(t: T, page: Element<'a, Message>) -> container::Container<'a, Message> {
+    container(page)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            text_color: Some(t.ink),
+            ..theme::fill(t.paper, 0.0)
+        })
 }
 
 fn open_window() -> (window::Id, Task<window::Id>) {
     window::open(window::Settings {
-        size: iced::Size::new(960.0, 720.0),
-        min_size: Some(iced::Size::new(560.0, 400.0)),
+        size: WINDOW,
+        min_size: Some(Size::new(720.0, 480.0)),
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
             application_id: tasket_types::APP_ID.to_owned(),
@@ -542,6 +708,7 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         Key::Character("c") => Shortcut::Comment,
         Key::Character("a") => Shortcut::Assign,
         Key::Character("p") => Shortcut::Pause,
+        Key::Character("l") => Shortcut::Layout,
         Key::Character("1") => Shortcut::Screen(Screen::Queue),
         Key::Character("2") => Shortcut::Screen(Screen::Agents),
         Key::Character("3") => Shortcut::Screen(Screen::Integrations),
@@ -556,6 +723,7 @@ async fn run(data: DataDir, action: Action) -> Result<(), String> {
         Action::Create(task) => client.create_task(&task).await.map(drop),
         Action::Patch(id, patch) => client.update_task(id, &patch).await.map(drop),
         Action::Comment(id, comment) => client.comment(id, &comment).await.map(drop),
+        Action::Seen(id) => client.seen(id).await.map(drop),
         Action::PatchAgent(id, patch) => client.update_agent(id, &patch).await.map(drop),
         Action::Forget(id) => client.forget_agent(id).await,
     }

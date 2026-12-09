@@ -8,7 +8,10 @@ use iced::Subscription;
 use iced::futures::SinkExt;
 use tasket_client::{Client, StreamItem};
 use tasket_types::paths::DataDir;
-use tasket_types::{AgentQuery, EventId, PairCode, Pairing, ProjectQuery, TaskQuery};
+use tasket_types::{
+    AgentQuery, Comment, CommentKind, EventId, PairCode, Pairing, ProjectQuery, TaskQuery,
+    TaskStatus,
+};
 
 use crate::model::Snapshot;
 
@@ -81,10 +84,21 @@ pub(crate) async fn load(data: DataDir) -> Result<Snapshot, String> {
         .projects(&ProjectQuery::default())
         .await
         .map_err(text)?;
+    // The lists show what a task waits on, which only its discussion holds.
+    let mut questions = Vec::new();
+    for task in tasks
+        .iter()
+        .filter(|task| task.status == TaskStatus::Blocked)
+    {
+        let detail = client.task(task.id).await.map_err(text)?;
+        let asked = |comment: &Comment| comment.kind == CommentKind::Question;
+        questions.extend(detail.comments.into_iter().rfind(asked));
+    }
     Ok(Snapshot {
         tasks,
         agents,
         projects,
+        questions,
     })
 }
 

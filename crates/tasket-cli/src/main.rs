@@ -55,9 +55,14 @@ enum Command {
     /// Comment on a task. On a task with a question, the comment answers it.
     Comment {
         id: TaskId,
+        /// The comment of the task this one answers, as `tasket show` names it: c31.
+        #[arg(long, value_name = "COMMENT")]
+        reply_to: Option<String>,
         #[arg(required = true)]
         text: Vec<String>,
     },
+    /// List the questions agents wait on you for.
+    Questions,
     /// List the agents.
     Agents {
         /// Also agents whose session ended.
@@ -179,7 +184,10 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Add(add) => user::add(&client, add).await,
         Command::Ls(ls) => user::ls(&client, ls).await,
         Command::Show { id } => user::show(&client, id).await,
-        Command::Comment { id, text } => user::comment(&client, id, &text.join(" ")).await,
+        Command::Comment { id, reply_to, text } => {
+            user::comment(&client, id, reply_to.as_deref(), &text.join(" ")).await
+        }
+        Command::Questions => user::questions(&client).await,
         Command::Agents { all } => user::agents(&client, all).await,
         Command::Pause { name } => user::set_paused(&client, &name, true).await,
         Command::Resume { name } => user::set_paused(&client, &name, false).await,

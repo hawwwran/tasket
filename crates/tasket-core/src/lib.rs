@@ -8,6 +8,7 @@
 mod agents;
 mod attachments;
 mod names;
+mod news;
 mod pairings;
 mod projects;
 mod rows;

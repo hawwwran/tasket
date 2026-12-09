@@ -1,0 +1,50 @@
+/* Sheet layout and the stand-in web page, shared by every direction's mockup. Nothing here
+   is part of a design: the sheet is the paper the frames lie on, and the shop page is the
+   user's own app, which Tasket's overlays have to stand out from. */
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: #d9dbe0; font-family: Inter, sans-serif; }
+.sheet { display: none; width: 1240px; padding: 26px 30px 34px; }
+.sheet:target { display: block; }
+.sheet > h1 { margin: 0 0 4px; font: 600 20px/1.3 Inter, sans-serif; color: #1c1e26; }
+.sheet > p { margin: 0 0 18px; font: 400 14px/1.45 Inter, sans-serif; color: #4a4e5c; max-width: 900px; }
+.sheet h2 { margin: 22px 0 8px; font: 500 13px/1.3 Inter, sans-serif; color: #4a4e5c; }
+.window { width: 1180px; height: 740px; border-radius: 10px; overflow: hidden; position: relative;
+  box-shadow: 0 1px 0 rgba(0,0,0,.08), 0 12px 32px rgba(20,24,40,.22); }
+
+.browser { width: 1180px; height: 700px; border-radius: 10px; overflow: hidden; position: relative;
+  background: #fff; box-shadow: 0 1px 0 rgba(0,0,0,.08), 0 12px 32px rgba(20,24,40,.22); }
+.browser .bar { height: 44px; background: #e9ebef; display: flex; align-items: center; gap: 10px;
+  padding: 0 12px; border-bottom: 1px solid #cfd2d9; }
+.browser .dots { display: flex; gap: 6px; }
+.browser .dots i { width: 11px; height: 11px; border-radius: 50%; background: #c3c6ce; display: block; }
+.browser .url { flex: 1; height: 28px; border-radius: 14px; background: #fff; padding: 0 14px;
+  font: 400 13px/28px Inter, sans-serif; color: #3c404b; }
+.browser .ext { width: 28px; height: 28px; position: relative; }
+.browser .ext svg { width: 24px; height: 24px; margin: 2px; display: block; }
+.browser .ext b { position: absolute; right: -5px; top: -4px; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px; font: 600 10px/16px Inter, sans-serif; text-align: center; color: #fff; }
+.browser .view { position: absolute; top: 44px; left: 0; right: 0; bottom: 0; display: flex; }
+.browser .page { flex: 1; position: relative; overflow: hidden; }
+
+/* The user's app: a plain shop cart, in a look of its own. */
+.shop { height: 100%; background: #f6f4ee; font-family: "Noto Sans", sans-serif; color: #26302a; }
+.shop header { height: 54px; background: #1f5c46; color: #fff; display: flex; align-items: center;
+  padding: 0 32px; gap: 28px; font-size: 14px; }
+.shop header strong { font-size: 17px; letter-spacing: .2px; }
+.shop header span { opacity: .8; }
+.shop main { padding: 26px 32px; max-width: 760px; }
+.shop h3 { margin: 0 0 14px; font-size: 22px; font-weight: 600; }
+.shop table { width: 100%; border-collapse: collapse; background: #fff; font-size: 14px; }
+.shop td, .shop th { padding: 11px 14px; text-align: left; border-bottom: 1px solid #e6e2d6; }
+.shop th { font-weight: 600; color: #5d665f; font-size: 13px; }
+.shop td:last-child, .shop th:last-child { text-align: right; }
+.shop .totals { margin-top: 14px; margin-left: auto; width: 300px; background: #fff; padding: 12px 14px;
+  font-size: 14px; position: relative; }
+.shop .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
+.shop .totals .sum { font-weight: 700; font-size: 16px; border-top: 1px solid #e6e2d6; margin-top: 6px; padding-top: 9px; }
+.shop .actions { margin-top: 18px; display: flex; gap: 10px; justify-content: flex-end; }
+.shop .actions > span { position: relative; display: inline-block; padding: 9px 18px; border-radius: 4px;
+  font-size: 14px; font-weight: 600; }
+.shop .save { background: #1f5c46; color: #fff; }
+.shop .cancel { background: #e6e2d6; color: #26302a; }

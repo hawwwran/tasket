@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, SessionSource, Source, TaskBrief, TaskDetail,
-    TaskId, TaskStatus, UnknownValue,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, News, SessionSource, Source,
+    TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -87,6 +87,16 @@ pub struct NewTask {
     /// The agent filing it; the user when left out.
     #[serde(default)]
     pub by: Option<AgentId>,
+    /// A question of its own from the agent in `by`, with the question as the body. It
+    /// waits for the user's answer from the start and is never queued.
+    #[serde(default)]
+    pub question: bool,
+    /// The page a question is about, with `element`.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// A CSS selector on that page, or a source location.
+    #[serde(default)]
+    pub element: Option<String>,
 }
 
 /// Fields left out stay as they are. For `done_when`, `assignee` and `project` an
@@ -121,6 +131,8 @@ pub enum Place {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 pub struct NewComment {
     pub body: String,
     /// The agent commenting; the user when left out.
@@ -132,6 +144,15 @@ pub struct NewComment {
     /// Records the user's answer and puts the task back in the queue.
     #[serde(default)]
     pub answer: bool,
+    /// The comment of the same task this one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<CommentId>,
+    /// The page a question is about, with `element`; the task's own page when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// A CSS selector on that page, or a source location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +344,9 @@ pub struct StopRequest {
 pub struct StopOutcome {
     /// The task handed over for the next turn.
     pub task: Option<TaskDetail>,
+    /// The user's comments handed over with it, or without one.
+    #[serde(default)]
+    pub news: Vec<News>,
 }
 
 /// What `GET /agents/{id}/wake` answers `tasket watch`.
@@ -330,6 +354,17 @@ pub struct StopOutcome {
 pub struct Wake {
     /// The task to wake the idle agent for, left queued for its `next`.
     pub task: Option<TaskBrief>,
+    /// The news that waits for an agent between turns, left for its `next` to hand over.
+    #[serde(default)]
+    pub news: Vec<News>,
+}
+
+/// Query of `GET /inbox`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxQuery {
+    /// Only the questions about elements of this page, and none of the unseen tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 #[cfg(test)]

@@ -7,13 +7,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use iced::widget::{button, container, row, space, text};
-use iced::{Alignment, Element, Task};
+use iced::widget::{button, container, row, space};
+use iced::{Alignment, Element, Length, Task};
 use tasket_types::APP_ID;
 
 use crate::app::Message as AppMessage;
 use crate::host;
-use crate::ui::{PADDING, SPACING};
+use crate::theme::{self, T};
+use crate::ui::{self, SPACING};
 
 /// Starts `flatpak run` with the arguments given, and fails when it has ended two seconds
 /// later. Run by the host's sh, where a background job is in the shell's process group,
@@ -283,7 +284,7 @@ impl State {
     }
 
     /// Shown above every screen while there is something to say.
-    pub(crate) fn banner(&self, idle: bool) -> Option<Element<'_, AppMessage>> {
+    pub(crate) fn banner(&self, t: T, idle: bool) -> Option<Element<'_, AppMessage>> {
         let send = |message| AppMessage::Update(message);
         let (said, action): (String, Option<(&str, Message)>) = match &self.found {
             Found::Nothing => return None,
@@ -318,19 +319,26 @@ impl State {
                 )),
             ),
         };
-        let mut line = row![text(said).size(14), space::horizontal()]
+        let mut line = row![ui::body(t, said), space::horizontal()]
             .spacing(SPACING)
             .align_y(Alignment::Center);
         if let Some((label, message)) = action {
             // Restarting while an install runs would leave it half done.
             let press = (idle || !matches!(message, Message::Restart)).then(|| send(message));
             line = line.push(
-                button(text(label).size(14))
-                    .style(button::primary)
+                button(ui::small_label(t, label))
+                    .padding(ui::button_padding(t, true))
+                    .style(t.primary())
                     .on_press_maybe(press),
             );
         }
-        Some(container(line).padding([6.0, PADDING]).into())
+        Some(
+            container(line)
+                .padding([8.0, ui::gutter(t)])
+                .width(Length::Fill)
+                .style(move |_| theme::fill(t.accent_tint, 0.0))
+                .into(),
+        )
     }
 }
 
@@ -399,6 +407,10 @@ mod tests {
 
     use super::*;
 
+    fn look() -> T {
+        crate::theme::Layout::Lanes.tokens(false)
+    }
+
     const INFO: &str = "[Application]\nname=com.hawwwran.tasket\n\n[Instance]\n\
         instance-id=1\napp-path=/var/lib/flatpak/app/com.hawwwran.tasket/x86_64/stable/abc/files\n\
         app-commit=abc\nbranch=stable\narch=x86_64\n";
@@ -456,9 +468,9 @@ mod tests {
     fn an_update_is_offered_then_a_restart() {
         let mut state = State::new(Running::parse(INFO, None), PathBuf::from("/data"));
         assert!(state.enabled());
-        assert!(state.banner(true).is_none());
+        assert!(state.banner(look(), true).is_none());
         let _ = state.update(Message::Checked(Ok(Found::Available(Some("9.9.9".into())))));
-        let mut ui = simulator(state.banner(true).unwrap());
+        let mut ui = simulator(state.banner(look(), true).unwrap());
         assert!(ui.find("Tasket 9.9.9 is available.").is_ok());
         ui.click("Update").unwrap();
         drop(ui);
@@ -470,7 +482,7 @@ mod tests {
         let _ = state.update(Message::Updated(Ok(())));
         assert!(state.is_busy());
         let _ = state.update(Message::Verified(Ok(Found::Deployed)));
-        let mut ui = simulator(state.banner(true).unwrap());
+        let mut ui = simulator(state.banner(look(), true).unwrap());
         assert!(
             ui.find("Another version of Tasket is installed: restart the app to use it.")
                 .is_ok()
@@ -478,7 +490,7 @@ mod tests {
         ui.click("Restart").unwrap();
         assert_eq!(ui.into_messages().count(), 1);
         // Not while an install runs, which the restart would cut off.
-        let mut ui = simulator(state.banner(false).unwrap());
+        let mut ui = simulator(state.banner(look(), false).unwrap());
         ui.click("Restart").unwrap();
         assert_eq!(ui.into_messages().count(), 0);
         let _ = state.update(Message::Restart);
@@ -488,7 +500,7 @@ mod tests {
         assert_eq!(state.update(Message::Restart).units(), 0);
         // A failed start is tried again, not the update, which is done.
         let _ = state.update(Message::Restarting(Err("flatpak failed".into())));
-        let mut ui = simulator(state.banner(true).unwrap());
+        let mut ui = simulator(state.banner(look(), true).unwrap());
         assert!(
             ui.find("The new version did not start: flatpak failed")
                 .is_ok()
@@ -505,7 +517,7 @@ mod tests {
         let _ = state.update(Message::Restart);
         let _ = state.update(Message::Restarting(Ok(())));
         assert!(!state.is_busy());
-        assert!(state.banner(true).is_none());
+        assert!(state.banner(look(), true).is_none());
     }
 
     #[test]

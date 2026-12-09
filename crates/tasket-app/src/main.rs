@@ -6,11 +6,15 @@ mod agents;
 mod app;
 mod host;
 mod integrations;
+mod lanes;
 mod link;
 mod model;
+mod prefs;
 mod queue;
+mod roll;
 mod target;
 mod task;
+mod theme;
 mod ui;
 mod update;
 #[cfg(test)]
@@ -68,6 +72,7 @@ fn main() -> anyhow::Result<()> {
         App::update,
         App::view,
     )
+    .settings(theme::settings())
     .title(App::title)
     .theme(App::theme)
     .subscription(App::subscription)

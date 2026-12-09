@@ -28,7 +28,9 @@ fn export(cfg: &Config) {
         NewProject,
         ProjectPatch,
         NewTask,
+        NewComment,
         TaskDetail,
+        Inbox,
         Event,
     );
 }

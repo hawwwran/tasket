@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tasket design direction 2: Night shift</title>
+<link rel="stylesheet" href="shared.css">
+<style>
+/* Direction 2, Night shift. Tasket as the terminal's neighbour: dark, dense, one list worked
+   from the keyboard, the keys always in sight. Structure is set in JetBrains Mono, what
+   people wrote in Inter. Two signal colours with one job each: amber waits for the user,
+   teal is being worked on. Nothing else is coloured. */
+.d2 { --bg: #161b26; --raised: #1e2533; --hover: #252e40; --line: #2c3548; --text: #e3e8f2; --muted: #8792aa; --dim: #5d6880;
+  --ask: #f0b44c; --ask-bg: #33291a; --work: #5cc8b8; --work-bg: #19302f; --done: #86c98a;
+  font: 400 13.5px/1.45 Inter, sans-serif; color: var(--text); }
+.d2 .m, .d2 kbd { font-family: "JetBrains Mono", monospace; font-size: 12.5px; font-style: normal; }
+.d2 .ask { color: var(--ask); } .d2 .work { color: var(--work); } .d2 .mut { color: var(--muted); } .d2 .dim { color: var(--dim); }
+.d2 .done { color: var(--done); }
+
+.d2.app { background: var(--bg); display: flex; flex-direction: column; }
+.d2 .top { height: 42px; display: flex; align-items: center; gap: 22px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+.d2 .top .logo { font-weight: 700; color: var(--text); font-size: 13.5px; }
+.d2 .top .tab { color: var(--muted); padding: 11px 0; }
+.d2 .top .tab.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--text); }
+.d2 .top .tab sup { color: var(--ask); font-size: 11px; margin-left: 4px; vertical-align: 1px; }
+.d2 .top .sp { flex: 1; }
+.d2 .prompt { display: flex; align-items: center; gap: 10px; margin: 14px 18px 6px; height: 38px; padding: 0 12px; background: var(--raised);
+  border: 1px solid var(--line); border-radius: 6px; }
+.d2 .prompt .ph { flex: 1; color: var(--dim); }
+.d2 .prompt .typed { flex: 1; }
+.d2 .tag { padding: 1px 8px; border-radius: 4px; background: var(--hover); color: var(--muted); white-space: nowrap; }
+.d2 kbd { padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+.d2 .cols { flex: 1; display: flex; min-height: 0; }
+.d2 .list { flex: 1; padding: 4px 18px 0 18px; min-width: 0; }
+.d2 .lane { display: flex; align-items: baseline; gap: 10px; padding: 14px 10px 5px; border-bottom: 1px solid var(--line); margin-bottom: 3px; }
+.d2 .lane b { font-weight: 700; color: var(--text); }
+.d2 .r { display: grid; grid-template-columns: 34px 16px 1fr auto auto; column-gap: 10px; align-items: center; min-height: 32px; padding: 0 10px; border-radius: 5px; }
+.d2 .r .id { color: var(--dim); text-align: right; }
+.d2 .r .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d2 .r.sel { background: var(--hover); box-shadow: inset 2px 0 0 var(--text); }
+.d2 .r.q { background: var(--ask-bg); grid-template-rows: 32px auto; padding-bottom: 9px; }
+.d2 .r.q .said { grid-column: 3 / 6; color: var(--text); }
+.d2 .r.q .said .mut { margin-left: 10px; }
+.d2 .roster { width: 284px; border-left: 1px solid var(--line); padding: 14px 16px; }
+.d2 .roster h4 { margin: 0 0 8px; font: 400 12.5px "JetBrains Mono"; color: var(--dim); }
+.d2 .who { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 7px; }
+.d2 .who.q { border-color: #6e5626; background: var(--ask-bg); }
+.d2 .who .l1 { display: flex; justify-content: space-between; }
+.d2 .who .l1 b { font-weight: 700; }
+.d2 .who .l2 { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.d2 .keys { height: 34px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 18px; padding: 0 18px; color: var(--dim); }
+.d2 .keys span kbd { margin-right: 6px; }
+.d2 .keys .sp { flex: 1; }
+
+.d2 .crumb { padding: 14px 22px 0; color: var(--dim); }
+.d2 .crumb b { color: var(--muted); font-weight: 400; }
+.d2 .title { display: flex; align-items: center; gap: 12px; padding: 6px 22px 14px; border-bottom: 1px solid var(--line); }
+.d2 .title h3 { margin: 0; font: 600 20px/1.3 Inter; flex: 1; }
+.d2 .title h3 span { color: var(--dim); font: 400 17px "JetBrains Mono"; margin-right: 10px; }
+.d2 .btn { padding: 5px 12px; border-radius: 5px; border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+.d2 .btn.go { background: var(--ask); border-color: var(--ask); color: #1d1608; font-weight: 700; }
+.d2 .btn.pick { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 700; }
+.d2 .task { flex: 1; display: flex; min-height: 0; }
+.d2 .task .left { flex: 1; padding: 16px 22px; border-right: 1px solid var(--line); }
+.d2 .task .left p { margin: 0 0 12px; font-size: 14.5px; }
+.d2 .facts { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: grid; grid-template-columns: 72px 1fr; row-gap: 2px; }
+.d2 .facts dt { color: var(--dim); } .d2 .facts dd { margin: 0; }
+.d2 .shot { margin-top: 10px; height: 96px; border-radius: 6px; border: 1px solid var(--line); background: #f6f4ee; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 22px; }
+.d2 .shot span { padding: 8px 16px; border-radius: 4px; font: 600 13px "Noto Sans"; }
+.d2 .shot .c { background: #e6e2d6; color: #26302a; }
+.d2 .shot .s { background: #1f5c46; color: #fff; outline: 2px solid var(--ask); outline-offset: 3px; }
+.d2 .task .right { width: 470px; display: flex; flex-direction: column; }
+.d2 .thread { flex: 1; padding: 16px 20px; }
+.d2 .thread h4 { margin: 0 0 10px; font: 400 12.5px "JetBrains Mono"; color: var(--dim); }
+.d2 .say { padding: 9px 12px; border-radius: 6px; background: var(--ask-bg); box-shadow: inset 2px 0 0 var(--ask); margin-bottom: 8px; }
+.d2 .say .h { display: flex; gap: 10px; margin-bottom: 2px; }
+.d2 .say .h .cid { margin-left: auto; }
+.d2 .say.you { background: var(--raised); box-shadow: inset 2px 0 0 var(--dim); }
+.d2 .reply { margin: 0 20px 16px; height: auto; min-height: 38px; padding: 8px 10px 8px 12px; }
+
+/* The extension. */
+.d2.popup { position: absolute; top: 6px; right: 10px; width: 340px; background: var(--bg); border-radius: 8px; padding: 13px;
+  box-shadow: 0 0 0 1px #0b0e14, 0 14px 34px rgba(8,10,16,.45); display: grid; gap: 11px; }
+.d2.popup .hd { display: flex; justify-content: space-between; align-items: baseline; }
+.d2.popup .hd b { font-weight: 700; }
+.d2.popup .pick-row { display: flex; gap: 8px; align-items: center; }
+.d2.popup .pick-row .btn.pick { flex: 1; text-align: center; padding: 7px 12px; }
+.d2.popup h4 { margin: 0 0 3px; font: 400 12.5px "JetBrains Mono"; color: var(--dim); }
+.d2.popup .r { padding: 0 8px; margin: 0 -8px; grid-template-columns: 28px 14px 1fr auto; }
+.d2.popup .r.q { grid-template-rows: 30px auto; }
+.d2.popup .r.q .said { grid-column: 3 / 5; }
+.d2.popup .sw { display: flex; gap: 9px; align-items: center; padding-top: 10px; border-top: 1px solid var(--line); }
+.d2 .toggle { width: 30px; height: 16px; border-radius: 3px; background: var(--work); position: relative; }
+.d2 .toggle::after { content: ""; position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 2px; background: var(--bg); }
+.d2.side { width: 372px; background: var(--bg); display: flex; flex-direction: column; }
+.d2.side .title { padding: 14px 16px 12px; flex-wrap: wrap; row-gap: 6px; }
+.d2.side .title h3 { flex-basis: 100%; font-size: 17px; }
+.d2.side .thread { padding: 14px 16px; }
+.d2.side .thread p { margin: 0 0 12px; }
+.d2.side .reply { margin: 0 16px 14px; }
+
+.d2.pin { position: absolute; top: -11px; right: -12px; height: 20px; padding: 0 6px; border-radius: 4px; font: 700 11.5px/20px "JetBrains Mono", monospace;
+  color: var(--muted); background: var(--bg); box-shadow: 0 0 0 2px #fff; white-space: nowrap; }
+.d2.pin.q { background: var(--ask); color: #1d1608; }
+.d2.note { position: absolute; right: -6px; top: 46px; width: 270px; background: var(--bg); border-radius: 6px; padding: 10px 12px; color: var(--text);
+  box-shadow: inset 3px 0 0 var(--ask), 0 10px 26px rgba(8,10,16,.4); font: 400 13.5px/1.45 Inter, sans-serif; text-align: left; white-space: normal; }
+.d2.note .h { display: flex; justify-content: space-between; margin-bottom: 3px; }
+.d2.note .k { margin-top: 7px; color: var(--dim); }
+</style>
+</head>
+<body>
+
+<section class="sheet" id="app">
+  <h1>Direction 2: Night shift</h1>
+  <p>Tasket as the terminal's neighbour. One dense list worked from the keyboard, with the keys always in
+     sight and the roster of agents beside it. Dark first. Two signal colours with one job each: amber waits
+     for you, teal is being worked on; nothing else is coloured.</p>
+
+  <h2>Desktop app: the queue, with a question opened in place</h2>
+  <div class="window d2 app">
+    <div class="top"><span class="m logo">tasket</span><span class="m tab on">queue<sup>1</sup></span><span class="m tab">agents</span><span class="m tab">integrations</span><span class="sp"></span><span class="m dim">server :7787</span></div>
+    <div class="prompt"><span class="m dim">&gt;</span><span class="ph">New task: what should change?</span><span class="m tag">for backlog</span><kbd>Tab</kbd></div>
+    <div class="cols">
+      <div class="list">
+        <div class="lane m"><b class="ask">needs you</b><span class="dim">1</span></div>
+        <div class="r q"><span class="m id">14</span><span class="m ask">?</span><span class="t">Remove the … in the button</span><span class="m mut">Paul</span><span class="m dim">5m</span>
+          <div class="said">There are two Save buttons on that page. Which one? <span class="m mut"><kbd>Enter</kbd> answer</span></div></div>
+        <div class="lane m"><b>Paul</b><span class="ask">asks you</span><span class="dim">shop-web</span></div>
+        <div class="r"><span class="m id">14</span><span class="m ask">?</span><span class="t">Remove the … in the button</span><span class="m ask">question</span><span class="m dim">20m</span></div>
+        <div class="r sel"><span class="m id">15</span><span class="m dim">·</span><span class="t">Align the totals</span><span class="m mut">queued</span><span class="m dim">18m</span></div>
+        <div class="lane m"><b>Zoe</b><span class="work">busy</span><span class="dim">checkout flow</span></div>
+        <div class="r"><span class="m id">21</span><span class="m work">▸</span><span class="t">Keep the coupon after a reload</span><span class="m work">in progress</span><span class="m dim">7m</span></div>
+        <div class="r"><span class="m id">22</span><span class="m dim">·</span><span class="t">Show the last viewed items in an empty cart</span><span class="m mut">queued</span><span class="m dim">6m</span></div>
+        <div class="lane m"><b class="mut">Kira</b><span class="dim">session ended</span></div>
+        <div class="r"><span class="m id">19</span><span class="m ask">!</span><span class="t">Tidy the order summary</span><span class="m ask">reassign</span><span class="m dim">2h</span></div>
+        <div class="lane m"><b class="mut">shop-web pool</b><span class="dim">any agent on shop-web</span></div>
+        <div class="r"><span class="m id">16</span><span class="m dim">·</span><span class="t">Translate the error page</span><span class="m mut">queued</span><span class="m dim">1h</span></div>
+        <div class="lane m"><b class="mut">backlog</b><span class="dim">nobody yet</span></div>
+        <div class="r"><span class="m id">17</span><span class="m dim">·</span><span class="t">Try the dark theme</span><span class="m mut">queued</span><span class="m dim">3h</span></div>
+      </div>
+      <div class="roster">
+        <h4>agents</h4>
+        <div class="who q"><div class="l1 m"><b>Paul</b><span class="ask">asks you</span></div><div class="l2">#14 Remove the … in the button</div></div>
+        <div class="who"><div class="l1 m"><b>Zoe</b><span class="work">busy</span></div><div class="l2">#21 Keep the coupon after a reload</div></div>
+        <div class="who"><div class="l1 m"><b>Erik</b><span class="mut">idle</span></div><div class="l2">Nothing queued</div></div>
+        <div class="who"><div class="l1 m"><b class="mut">Kira</b><span class="dim">ended</span></div><div class="l2">1 task to reassign</div></div>
+      </div>
+    </div>
+    <div class="keys m"><span><kbd>j</kbd><kbd>k</kbd>move</span><span><kbd>Enter</kbd>open</span><span><kbd>n</kbd>new task</span><span><kbd>a</kbd>assign</span><span><kbd>Alt</kbd><kbd>↑↓</kbd>reorder</span><span><kbd>p</kbd>pause agent</span><span class="sp"></span><span>7 open, 1 needs you</span></div>
+  </div>
+
+  <h2>Desktop app: task #14, the task on the left, the discussion on the right</h2>
+  <div class="window d2 app">
+    <div class="top"><span class="m logo">tasket</span><span class="m tab on">queue<sup>1</sup></span><span class="m tab">agents</span><span class="m tab">integrations</span><span class="sp"></span><span class="m dim">server :7787</span></div>
+    <div class="crumb m">queue / <b>Paul</b> / #14</div>
+    <div class="title"><h3><span>#14</span>Remove the … in the button</h3><span class="m ask">? question</span><span class="m tag">for Paul</span><span class="m btn">Mark done</span><span class="m btn">Cancel task</span></div>
+    <div class="task">
+      <div class="left">
+        <p>Remove the … in the button. It reads <i>Save...</i> on the cart page.</p>
+        <dl class="facts m"><dt>page</dt><dd>localhost:5173/cart</dd><dt>element</dt><dd>#save</dd><dt>reads</dt><dd>Save...</dd>
+          <dt>source</dt><dd>src/cart/SaveButton.tsx:12:5</dd><dt>react</dt><dd>SaveButton in CartPage</dd></dl>
+        <div class="shot"><span class="c">Cancel</span><span class="s">Save...</span></div>
+      </div>
+      <div class="right">
+        <div class="thread"><h4>discussion</h4>
+          <div class="say"><div class="h m"><span class="ask">Paul asks</span><span class="dim">5m ago</span><span class="dim cid">c31</span></div>There are two Save buttons on that page. Which one?</div>
+        </div>
+        <div class="prompt reply"><span class="m ask">answer &gt;</span><span class="typed">The one in the cart form, next to Cancel.</span><span class="m btn go">Answer</span></div>
+      </div>
+    </div>
+    <div class="keys m"><span><kbd>Esc</kbd>back</span><span><kbd>c</kbd>comment</span><span><kbd>r</kbd>reply to a comment</span><span><kbd>a</kbd>assign</span><span><kbd>d</kbd>mark done</span><span class="sp"></span><span>filed from the browser 20m ago</span></div>
+  </div>
+</section>
+
+<section class="sheet" id="ext">
+  <h1>Direction 2: Night shift, in Chrome</h1>
+  <p>The same dark panel over any page, so Tasket's parts never pass for the page's own. Pins are small
+     tags with the task's number; a question hangs beside its element with an amber edge.</p>
+  <h2>Toolbar panel over the page, with pins and a note</h2>
+  <div class="browser" id="b1"></div>
+  <h2>Side panel: the task and its question, answered beside the page</h2>
+  <div class="browser" id="b2"></div>
+</section>
+
+<script src="shared.js"></script>
+<script>
+const pins = {
+  save: `<i class="d2 pin q">14 ?</i><div class="d2 note"><div class="h m"><b class="ask">Paul asks</b><b class="dim">#14</b></div>There are two Save buttons on that page. Which one?<div class="k m">Alt+click: answer in the side panel</div></div>`,
+  totals: `<i class="d2 pin">15</i>`,
+};
+const popup = `<div class="d2 popup">
+  <div class="hd m"><b>tasket</b><span class="dim">connected</span></div>
+  <div class="pick-row"><div class="m btn pick">Pick element</div><span class="m tag">for Paul</span><kbd>Alt+T</kbd></div>
+  <div><h4>needs you</h4>
+    <div class="r q"><span class="m id">14</span><span class="m ask">?</span><span class="t">Remove the … in the button</span><span class="m dim">5m</span>
+      <div class="said">Paul: There are two Save buttons on that page. Which one?</div></div></div>
+  <div><h4>filed from this page</h4>
+    <div class="r"><span class="m id">14</span><span class="m ask">?</span><span class="t">Remove the … in the button</span><span class="m ask">question</span></div>
+    <div class="r"><span class="m id">15</span><span class="m dim">·</span><span class="t">Align the totals</span><span class="m mut">queued</span></div>
+    <div class="r"><span class="m id">9</span><span class="m done">✓</span><span class="t mut">Round the totals to two places</span><span class="m done">done</span></div></div>
+  <div class="sw"><i class="toggle"></i><span>Show tasks and questions on this site</span></div>
+  <div class="m dim">localhost:5173 is shop-web, <span class="mut">change</span></div>
+</div>`;
+const side = `<div class="d2 side">
+  <div class="title"><h3><span>#14</span>Remove the … in the button</h3><span class="m ask">? question</span><span class="m tag">for Paul</span><span style="flex:1"></span><span class="m btn">Mark done</span></div>
+  <div class="thread"><p>Remove the … in the button. It reads <i>Save...</i> on the cart page.</p>
+    <dl class="facts m" style="margin-bottom:16px"><dt>element</dt><dd>#save</dd><dt>source</dt><dd>src/cart/SaveButton.tsx:12:5</dd></dl>
+    <h4>discussion</h4>
+    <div class="say"><div class="h m"><span class="ask">Paul asks</span><span class="dim">5m ago</span><span class="dim cid">c31</span></div>There are two Save buttons on that page. Which one?</div></div>
+  <div class="prompt reply" style="height:auto;padding:9px 10px 9px 12px;align-items:flex-end"><span class="typed">The one in the cart form, next to Cancel.</span><span class="m btn go">Answer</span></div>
+</div>`;
+browser(document.getElementById("b1"), { badge: "1", badgeColor: "#b8791a", save: pins.save, totals: pins.totals, popup });
+browser(document.getElementById("b2"), { badge: "1", badgeColor: "#b8791a", save: pins.save, totals: pins.totals, side });
+</script>
+</body>
+</html>

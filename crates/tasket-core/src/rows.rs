@@ -6,22 +6,25 @@ use std::str::FromStr;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row};
 use tasket_types::{
-    Agent, AgentId, AgentView, Attachment, Author, Comment, Task, TaskBrief, TaskDetail, TaskId,
-    UnknownValue,
+    Agent, AgentId, AgentView, Anchor, Attachment, Author, Comment, CommentId, Task, TaskBrief,
+    TaskDetail, TaskId, UnknownValue,
 };
 
 use crate::{CoreError, Result};
 
 pub(crate) const TASK_SELECT: &str = "SELECT t.id, t.title, t.body, t.done_when, t.status, \
      t.assignee, a.name, t.project, t.position, t.created_by_agent, t.created_by_name, \
-     t.source, t.context, t.result, t.created_at, t.claimed_at, t.finished_at, t.updated_at \
+     t.source, t.context, t.result, t.created_at, t.claimed_at, t.finished_at, t.updated_at, \
+     t.kind, t.anchor, \
+     (SELECT COUNT(*) FROM comments c WHERE c.task = t.id AND c.id > t.seen_comment \
+      AND c.author_name IS NOT NULL) \
      FROM tasks t LEFT JOIN agents a ON a.id = t.assignee";
 
 pub(crate) const AGENT_SELECT: &str = "SELECT id, name, client, session_key, cwd, project, \
      note, auto_take, paused, turn, last_seen, created_at, ended_at FROM agents";
 
-const COMMENT_SELECT: &str =
-    "SELECT id, task, author_agent, author_name, body, kind, created_at FROM comments";
+pub(crate) const COMMENT_COLUMNS: &str = "c.id, c.task, c.author_agent, c.author_name, c.body, \
+     c.kind, c.created_at, c.reply_to, c.anchor";
 
 fn text_enum<T: FromStr<Err = UnknownValue>>(row: &Row, index: usize) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
@@ -61,6 +64,9 @@ pub(crate) fn task(row: &Row) -> rusqlite::Result<Task> {
         claimed_at: row.get(15)?,
         finished_at: row.get(16)?,
         updated_at: row.get(17)?,
+        kind: text_enum(row, 18)?,
+        anchor: anchor(row, 19)?,
+        new_comments: row.get(20)?,
     })
 }
 
@@ -82,7 +88,7 @@ pub(crate) fn agent(row: &Row) -> rusqlite::Result<Agent> {
     })
 }
 
-fn comment(row: &Row) -> rusqlite::Result<Comment> {
+pub(crate) fn comment(row: &Row) -> rusqlite::Result<Comment> {
     Ok(Comment {
         id: row.get(0)?,
         task: row.get(1)?,
@@ -90,7 +96,19 @@ fn comment(row: &Row) -> rusqlite::Result<Comment> {
         body: row.get(4)?,
         kind: text_enum(row, 5)?,
         created_at: row.get(6)?,
+        reply_to: row.get(7)?,
+        anchor: anchor(row, 8)?,
     })
+}
+
+/// The column the server wrote an anchor into, as JSON.
+fn anchor(row: &Row, index: usize) -> rusqlite::Result<Option<Anchor>> {
+    let text: Option<String> = row.get(index)?;
+    text.map(|text| {
+        serde_json::from_str(&text)
+            .map_err(|err| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, err.into()))
+    })
+    .transpose()
 }
 
 pub(crate) fn get_task(conn: &Connection, id: TaskId) -> Result<Task> {
@@ -101,7 +119,9 @@ pub(crate) fn get_task(conn: &Connection, id: TaskId) -> Result<Task> {
 
 pub(crate) fn get_detail(conn: &Connection, id: TaskId) -> Result<TaskDetail> {
     let task = get_task(conn, id)?;
-    let mut stmt = conn.prepare(&format!("{COMMENT_SELECT} WHERE task = ?1 ORDER BY id"))?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COMMENT_COLUMNS} FROM comments c WHERE c.task = ?1 ORDER BY c.id"
+    ))?;
     let comments = stmt
         .query_map([id], comment)?
         .collect::<rusqlite::Result<_>>()?;
@@ -130,8 +150,14 @@ pub(crate) fn attachment(row: &Row) -> rusqlite::Result<Attachment> {
     })
 }
 
-pub(crate) fn get_comment(conn: &Connection, id: i64) -> Result<Comment> {
-    Ok(conn.query_row(&format!("{COMMENT_SELECT} WHERE id = ?1"), [id], comment)?)
+pub(crate) fn get_comment(conn: &Connection, id: CommentId) -> Result<Comment> {
+    conn.query_row(
+        &format!("SELECT {COMMENT_COLUMNS} FROM comments c WHERE c.id = ?1"),
+        [id],
+        comment,
+    )
+    .optional()?
+    .ok_or_else(|| CoreError::NotFound(format!("comment c{id}")))
 }
 
 pub(crate) fn get_agent(conn: &Connection, id: AgentId) -> Result<Agent> {

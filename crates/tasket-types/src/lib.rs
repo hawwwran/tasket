@@ -24,6 +24,7 @@ pub use image::*;
 
 pub type TaskId = i64;
 pub type AgentId = i64;
+pub type CommentId = i64;
 pub type EventId = i64;
 pub type PairingId = i64;
 pub type AttachmentId = i64;

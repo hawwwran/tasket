@@ -70,6 +70,21 @@ pub(crate) fn choices(model: &Model) -> Vec<Target> {
     list
 }
 
+/// A target by its name alone, where the view around it says the rest: "Paul", "shop-web
+/// pool", "Backlog".
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Brief(pub(crate) Target);
+
+impl fmt::Display for Brief {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Target::Agent { name, .. } => f.write_str(name),
+            Target::Pool(project) => write!(f, "{project} pool"),
+            Target::Backlog => f.write_str("Backlog"),
+        }
+    }
+}
+
 impl Target {
     pub(crate) fn new_task(&self, body: String) -> NewTask {
         let (assignee, project) = match self {
@@ -87,6 +102,9 @@ impl Target {
             context: None,
             attachments: Vec::new(),
             by: None,
+            question: false,
+            page: None,
+            element: None,
         }
     }
 

@@ -1,11 +1,12 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
-    Agent, AgentId, AutoTake, Change, Claim, CommentKind, Complete, NewComment, NewTask, Place,
-    Task, TaskBrief, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus, Turn,
+    Agent, AgentId, Anchor, AutoTake, Change, Claim, CommentId, CommentKind, Complete, NewComment,
+    NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery,
+    TaskStatus, Turn, Wake,
 };
 
 use crate::rows::{self, TASK_SELECT};
-use crate::{CoreError, Result, Store, attachments, non_empty, now, projects, record};
+use crate::{CoreError, Result, Store, attachments, news, non_empty, now, projects, record};
 
 const TITLE_LIMIT: usize = 80;
 
@@ -19,11 +20,18 @@ impl Store {
             Some(title) if !title.is_empty() => title.to_owned(),
             _ => title_from(body),
         };
+        if req.question && req.by.is_none() {
+            return Err(CoreError::Invalid(
+                "questions come from agents; the user files tasks".into(),
+            ));
+        }
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
-        let assignee = match non_empty(req.assignee.as_deref()) {
-            Some(name) => Some(rows::agent_by_name(&tx, name)?),
-            None => None,
+        let assignee = match (req.question, req.by, non_empty(req.assignee.as_deref())) {
+            // The asker holds its question, so the answer comes back to it.
+            (true, Some(asker), _) => Some(rows::get_agent(&tx, asker)?),
+            (_, _, Some(name)) => Some(rows::agent_by_name(&tx, name)?),
+            _ => None,
         };
         let project = non_empty(req.project.as_deref())
             .map(str::to_owned)
@@ -33,19 +41,31 @@ impl Store {
             .context
             .as_ref()
             .map(|value| serde_json::to_string(value).expect("JSON values serialize"));
-        let page = req
-            .context
+        let anchor = anchor(req.page.as_deref(), req.element.as_deref(), None)?;
+        let page = anchor
             .as_ref()
-            .map(|capture| projects::page_key(&capture.page.url));
+            .map(|anchor| anchor.page.as_str())
+            .or(req
+                .context
+                .as_ref()
+                .map(|capture| capture.page.url.as_str()))
+            .map(projects::page_key);
+        let (status, kind) = if req.question {
+            (TaskStatus::Blocked, TaskKind::Question)
+        } else {
+            (TaskStatus::Queued, TaskKind::Task)
+        };
         let at = now();
         tx.execute(
             "INSERT INTO tasks (title, body, done_when, status, assignee, project, position, \
-             created_by_agent, created_by_name, source, context, page, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+             created_by_agent, created_by_name, source, context, page, created_at, updated_at, \
+             kind, anchor) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
             params![
                 title,
                 body,
                 non_empty(req.done_when.as_deref()),
+                status.as_str(),
                 assignee.as_ref().map(|agent| agent.id),
                 project,
                 end_position(&tx, Place::Back)?,
@@ -55,6 +75,8 @@ impl Store {
                 context,
                 page,
                 at,
+                kind.as_str(),
+                anchor.as_ref().map(to_json),
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -65,7 +87,7 @@ impl Store {
         let task = rows::get_task(&tx, id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {
-            touch(&tx, id)?;
+            acted(&tx, id)?;
         }
         tx.commit()?;
         self.events.extend(out);
@@ -144,6 +166,11 @@ impl Store {
                 Some(name) => Some(rows::agent_by_name(&tx, name)?.id),
                 None => None,
             };
+            if task.kind == TaskKind::Question && agent != task.assignee {
+                return Err(CoreError::Conflict(format!(
+                    "#{id} is a question: it stays with the agent that asked it"
+                )));
+            }
             tx.execute(
                 "UPDATE tasks SET assignee = ?2 WHERE id = ?1",
                 params![id, agent],
@@ -189,7 +216,8 @@ impl Store {
 
     /// Adds a comment. A question from an agent puts the task on hold; an answer, or
     /// anything the user writes on a task on hold, puts it back at the front of its
-    /// agent's queue (plan section 7).
+    /// agent's queue (plan section 7). A question of its own is done at the user's answer
+    /// instead.
     pub fn comment(&mut self, task_id: TaskId, req: &NewComment) -> Result<TaskDetail> {
         let body = required(&req.body, "comment")?;
         if req.question && req.answer {
@@ -206,8 +234,18 @@ impl Store {
         let tx = self.conn.transaction()?;
         let task = rows::get_task(&tx, task_id)?;
         let (author_id, author_name) = author(&tx, req.by)?;
+        if let Some(reply_to) = req.reply_to {
+            check_reply(&tx, task_id, reply_to)?;
+        }
+        let about = anchor(req.page.as_deref(), req.element.as_deref(), Some(&task))?;
         let at = now();
         let kind = if req.question {
+            if task.kind == TaskKind::Question {
+                return Err(CoreError::Conflict(format!(
+                    "#{task_id} is a question itself; ask another with `create` and \
+                     question: true"
+                )));
+            }
             if task.assignee.is_some() && task.assignee != author_id {
                 return Err(CoreError::Conflict(format!(
                     "task #{task_id} belongs to {}; only its agent asks on it",
@@ -228,7 +266,15 @@ impl Store {
             )?;
             CommentKind::Question
         } else if req.answer || (req.by.is_none() && task.status == TaskStatus::Blocked) {
-            if task.status == TaskStatus::Blocked {
+            if task.kind == TaskKind::Question && req.by.is_some() {
+                return Err(CoreError::Conflict(format!(
+                    "#{task_id} is a question for the user: the user's answer closes it"
+                )));
+            }
+            if task.status == TaskStatus::Blocked && task.kind == TaskKind::Question {
+                // Answered, it is done: the answer reaches its agent as news.
+                set_status(&tx, &task, TaskStatus::Done, at)?;
+            } else if task.status == TaskStatus::Blocked {
                 let front = end_position(&tx, Place::Front)?;
                 tx.execute(
                     "UPDATE tasks SET status = 'queued', claimed_at = NULL, position = ?2 \
@@ -241,20 +287,33 @@ impl Store {
             CommentKind::Note
         };
         tx.execute(
-            "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![task_id, author_id, author_name, body, kind.as_str(), at],
+            "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at, \
+             reply_to, anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                task_id,
+                author_id,
+                author_name,
+                body,
+                kind.as_str(),
+                at,
+                req.reply_to,
+                about.as_ref().map(to_json),
+            ],
         )?;
         let comment = rows::get_comment(&tx, tx.last_insert_rowid())?;
         tx.execute(
             "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
             params![task_id, at],
         )?;
+        if req.by.is_none() {
+            // Writing under a discussion, the user has read it.
+            news::seen_in(&tx, task_id)?;
+        }
         record(&tx, tasket_types::Change::Comment { comment }, &mut out)?;
         let task = rows::get_task(&tx, task_id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {
-            touch(&tx, id)?;
+            acted(&tx, id)?;
         }
         let detail = rows::get_detail(&tx, task_id)?;
         tx.commit()?;
@@ -275,6 +334,11 @@ impl Store {
                     task.assignee_name.as_deref().unwrap_or("another agent")
                 )));
             }
+            if task.kind == TaskKind::Question {
+                return Err(CoreError::Conflict(format!(
+                    "#{task_id} is a question: the user's answer closes it"
+                )));
+            }
         }
         if !task.status.is_open() {
             return Err(CoreError::Conflict(format!(
@@ -291,7 +355,7 @@ impl Store {
         let task = rows::get_task(&tx, task_id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {
-            touch(&tx, id)?;
+            acted(&tx, id)?;
         }
         tx.commit()?;
         self.events.extend(out);
@@ -308,7 +372,7 @@ impl Store {
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
         let agent = rows::get_agent(&tx, agent)?;
-        touch(&tx, agent.id)?;
+        acted(&tx, agent.id)?;
         let claimed = if let Some(held) = rows::held_task(&tx, agent.id)? {
             Err(Claim::Holding { task: held })
         } else if agent.paused && !user_asked {
@@ -330,6 +394,7 @@ impl Store {
                 return Ok(nothing);
             }
         };
+        news::handed_all(&tx, id)?;
         let detail = rows::get_detail(&tx, id)?;
         record(&tx, task_change(&detail.task), &mut out)?;
         set_turn(&tx, agent.id, Turn::Busy, &mut out)?;
@@ -340,31 +405,33 @@ impl Store {
         })
     }
 
-    /// The task an idle agent's monitor wakes it for (plan section 6, Delivery 3): the one
-    /// `next` would hand it now. None unless it sits idle, its session runs, it holds no
-    /// task and its queue is not paused. Claims nothing.
-    pub fn wake(&self, agent: AgentId) -> Result<Option<TaskBrief>> {
+    /// What an agent's monitor wakes it for (plan section 6, Delivery 3). The task is the
+    /// one `next` would hand it now: none unless it sits idle, its session runs, it holds
+    /// no task and its queue is not paused. News waits for an agent between turns, paused
+    /// or not. Claims and hands over nothing.
+    pub fn wake(&self, agent: AgentId) -> Result<Wake> {
         let agent = rows::get_agent(&self.conn, agent)?;
-        if agent.turn != Turn::Idle
-            || agent.paused
-            || agent.ended_at.is_some()
-            || rows::held_task(&self.conn, agent.id)?.is_some()
-        {
-            return Ok(None);
+        if agent.ended_at.is_some() || agent.turn == Turn::Busy {
+            return Ok(Wake {
+                task: None,
+                news: Vec::new(),
+            });
         }
-        let Some(id) = next_for(&self.conn, &agent)? else {
-            return Ok(None);
+        let news = news::waiting(&self.conn, agent.id)?;
+        let takes = agent.turn == Turn::Idle
+            && !agent.paused
+            && rows::held_task(&self.conn, agent.id)?.is_none();
+        let task = match next_for(&self.conn, &agent)?.filter(|_| takes) {
+            Some(id) => Some(rows::get_task(&self.conn, id)?.brief()),
+            None => None,
         };
-        let task = rows::get_task(&self.conn, id)?;
-        Ok(Some(TaskBrief {
-            id,
-            title: task.title,
-        }))
+        Ok(Wake { task, news })
     }
 
-    /// The agent's turn ended (Stop hook). Hands over its next task unless the turn
-    /// ended with a question to the user, its queue is paused, or it still holds a task.
-    pub fn agent_stop(&mut self, agent: AgentId, question: bool) -> Result<Option<TaskDetail>> {
+    /// The agent's turn ended (Stop hook). Hands over its news, then its next task unless
+    /// its queue is paused or it still holds a task. After a turn that ended with a
+    /// question to the user it hands over nothing, which would bury the question.
+    pub fn agent_stop(&mut self, agent: AgentId, question: bool) -> Result<StopOutcome> {
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
         let agent = rows::get_agent(&tx, agent)?;
@@ -374,7 +441,16 @@ impl Store {
         } else {
             claim_next(&tx, &agent)?
         };
-        let detail = match claimed {
+        // The claimed task comes with its discussion, which is no news then.
+        if let Some(id) = claimed {
+            news::handed_all(&tx, id)?;
+        }
+        let news = if question {
+            Vec::new()
+        } else {
+            news::hand_at_stop(&tx, agent.id, claimed.is_some())?
+        };
+        let task = match claimed {
             Some(id) => {
                 let detail = rows::get_detail(&tx, id)?;
                 record(&tx, task_change(&detail.task), &mut out)?;
@@ -382,15 +458,15 @@ impl Store {
             }
             None => None,
         };
-        let turn = match (&detail, question) {
-            (Some(_), _) => Turn::Busy,
-            (None, true) => Turn::Waiting,
-            (None, false) => Turn::Idle,
+        let turn = match (task.is_some() || !news.is_empty(), question) {
+            (true, _) => Turn::Busy,
+            (false, true) => Turn::Waiting,
+            (false, false) => Turn::Idle,
         };
         set_turn(&tx, agent.id, turn, &mut out)?;
         tx.commit()?;
         self.events.extend(out);
-        Ok(detail)
+        Ok(StopOutcome { task, news })
     }
 }
 
@@ -398,6 +474,13 @@ pub(crate) fn task_change(task: &Task) -> Change {
     Change::Task {
         task: Box::new(task.clone()),
     }
+}
+
+/// The agent called a tool: it is there, and Claude Code counts the blocks of its Stop
+/// hook from none again.
+pub(crate) fn acted(tx: &Transaction, agent: AgentId) -> Result<()> {
+    touch(tx, agent)?;
+    news::moved_on(tx, agent)
 }
 
 /// Refreshes `last_seen`: MCP calls and hooks count as signs of life.
@@ -524,6 +607,9 @@ fn set_status(tx: &Transaction, task: &Task, status: TaskStatus, at: i64) -> Res
         TaskStatus::InProgress => Err(CoreError::Invalid(
             "a task goes in progress when an agent claims it".into(),
         )),
+        TaskStatus::Queued if task.kind == TaskKind::Question => Err(CoreError::Invalid(
+            "a question is not queued: its agent asks it again".into(),
+        )),
         TaskStatus::Queued => {
             tx.execute(
                 "UPDATE tasks SET status = 'queued', claimed_at = NULL, finished_at = NULL, \
@@ -616,6 +702,58 @@ fn author(tx: &Transaction, by: Option<AgentId>) -> Result<(Option<AgentId>, Opt
         Some(id) => Ok((Some(id), Some(rows::get_agent(tx, id)?.name))),
         None => Ok((None, None)),
     }
+}
+
+/// The element a question is about. A page alone is about the page as a whole; an element
+/// without one is on the page its task was filed from.
+fn anchor(
+    page: Option<&str>,
+    element: Option<&str>,
+    task: Option<&Task>,
+) -> Result<Option<Anchor>> {
+    let (page, element) = (non_empty(page), non_empty(element));
+    if page.is_none() && element.is_none() {
+        return Ok(None);
+    }
+    let own = task.and_then(|task| {
+        let filed_on = task
+            .context
+            .as_ref()
+            .map(|capture| capture.page.url.as_str());
+        filed_on.or(task.anchor.as_ref().map(|anchor| anchor.page.as_str()))
+    });
+    let page = page.or(own).ok_or_else(|| {
+        CoreError::Invalid("name the page the element is on, as a URL, with `page`".into())
+    })?;
+    if !(page.starts_with("http://") || page.starts_with("https://")) {
+        return Err(CoreError::Invalid(format!(
+            "{page:?} is no page: give its whole URL, as the browser shows it"
+        )));
+    }
+    Ok(Some(Anchor {
+        page: page.to_owned(),
+        element: element.map(str::to_owned),
+    }))
+}
+
+fn to_json(anchor: &Anchor) -> String {
+    serde_json::to_string(anchor).expect("anchors serialize")
+}
+
+fn check_reply(tx: &Transaction, task: TaskId, reply_to: CommentId) -> Result<()> {
+    let of: Option<TaskId> = tx
+        .query_row(
+            "SELECT task FROM comments WHERE id = ?1",
+            [reply_to],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if of == Some(task) {
+        return Ok(());
+    }
+    Err(CoreError::Invalid(format!(
+        "c{reply_to} is no comment of task #{task}"
+    )))
 }
 
 fn title_from(body: &str) -> String {

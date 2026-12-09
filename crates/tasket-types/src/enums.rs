@@ -95,6 +95,22 @@ impl TaskStatus {
 }
 
 string_enum! {
+    pub enum TaskKind {
+        Task => "task",
+        /// A question of its own, which an agent asks apart from any task: on hold from
+        /// the start, with the question as its body, and closed by the user's answer.
+        Question => "question",
+    }
+}
+
+#[allow(clippy::derivable_impls)] // `string_enum!` writes the enum, so no `#[default]`.
+impl Default for TaskKind {
+    fn default() -> Self {
+        Self::Task
+    }
+}
+
+string_enum! {
     pub enum Client {
         ClaudeCode => "claude-code",
         Codex => "codex",

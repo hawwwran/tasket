@@ -11,10 +11,11 @@ use axum::http::StatusCode;
 use axum::http::header::ORIGIN;
 use axum::routing::{delete, get, patch, post};
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health,
-    MAX_ATTACHMENT, NewComment, NewProject, NewTask, NextRequest, PairCode, PairReply, PairRequest,
-    Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
-    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, Wake,
+    AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health, Inbox,
+    InboxQuery, MAX_ATTACHMENT, NewComment, NewProject, NewTask, News, NextRequest, PairCode,
+    PairReply, PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch,
+    ProjectQuery, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskKind,
+    TaskPatch, TaskQuery, Wake,
 };
 
 use crate::attachments;
@@ -34,6 +35,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/tasks/next", post(next_task))
         .route("/tasks/{id}", get(task).patch(update_task))
         .route("/tasks/{id}/comments", post(comment))
+        .route("/tasks/{id}/seen", post(seen))
+        .route("/inbox", get(inbox))
         .route("/tasks/{id}/complete", post(complete))
         .route("/agents", get(list_agents))
         .route("/agents/register", post(register))
@@ -47,6 +50,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
         .route("/agents/{id}/wake", get(agent_wake))
+        .route("/agents/{id}/news", post(agent_news))
         .route("/agents/{id}/end", post(agent_end))
         .route(
             "/attachments",
@@ -91,6 +95,9 @@ async fn create_task(
     Body(req): Body<NewTask>,
 ) -> Result<(StatusCode, Json<Task>), Failure> {
     let task = state.run(move |store| store.create_task(&req)).await?;
+    if task.kind == TaskKind::Question {
+        notify::asked(&state, &task);
+    }
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -127,6 +134,17 @@ async fn comment(
         notify::question(&state, &detail);
     }
     Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn seen(State(state): State<AppState>, Segments(id): Segments<TaskId>) -> Reply<Task> {
+    state.run(move |store| store.seen(id)).await.map(Json)
+}
+
+async fn inbox(State(state): State<AppState>, Params(query): Params<InboxQuery>) -> Reply<Inbox> {
+    state
+        .run(move |store| store.inbox(query.page.as_deref()))
+        .await
+        .map(Json)
 }
 
 async fn complete(
@@ -252,15 +270,22 @@ async fn agent_stop(
     Segments(id): Segments<AgentId>,
     Body(req): Body<StopRequest>,
 ) -> Reply<StopOutcome> {
-    let task = state
+    state
         .run(move |store| store.agent_stop(id, req.question))
-        .await?;
-    Ok(Json(StopOutcome { task }))
+        .await
+        .map(Json)
 }
 
 async fn agent_wake(State(state): State<AppState>, Segments(id): Segments<AgentId>) -> Reply<Wake> {
-    let task = state.run(move |store| store.wake(id)).await?;
-    Ok(Json(Wake { task }))
+    state.run(move |store| store.wake(id)).await.map(Json)
+}
+
+/// The agent's news, handed over by this call.
+async fn agent_news(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+) -> Reply<Vec<News>> {
+    state.run(move |store| store.take_news(id)).await.map(Json)
 }
 
 async fn agent_prompt(

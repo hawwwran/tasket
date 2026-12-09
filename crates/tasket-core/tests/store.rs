@@ -34,6 +34,9 @@ fn add(store: &mut Store, body: &str, to: Option<&str>, project: Option<&str>) -
             context: None,
             attachments: Vec::new(),
             by: None,
+            question: false,
+            page: None,
+            element: None,
         })
         .unwrap()
         .id
@@ -86,12 +89,12 @@ fn stop_chains_the_next_task() {
     let paul = register(&mut store, "s1", None).agent;
     let id = add(&mut store, "fix the label", Some(&paul.name), None);
 
-    let handed = store.agent_stop(paul.id, false).unwrap().unwrap();
+    let handed = store.agent_stop(paul.id, false).unwrap().task.unwrap();
     assert_eq!(handed.task.id, id);
     assert_eq!(handed.task.status, TaskStatus::InProgress);
     assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Busy);
     // Holding it now, so the next stop hands over nothing.
-    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
     assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Idle);
 }
 
@@ -101,14 +104,20 @@ fn stop_after_a_question_to_the_user_takes_nothing() {
     let paul = register(&mut store, "s1", None).agent;
     let id = add(&mut store, "waiting", Some(&paul.name), None);
 
-    assert!(store.agent_stop(paul.id, true).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, true).unwrap().task.is_none());
     assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Waiting);
     assert_eq!(store.task(id).unwrap().task.status, TaskStatus::Queued);
 
     store.agent_prompt(paul.id).unwrap();
     assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Busy);
     assert_eq!(
-        store.agent_stop(paul.id, false).unwrap().unwrap().task.id,
+        store
+            .agent_stop(paul.id, false)
+            .unwrap()
+            .task
+            .unwrap()
+            .task
+            .id,
         id
     );
 }
@@ -128,7 +137,7 @@ fn a_paused_queue_hands_out_nothing_unless_the_user_asks() {
         )
         .unwrap();
 
-    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
     assert!(matches!(
         store.claim(paul.id, false, None).unwrap(),
         Claim::Paused
@@ -159,6 +168,9 @@ fn an_answered_question_comes_back_first() {
                 by: Some(paul.id),
                 question: true,
                 answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
             },
         )
         .unwrap();
@@ -187,13 +199,16 @@ fn an_answered_question_comes_back_first() {
                 by: None,
                 question: false,
                 answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
             },
         )
         .unwrap();
     assert_eq!(answered.task.status, TaskStatus::Queued);
     assert_eq!(answered.comments.last().unwrap().kind, CommentKind::Answer);
 
-    let back = store.agent_stop(paul.id, false).unwrap().unwrap();
+    let back = store.agent_stop(paul.id, false).unwrap().task.unwrap();
     assert_eq!(back.task.id, unclear);
     assert_eq!(back.comments.len(), 2);
 }
@@ -210,6 +225,9 @@ fn a_question_needs_an_agent() {
                 by: None,
                 question: true,
                 answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
             },
         )
         .unwrap_err();
@@ -223,7 +241,7 @@ fn the_project_pool_needs_the_wider_scope() {
     let pooled = add(&mut store, "pool task", None, Some("/w/shop"));
     add(&mut store, "other project", None, Some("/w/blog"));
 
-    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
     store
         .update_agent(
             paul.id,
@@ -233,10 +251,10 @@ fn the_project_pool_needs_the_wider_scope() {
             },
         )
         .unwrap();
-    let handed = store.agent_stop(paul.id, false).unwrap().unwrap();
+    let handed = store.agent_stop(paul.id, false).unwrap().task.unwrap();
     assert_eq!(handed.task.id, pooled);
     assert_eq!(handed.task.assignee, Some(paul.id));
-    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
 }
 
 #[test]
@@ -244,7 +262,7 @@ fn an_idle_agent_is_woken_for_the_task_next_would_take() {
     let mut store = store();
     let paul = register(&mut store, "s1", Some("/w/shop")).agent;
     let patch = |store: &mut Store, patch: AgentPatch| store.update_agent(paul.id, &patch).unwrap();
-    let woken = |store: &Store| store.wake(paul.id).unwrap().map(|task| task.id);
+    let woken = |store: &Store| store.wake(paul.id).unwrap().task.map(|task| task.id);
     assert_eq!(woken(&store), None);
 
     let pooled = add(&mut store, "pool task", None, Some("/w/shop"));
@@ -285,7 +303,7 @@ fn an_idle_agent_is_woken_for_the_task_next_would_take() {
     assert_eq!(woken(&store), None);
     // Idle again but holding a task, which it is not pushed away from.
     assert_eq!(claimed_id(store.claim(paul.id, true, None).unwrap()), own);
-    assert!(store.agent_stop(paul.id, false).unwrap().is_none());
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
     assert_eq!(woken(&store), None);
     store.agent_end(paul.id).unwrap();
     assert_eq!(woken(&store), None);
@@ -511,6 +529,9 @@ fn a_forgotten_agent_stays_the_author_of_its_words() {
                 by: Some(paul.id),
                 question: false,
                 answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
             },
         )
         .unwrap();
@@ -654,6 +675,9 @@ fn unblocking_by_edit_also_moves_the_task_first() {
                 by: Some(paul.id),
                 question: true,
                 answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
             },
         )
         .unwrap();
@@ -693,6 +717,9 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
         by: Some(ada.id),
         question: true,
         answer: false,
+        reply_to: None,
+        page: None,
+        element: None,
     };
     assert!(matches!(
         store.comment(id, &ask).unwrap_err(),
@@ -844,4 +871,430 @@ fn projects_come_from_agents_and_tasks_and_map_pages() {
             .update_project("nope", &ProjectPatch::default())
             .is_err()
     );
+}
+
+fn says(body: &str, by: Option<i64>) -> NewComment {
+    NewComment {
+        body: body.into(),
+        by,
+        question: false,
+        answer: false,
+        reply_to: None,
+        page: None,
+        element: None,
+    }
+}
+
+fn asks(store: &mut Store, by: i64, body: &str, page: Option<&str>, element: Option<&str>) -> i64 {
+    store
+        .create_task(&NewTask {
+            title: None,
+            body: body.into(),
+            done_when: None,
+            assignee: None,
+            project: None,
+            source: Source::Mcp,
+            context: None,
+            attachments: Vec::new(),
+            by: Some(by),
+            question: true,
+            page: page.map(Into::into),
+            element: element.map(Into::into),
+        })
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_comment_answers_another_of_its_task_only() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    let other = add(&mut store, "two", Some(&paul.name), None);
+    let first = store
+        .comment(task, &says("Started.", Some(paul.id)))
+        .unwrap();
+    let first = first.comments[0].id;
+
+    let reply = NewComment {
+        reply_to: Some(first),
+        ..says("Good.", None)
+    };
+    let detail = store.comment(task, &reply).unwrap();
+    assert_eq!(detail.comments[1].reply_to, Some(first));
+    assert!(matches!(
+        store.comment(other, &reply),
+        Err(CoreError::Invalid(message)) if message.contains(&format!("c{first}"))
+    ));
+}
+
+#[test]
+fn an_agents_comments_are_new_until_the_user_sees_them() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store
+        .comment(task, &says("Started.", Some(paul.id)))
+        .unwrap();
+    store
+        .comment(task, &says("Half way.", Some(paul.id)))
+        .unwrap();
+    assert_eq!(store.task(task).unwrap().task.new_comments, 2);
+    assert_eq!(store.inbox(None).unwrap().unseen[0].id, task);
+    store.take_events();
+
+    assert_eq!(store.seen(task).unwrap().new_comments, 0);
+    assert!(store.inbox(None).unwrap().unseen.is_empty());
+    assert!(
+        matches!(&store.take_events()[..], [Event { change: Change::Task { task }, .. }] if task.new_comments == 0)
+    );
+    // Seen twice changes nothing, and says nothing.
+    store.seen(task).unwrap();
+    assert!(store.take_events().is_empty());
+
+    // What the user writes under a discussion, the user has read.
+    store.comment(task, &says("More.", Some(paul.id))).unwrap();
+    let detail = store.comment(task, &says("Fine.", None)).unwrap();
+    assert_eq!(detail.task.new_comments, 0);
+}
+
+#[test]
+fn the_users_comment_on_a_task_in_progress_is_news_handed_over_once() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    // Said while it was queued: part of the discussion the claim hands over.
+    store
+        .comment(task, &says("Mind the footer.", None))
+        .unwrap();
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+    let claimed = store.claim(paul.id, false, None).unwrap();
+    assert_eq!(claimed_id(claimed), task);
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+
+    store.comment(task, &says("And the header.", None)).unwrap();
+    // The agent is busy: the news waits for the end of its turn, not for a wake.
+    assert!(store.wake(paul.id).unwrap().news.is_empty());
+    let stop = store.agent_stop(paul.id, false).unwrap();
+    assert!(stop.task.is_none());
+    assert_eq!(stop.news.len(), 1);
+    assert_eq!(stop.news[0].comment.body, "And the header.");
+    assert!(!stop.news[0].answers_question);
+    assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Busy);
+    assert!(store.agent_stop(paul.id, false).unwrap().news.is_empty());
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_comment_made_before_the_agent_finished_still_reaches_it() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    store
+        .comment(task, &says("Leave the footer alone.", None))
+        .unwrap();
+    let done = Complete {
+        summary: "done".into(),
+        by: Some(paul.id),
+    };
+    store.complete(task, &done).unwrap();
+    // Times are in milliseconds: the next comment has to come after the task was closed.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // On the closed task it stays a comment.
+    store.comment(task, &says("Thanks.", None)).unwrap();
+    let stop = store.agent_stop(paul.id, false).unwrap();
+    assert_eq!(stop.news.len(), 1);
+    assert_eq!(stop.news[0].comment.body, "Leave the footer alone.");
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+
+    // A task closed before its agent took it was never the agent's to hear about.
+    let unclaimed = add(&mut store, "two", Some(&paul.name), None);
+    store.comment(unclaimed, &says("Or not.", None)).unwrap();
+    let cancel = TaskPatch {
+        status: Some(TaskStatus::Cancelled),
+        ..TaskPatch::default()
+    };
+    store.update_task(unclaimed, &cancel).unwrap();
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+}
+
+#[test]
+fn news_waits_for_an_idle_agent_in_the_wake_and_comes_with_next() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    // A turn that ends with a question to the user hands over nothing.
+    store
+        .comment(task, &says("Use the blue one.", None))
+        .unwrap();
+    let stop = store.agent_stop(paul.id, true).unwrap();
+    assert!(stop.news.is_empty());
+
+    let wake = store.wake(paul.id).unwrap();
+    assert!(wake.task.is_none());
+    assert_eq!(wake.news.len(), 1);
+    // The wake hands nothing over: `next` does.
+    assert_eq!(store.wake(paul.id).unwrap().news.len(), 1);
+    assert_eq!(store.take_news(paul.id).unwrap().len(), 1);
+    assert!(store.wake(paul.id).unwrap().news.is_empty());
+}
+
+#[test]
+fn the_stop_hook_leaves_news_to_the_wake_after_six_in_a_row() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    for round in 0..6 {
+        store
+            .comment(task, &says(&format!("{round}"), None))
+            .unwrap();
+        assert_eq!(store.agent_stop(paul.id, false).unwrap().news.len(), 1);
+    }
+    store.comment(task, &says("seventh", None)).unwrap();
+    assert!(store.agent_stop(paul.id, false).unwrap().news.is_empty());
+    assert_eq!(store.wake(paul.id).unwrap().news.len(), 1);
+
+    // The user's prompt starts the count again.
+    store.agent_prompt(paul.id).unwrap();
+    assert_eq!(store.agent_stop(paul.id, false).unwrap().news.len(), 1);
+
+    // So does a tool call of the agent's, as it does for Claude Code.
+    for round in 0..5 {
+        store
+            .comment(task, &says(&format!("{round}"), None))
+            .unwrap();
+        assert_eq!(store.agent_stop(paul.id, false).unwrap().news.len(), 1);
+    }
+    store.comment(task, &says("again", None)).unwrap();
+    assert!(store.agent_stop(paul.id, false).unwrap().news.is_empty());
+    store.comment(task, &says("On it.", Some(paul.id))).unwrap();
+    assert_eq!(store.agent_stop(paul.id, false).unwrap().news.len(), 1);
+}
+
+#[test]
+fn a_stop_that_hands_a_task_hands_the_news_whatever_went_before() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let question = asks(&mut store, paul.id, "Dark mode too?", None, None);
+    for round in 0..6 {
+        store
+            .comment(question, &says(&format!("{round}"), None))
+            .unwrap();
+        assert_eq!(store.agent_stop(paul.id, false).unwrap().news.len(), 1);
+    }
+    store.comment(question, &says("seventh", None)).unwrap();
+    let next = add(&mut store, "one", Some(&paul.name), None);
+    // Said on the task while it was queued: it comes with the task, not as news.
+    store
+        .comment(next, &says("Mind the footer.", None))
+        .unwrap();
+    let stop = store.agent_stop(paul.id, false).unwrap();
+    assert_eq!(stop.task.map(|detail| detail.task.id), Some(next));
+    assert_eq!(stop.news.len(), 1);
+    assert_eq!(stop.news[0].comment.body, "seventh");
+}
+
+#[test]
+fn a_question_of_its_own_waits_from_the_start_and_its_answer_is_news() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let question = asks(&mut store, paul.id, "Dark mode too?", None, None);
+    let task = store.task(question).unwrap().task;
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.kind, tasket_types::TaskKind::Question);
+    assert_eq!(task.assignee, Some(paul.id));
+    assert_eq!(store.agent(paul.id).unwrap().questions, 1);
+    // Never queued: nothing to claim, and its agent cannot close it.
+    assert!(matches!(
+        store.claim(paul.id, false, None).unwrap(),
+        Claim::Empty
+    ));
+    let done = Complete {
+        summary: "never mind".into(),
+        by: Some(paul.id),
+    };
+    assert!(matches!(
+        store.complete(question, &done),
+        Err(CoreError::Conflict(_))
+    ));
+
+    let inbox = store.inbox(None).unwrap();
+    assert_eq!(inbox.questions.len(), 1);
+    assert_eq!(inbox.questions[0].text, "Dark mode too?");
+    assert_eq!(inbox.questions[0].comment, None);
+
+    let answered = store.comment(question, &says("Yes.", None)).unwrap();
+    assert_eq!(answered.task.status, TaskStatus::Done);
+    assert_eq!(answered.comments[0].kind, CommentKind::Answer);
+    assert!(store.inbox(None).unwrap().questions.is_empty());
+    let news = store.take_news(paul.id).unwrap();
+    assert_eq!(news.len(), 1);
+    assert!(news[0].answers_question);
+    assert_eq!(news[0].task.id, question);
+    // What the user adds later is a comment on it, not a second answer.
+    store
+        .comment(question, &says("Only in settings.", None))
+        .unwrap();
+    let news = store.take_news(paul.id).unwrap();
+    assert_eq!(news.len(), 1);
+    assert!(!news[0].answers_question);
+    // It stays with the agent that asked it.
+    let ada = register(&mut store, "s2", None).agent;
+    let give = TaskPatch {
+        assignee: Some(ada.name.clone()),
+        ..TaskPatch::default()
+    };
+    assert!(matches!(
+        store.update_task(question, &give),
+        Err(CoreError::Conflict(_))
+    ));
+    // It is over: not queued again.
+    let reopen = TaskPatch {
+        status: Some(TaskStatus::Queued),
+        ..TaskPatch::default()
+    };
+    assert!(matches!(
+        store.update_task(question, &reopen),
+        Err(CoreError::Invalid(_))
+    ));
+}
+
+#[test]
+fn only_agents_ask_and_a_question_takes_no_question() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let by_user = NewTask {
+        title: None,
+        body: "Why?".into(),
+        done_when: None,
+        assignee: None,
+        project: None,
+        source: Source::Cli,
+        context: None,
+        attachments: Vec::new(),
+        by: None,
+        question: true,
+        page: None,
+        element: None,
+    };
+    assert!(matches!(
+        store.create_task(&by_user),
+        Err(CoreError::Invalid(_))
+    ));
+    let question = asks(&mut store, paul.id, "Dark mode too?", None, None);
+    let again = NewComment {
+        question: true,
+        ..says("And light?", Some(paul.id))
+    };
+    assert!(matches!(
+        store.comment(question, &again),
+        Err(CoreError::Conflict(_))
+    ));
+    // Only the user's answer closes it: no agent answers in the user's place.
+    let ada = register(&mut store, "s2", None).agent;
+    let answer = NewComment {
+        answer: true,
+        ..says("Yes.", Some(ada.id))
+    };
+    assert!(matches!(
+        store.comment(question, &answer),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(
+        store.task(question).unwrap().task.status,
+        TaskStatus::Blocked
+    );
+}
+
+#[test]
+fn the_inbox_of_a_page_holds_the_questions_about_it() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let orders = "http://localhost:3000/orders";
+    let about_orders = asks(
+        &mut store,
+        paul.id,
+        "This button?",
+        Some("http://localhost:3000/orders?tab=2"),
+        Some("button.save"),
+    );
+    asks(&mut store, paul.id, "Anything else?", None, None);
+    // An element needs its page, and a page is a URL.
+    for (page, element) in [(None, Some("button.save")), (Some("/orders"), None)] {
+        let without = NewTask {
+            title: None,
+            body: "Where?".into(),
+            done_when: None,
+            assignee: None,
+            project: None,
+            source: Source::Mcp,
+            context: None,
+            attachments: Vec::new(),
+            by: Some(paul.id),
+            question: true,
+            page: page.map(Into::into),
+            element: element.map(Into::into),
+        };
+        assert!(matches!(
+            store.create_task(&without),
+            Err(CoreError::Invalid(_))
+        ));
+    }
+
+    let here = store.inbox(Some(orders)).unwrap();
+    assert_eq!(here.questions.len(), 1);
+    assert_eq!(here.questions[0].task.id, about_orders);
+    let anchor = here.questions[0].anchor.as_ref().unwrap();
+    assert_eq!(anchor.element.as_deref(), Some("button.save"));
+    assert!(here.unseen.is_empty());
+    assert!(
+        store
+            .inbox(Some("http://localhost:3000/cart"))
+            .unwrap()
+            .questions
+            .is_empty()
+    );
+    // It is among the page's tasks, as the ones filed from the page are.
+    let on_page = TaskQuery {
+        page: Some(orders.into()),
+        open: true,
+        ..TaskQuery::default()
+    };
+    assert_eq!(store.tasks(&on_page).unwrap()[0].id, about_orders);
+}
+
+#[test]
+fn a_question_on_a_task_may_name_its_element() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    let about = NewComment {
+        question: true,
+        page: Some("http://localhost:3000/cart".into()),
+        element: Some("src/cart/Total.tsx:12".into()),
+        ..says("This total?", Some(paul.id))
+    };
+    let detail = store.comment(task, &about).unwrap();
+    let asked = detail.comments.last().unwrap();
+    assert_eq!(
+        asked.anchor.as_ref().unwrap().element.as_deref(),
+        Some("src/cart/Total.tsx:12")
+    );
+    let inbox = store.inbox(Some("http://localhost:3000/cart")).unwrap();
+    assert_eq!(inbox.questions[0].comment, Some(asked.id));
+    assert_eq!(inbox.questions[0].text, "This total?");
+    // Without a page, the task was filed from none: there is no page to put it on.
+    let nowhere = NewComment {
+        question: true,
+        element: Some(".total".into()),
+        ..says("Or this?", Some(paul.id))
+    };
+    assert!(matches!(
+        store.comment(task, &nowhere),
+        Err(CoreError::Invalid(_))
+    ));
 }

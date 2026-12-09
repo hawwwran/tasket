@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tasket_types::{Agent, AgentId, AgentView, Change, Project, Task, TaskId, TaskStatus, Turn};
+use tasket_types::{
+    Agent, AgentId, AgentView, Change, Comment, CommentKind, Millis, Project, Task, TaskId,
+    TaskKind, TaskStatus, Turn,
+};
 
 /// What the app loads when the stream says it is ready, or that it missed events.
 #[derive(Debug, Clone, Default)]
@@ -11,6 +14,8 @@ pub(crate) struct Snapshot {
     pub(crate) tasks: Vec<Task>,
     pub(crate) agents: Vec<AgentView>,
     pub(crate) projects: Vec<Project>,
+    /// The question each task with one waits on.
+    pub(crate) questions: Vec<Comment>,
 }
 
 #[derive(Debug, Default)]
@@ -18,6 +23,9 @@ pub(crate) struct Model {
     tasks: BTreeMap<TaskId, Task>,
     agents: BTreeMap<AgentId, Agent>,
     projects: BTreeSet<String>,
+    /// The last question asked on a task: read through [`question`](Self::question),
+    /// which knows whether the task still waits on it.
+    questions: BTreeMap<TaskId, Comment>,
     /// Changes that arrived while a snapshot loads. Each carries the whole entity, so
     /// applied in order on top of the snapshot they leave the newest state.
     held: Option<Vec<Change>>,
@@ -29,6 +37,15 @@ pub(crate) struct Model {
 
 /// Which load a snapshot answers.
 pub(crate) type Load = u64;
+
+/// What a task on hold asks the user.
+pub(crate) struct Asked<'a> {
+    pub(crate) who: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) at: Millis,
+    /// A question of its own: the task is the question, with no title besides.
+    pub(crate) own: bool,
+}
 
 /// Why an open task needs the user to reassign it (plan section 10, Queue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,11 +83,35 @@ pub(crate) enum Show {
     Closed,
 }
 
+/// Whose tasks the queue lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Lane {
+    #[default]
+    All,
+    /// Only the tasks that wait for the user's answer.
+    NeedsYou,
+    Agent(AgentId),
+    Pool(String),
+    Backlog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Filter {
     pub(crate) show: Show,
-    pub(crate) agent: Option<AgentId>,
-    pub(crate) project: Option<String>,
+    pub(crate) lane: Lane,
+    /// Whether every lane's questions come first, in a group of their own, when all
+    /// lanes show. Otherwise a question stays with its agent's tasks, at their head.
+    pub(crate) questions_first: bool,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            show: Show::Open,
+            lane: Lane::All,
+            questions_first: true,
+        }
+    }
 }
 
 /// The closed tasks the queue lists; older ones are a search away in the CLI.
@@ -115,6 +156,11 @@ impl Model {
             .map(|view| (view.agent.id, view.agent))
             .collect();
         self.projects = snapshot.projects.into_iter().map(|p| p.name).collect();
+        self.questions = snapshot
+            .questions
+            .into_iter()
+            .map(|question| (question.task, question))
+            .collect();
         for change in self.held.take().unwrap_or_default() {
             self.apply_now(change);
         }
@@ -148,8 +194,13 @@ impl Model {
             Change::Project { project } => {
                 self.projects.insert(project.name);
             }
-            // The task view keeps the discussion of the task it shows.
-            Change::Comment { .. } => {}
+            // The task view keeps the discussion of the task it shows; the lists show
+            // only what a task waits on.
+            Change::Comment { comment } => {
+                if comment.kind == CommentKind::Question {
+                    self.questions.insert(comment.task, comment);
+                }
+            }
         }
     }
 
@@ -194,6 +245,14 @@ impl Model {
             .find(|task| task.assignee == Some(agent) && task.status == TaskStatus::InProgress)
     }
 
+    /// The first task of the agent that waits for the user's answer.
+    pub(crate) fn asked_by(&self, agent: AgentId) -> Option<&Task> {
+        self.tasks
+            .values()
+            .filter(|task| task.assignee == Some(agent) && task.status == TaskStatus::Blocked)
+            .min_by(|a, b| a.position.total_cmp(&b.position))
+    }
+
     /// Tasks waiting in the agent's own queue.
     pub(crate) fn queued_for(&self, agent: AgentId) -> usize {
         self.tasks
@@ -207,6 +266,63 @@ impl Model {
             .values()
             .filter(|task| task.status == TaskStatus::Blocked)
             .count()
+    }
+
+    /// The question `task` waits on.
+    pub(crate) fn question<'a>(&'a self, task: &'a Task) -> Option<Asked<'a>> {
+        if task.status != TaskStatus::Blocked {
+            return None;
+        }
+        if task.kind == TaskKind::Question {
+            return Some(Asked {
+                who: task.created_by.name(),
+                text: &task.body,
+                at: task.created_at,
+                own: true,
+            });
+        }
+        self.questions.get(&task.id).map(|question| Asked {
+            who: question.author.name(),
+            text: &question.body,
+            at: question.created_at,
+            own: false,
+        })
+    }
+
+    /// The projects whose pool the rail lists: with a task for anyone, or an agent at
+    /// work in them.
+    pub(crate) fn pools(&self) -> BTreeSet<&str> {
+        let waiting = self
+            .tasks
+            .values()
+            .filter(|task| task.status.is_open() && task.assignee.is_none())
+            .filter_map(|task| task.project.as_deref());
+        let staffed = self
+            .agents
+            .values()
+            .filter(|agent| agent.ended_at.is_none())
+            .filter_map(|agent| agent.project.as_deref());
+        waiting.chain(staffed).collect()
+    }
+
+    /// The open tasks of a lane.
+    pub(crate) fn open_in(&self, lane: &Lane) -> usize {
+        self.tasks
+            .values()
+            .filter(|task| task.status.is_open() && in_lane(task, lane))
+            .count()
+    }
+
+    /// The tasks closed since `since`, newest first.
+    pub(crate) fn closed_since(&self, since: tasket_types::Millis) -> Vec<&Task> {
+        let mut closed: Vec<&Task> = self
+            .tasks
+            .values()
+            .filter(|task| task.finished_at.is_some_and(|at| at >= since))
+            .filter(|task| !task.status.is_open())
+            .collect();
+        closed.sort_by_key(|task| std::cmp::Reverse((task.finished_at, task.id)));
+        closed
     }
 
     pub(crate) fn flag(&self, task: &Task) -> Option<Flag> {
@@ -223,18 +339,14 @@ impl Model {
         }
     }
 
-    /// The queue as the queue view lists it: questions first, then each agent's tasks,
-    /// the pools and the backlog, each in queue order with the task in progress first.
+    /// The queue as the views list it: questions first when the filter says so, then
+    /// each agent's tasks, the pools and the backlog, each in queue order after the task
+    /// in progress.
     pub(crate) fn queue(&self, filter: &Filter) -> Vec<Group> {
-        let shown = self.tasks.values().filter(|task| {
-            filter
-                .agent
-                .is_none_or(|agent| task.assignee == Some(agent))
-                && filter
-                    .project
-                    .as_ref()
-                    .is_none_or(|project| task.project.as_ref() == Some(project))
-        });
+        let shown = self
+            .tasks
+            .values()
+            .filter(|task| in_lane(task, &filter.lane));
         if filter.show == Show::Closed {
             let mut closed: Vec<&Task> = shown.filter(|task| !task.status.is_open()).collect();
             closed.sort_by_key(|task| std::cmp::Reverse((task.finished_at, task.id)));
@@ -247,10 +359,15 @@ impl Model {
                 tasks: closed.into_iter().map(|task| task.id).collect(),
             }];
         }
+        let apart = match filter.lane {
+            Lane::All => filter.questions_first,
+            Lane::NeedsYou => true,
+            Lane::Agent(_) | Lane::Pool(_) | Lane::Backlog => false,
+        };
         let mut groups: BTreeMap<Owner, Vec<&Task>> = BTreeMap::new();
         for task in shown.filter(|task| task.status.is_open()) {
             let owner = match (task.status, task.assignee, &task.project) {
-                (TaskStatus::Blocked, _, _) => Owner::Questions,
+                (TaskStatus::Blocked, _, _) if apart => Owner::Questions,
                 (_, Some(agent), _) => Owner::Agent(agent),
                 (_, None, Some(project)) => Owner::Pool(project.clone()),
                 (_, None, None) => Owner::Backlog,
@@ -261,9 +378,14 @@ impl Model {
             .into_iter()
             .map(|(owner, mut tasks)| {
                 tasks.sort_by(|a, b| {
-                    let working = |task: &Task| task.status != TaskStatus::InProgress;
-                    working(a)
-                        .cmp(&working(b))
+                    // What an agent has in hand, then what waits for it.
+                    let waiting = |task: &Task| match task.status {
+                        TaskStatus::Blocked => 0,
+                        TaskStatus::InProgress => 1,
+                        _ => 2,
+                    };
+                    waiting(a)
+                        .cmp(&waiting(b))
                         .then(a.position.total_cmp(&b.position))
                         .then(a.id.cmp(&b.id))
                 });
@@ -287,6 +409,16 @@ impl Model {
             Owner::Closed => (5, String::new()),
         });
         list
+    }
+}
+
+fn in_lane(task: &Task, lane: &Lane) -> bool {
+    match lane {
+        Lane::All => true,
+        Lane::NeedsYou => task.status == TaskStatus::Blocked,
+        Lane::Agent(agent) => task.assignee == Some(*agent),
+        Lane::Pool(project) => task.assignee.is_none() && task.project.as_ref() == Some(project),
+        Lane::Backlog => task.assignee.is_none() && task.project.is_none(),
     }
 }
 
@@ -315,6 +447,9 @@ mod tests {
             claimed_at: None,
             finished_at: (!status.is_open()).then_some(id),
             updated_at: id,
+            kind: tasket_types::TaskKind::Task,
+            anchor: None,
+            new_comments: 0,
         }
     }
 
@@ -353,7 +488,7 @@ mod tests {
             Snapshot {
                 tasks,
                 agents: agents.into_iter().map(view).collect(),
-                projects: Vec::new(),
+                ..Snapshot::default()
             },
         );
         model
@@ -455,10 +590,52 @@ mod tests {
         assert_eq!(closed[0].tasks, [7]);
 
         let zoe = model.queue(&Filter {
-            agent: Some(1),
+            lane: Lane::Agent(1),
             ..Filter::default()
         });
-        assert_eq!(zoe.len(), 2);
+        assert_eq!(zoe.len(), 1, "an agent's lane keeps its question");
+        assert_eq!(zoe[0].tasks, [4, 8], "what waits for the user first");
+
+        let roll = model.queue(&Filter {
+            questions_first: false,
+            ..Filter::default()
+        });
+        assert_eq!(roll[0].owner, Owner::Agent(2));
+        assert_eq!(roll[1].tasks, [4, 8]);
+
+        let asked = model.queue(&Filter {
+            lane: Lane::NeedsYou,
+            ..Filter::default()
+        });
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].tasks, [4]);
+        assert_eq!(model.open_in(&Lane::Backlog), 1);
+        assert_eq!(model.open_in(&Lane::Pool("shop-web".into())), 1);
+    }
+
+    #[test]
+    fn a_task_shows_its_question_only_while_it_waits_on_it() {
+        let mut model = loaded(vec![task(4, TaskStatus::Blocked, Some(1), 3.0)], Vec::new());
+        let question = Comment {
+            id: 1,
+            task: 4,
+            author: Author::Agent {
+                id: Some(1),
+                name: "Zoe".into(),
+            },
+            body: "Which one?".into(),
+            kind: CommentKind::Question,
+            created_at: 1,
+            reply_to: None,
+            anchor: None,
+        };
+        model.apply(Change::Comment { comment: question });
+        let asked = model.task(4).unwrap();
+        assert_eq!(model.question(asked).unwrap().text, "Which one?");
+        model.apply(Change::Task {
+            task: Box::new(task(4, TaskStatus::Queued, Some(1), 3.0)),
+        });
+        assert!(model.question(model.task(4).unwrap()).is_none());
     }
 
     #[test]

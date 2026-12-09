@@ -10,8 +10,8 @@ use tasket_mcp::{ApiResult, Call, Failure, TasketApi, TasketTools};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, AttachmentId, Claim, Client as Kind, Complete,
-    NewComment, NewTask, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, Task, TaskDetail,
-    TaskId, TaskPatch, TaskQuery,
+    NewComment, NewTask, News, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, Task,
+    TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
 
 use crate::process;
@@ -210,6 +210,10 @@ impl TasketApi for Bridge {
 
     async fn next(&self, req: &NextRequest) -> ApiResult<Claim> {
         self.client().next(req).await.map_err(failed)
+    }
+
+    async fn news(&self, id: AgentId) -> ApiResult<Vec<News>> {
+        self.client().agent_news(id).await.map_err(failed)
     }
 
     async fn tasks(&self, query: &TaskQuery) -> ApiResult<Vec<Task>> {

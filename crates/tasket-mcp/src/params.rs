@@ -1,8 +1,8 @@
 //! Tool parameters. Their doc comments become the schema descriptions the agent reads.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
-use tasket_types::{TaskId, TaskStatus};
+use serde::{Deserialize, Deserializer};
+use tasket_types::{CommentId, TaskId, TaskStatus};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct NoteParams {
@@ -54,6 +54,17 @@ pub(crate) struct CreateParams {
     /// For any agent working in this project, when no agent is named.
     #[serde(default)]
     pub project: Option<String>,
+    /// A question for the user that belongs to no task, with the question as the body.
+    /// The answer reaches you as news; you neither take nor complete it.
+    #[serde(default)]
+    pub question: bool,
+    /// The URL of the page a question is about, where the user then finds it.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// The element on that page: a CSS selector, or a source location such as
+    /// "src/orders/SaveButton.tsx:12".
+    #[serde(default)]
+    pub element: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -92,6 +103,59 @@ pub(crate) struct CommentParams {
     /// and puts the task back in your queue.
     #[serde(default)]
     pub answer: bool,
+    /// The comment of this task you answer, as in "c31".
+    #[serde(default, deserialize_with = "comment_id")]
+    #[schemars(with = "Option<String>")]
+    pub reply_to: Option<CommentId>,
+    /// The URL of the page a question is about, when not the page the task was filed
+    /// from.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// The element a question is about, when not the one the task was filed on: a CSS
+    /// selector, or a source location such as "src/orders/SaveButton.tsx:12".
+    #[serde(default)]
+    pub element: Option<String>,
+}
+
+/// "c31", "31" or 31.
+fn comment_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<CommentId>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Number(CommentId),
+        Text(String),
+    }
+    match Option::<Given>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Given::Number(id)) => Ok(Some(id)),
+        Some(Given::Text(text)) => parse_comment_id(&text)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("{text:?} is no comment id; c31 is"))),
+    }
+}
+
+/// A comment's id as it is shown, `c31`, or bare.
+pub fn parse_comment_id(text: &str) -> Option<CommentId> {
+    let text = text.trim();
+    text.strip_prefix(['c', 'C']).unwrap_or(text).parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_is_named_as_it_is_shown() {
+        let params = |reply_to: &str| {
+            let json = format!(r#"{{"task": 14, "body": "ok", "reply_to": {reply_to}}}"#);
+            serde_json::from_str::<CommentParams>(&json).map(|params| params.reply_to)
+        };
+        assert_eq!(params(r#""c31""#).unwrap(), Some(31));
+        assert_eq!(params(r#""31""#).unwrap(), Some(31));
+        assert_eq!(params("31").unwrap(), Some(31));
+        assert_eq!(params("null").unwrap(), None);
+        assert!(params(r#""the last one""#).is_err());
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

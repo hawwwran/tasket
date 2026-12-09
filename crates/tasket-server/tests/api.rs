@@ -136,7 +136,7 @@ async fn an_agent_claims_and_completes_a_task() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         woken,
-        json!({"task": {"id": task_id, "title": "Fix the header"}})
+        json!({"task": {"id": task_id, "title": "Fix the header"}, "news": []})
     );
 
     let (_, claim) = call(
@@ -147,7 +147,7 @@ async fn an_agent_claims_and_completes_a_task() {
     assert_eq!(claim["outcome"], "claimed");
     assert_eq!(claim["task"]["task"]["id"], task_id);
     let (_, woken) = call(&app, request(Method::GET, &wake, None)).await;
-    assert_eq!(woken, json!({"task": null}));
+    assert_eq!(woken, json!({"task": null, "news": []}));
 
     let (status, done) = call(
         &app,
@@ -715,4 +715,112 @@ async fn next_frame(
         text.push_str(std::str::from_utf8(&chunk).unwrap());
     }
     text
+}
+
+#[tokio::test]
+async fn the_user_answers_a_question_of_its_own_and_the_agent_gets_the_news() {
+    let app = app();
+    let post = |uri: &str, body: Value| request(Method::POST, uri, Some(body));
+    let (_, agent) = call(
+        &app,
+        post(
+            "/agents/register",
+            json!({"client": "claude-code", "session_key": "s1", "source": "startup"}),
+        ),
+    )
+    .await;
+    let id = agent["id"].as_i64().unwrap();
+    let page = "http://localhost:3000/orders";
+
+    let (status, question) = call(
+        &app,
+        post(
+            "/tasks",
+            json!({"body": "This button?", "source": "mcp", "by": id, "question": true,
+                   "page": page, "element": "button.save"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(question["kind"], "question");
+    assert_eq!(question["status"], "blocked");
+    let question_id = question["id"].as_i64().unwrap();
+
+    let (status, inbox) = call(&app, request(Method::GET, "/inbox", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inbox["questions"][0]["text"], "This button?");
+    assert_eq!(inbox["questions"][0]["anchor"]["element"], "button.save");
+    let here = "/inbox?page=http%3A%2F%2Flocalhost%3A3000%2Forders%3Ftab%3D1";
+    let (_, on_page) = call(&app, request(Method::GET, here, None)).await;
+    assert_eq!(on_page["questions"][0]["task"]["id"], question_id);
+    let elsewhere = "/inbox?page=http%3A%2F%2Flocalhost%3A3000%2Fcart";
+    let (_, off_page) = call(&app, request(Method::GET, elsewhere, None)).await;
+    assert_eq!(off_page["questions"], json!([]));
+
+    let comments = format!("/tasks/{question_id}/comments");
+    let (status, answered) = call(&app, post(&comments, json!({"body": "Yes."}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(answered["task"]["status"], "done");
+    let answer = answered["comments"][0]["id"].as_i64().unwrap();
+
+    let (_, wake) = call(
+        &app,
+        request(Method::GET, &format!("/agents/{id}/wake"), None),
+    )
+    .await;
+    assert_eq!(wake["news"][0]["comment"]["id"], answer);
+    let news = format!("/agents/{id}/news");
+    let (status, handed) = call(&app, request(Method::POST, &news, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(handed[0]["answers_question"], true);
+    assert_eq!(handed[0]["comment"]["body"], "Yes.");
+    let (_, again) = call(&app, request(Method::POST, &news, None)).await;
+    assert_eq!(again, json!([]));
+}
+
+#[tokio::test]
+async fn a_reply_names_its_comment_and_seen_clears_what_is_new() {
+    let app = app();
+    let post = |uri: &str, body: Value| request(Method::POST, uri, Some(body));
+    let (_, agent) = call(
+        &app,
+        post(
+            "/agents/register",
+            json!({"client": "claude-code", "session_key": "s1"}),
+        ),
+    )
+    .await;
+    let id = agent["id"].as_i64().unwrap();
+    let (_, task) = call(
+        &app,
+        post("/tasks", json!({"body": "One", "source": "cli"})),
+    )
+    .await;
+    let task_id = task["id"].as_i64().unwrap();
+    let comments = format!("/tasks/{task_id}/comments");
+
+    let (_, detail) = call(&app, post(&comments, json!({"body": "Started.", "by": id}))).await;
+    let first = detail["comments"][0]["id"].as_i64().unwrap();
+    assert_eq!(detail["task"]["new_comments"], 1);
+    let (_, inbox) = call(&app, request(Method::GET, "/inbox", None)).await;
+    assert_eq!(inbox["unseen"][0]["id"], task_id);
+
+    let seen = format!("/tasks/{task_id}/seen");
+    let (status, task) = call(&app, request(Method::POST, &seen, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(task["new_comments"], 0);
+
+    let (status, detail) = call(
+        &app,
+        post(&comments, json!({"body": "Good.", "reply_to": first})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(detail["comments"][1]["reply_to"], first);
+    let (status, _) = call(
+        &app,
+        post(&comments, json!({"body": "Hm.", "reply_to": first + 100})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

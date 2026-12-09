@@ -117,6 +117,21 @@ UPDATE events
     SET payload = json_set(json_remove(payload, '$.id'), '$.agent', json_extract(payload, '$.id'))
     WHERE json_extract(payload, '$.kind') = 'agent_forgotten';
 "#,
+    // Phase 7. What is there counts as seen by the user and handed to its agent.
+    r#"
+ALTER TABLE comments ADD COLUMN reply_to INTEGER REFERENCES comments (id) ON DELETE SET NULL;
+ALTER TABLE comments ADD COLUMN anchor TEXT;
+ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'task';
+ALTER TABLE tasks ADD COLUMN anchor TEXT;
+-- The last comment the user has seen, and the last one handed to the task's agent.
+ALTER TABLE tasks ADD COLUMN seen_comment INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN handed_comment INTEGER NOT NULL DEFAULT 0;
+-- Stops in a row that handed news over, with no prompt or tool call between.
+ALTER TABLE agents ADD COLUMN news_handed INTEGER NOT NULL DEFAULT 0;
+UPDATE tasks SET seen_comment =
+    COALESCE((SELECT MAX(id) FROM comments WHERE comments.task = tasks.id), 0);
+UPDATE tasks SET handed_comment = seen_comment;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

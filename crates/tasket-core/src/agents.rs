@@ -8,7 +8,7 @@ use tasket_types::{
 
 use crate::rows::{self, AGENT_SELECT};
 use crate::tasks::{set_turn, task_change};
-use crate::{CoreError, Result, Store, names, non_empty, now, projects, record};
+use crate::{CoreError, Result, Store, names, news, non_empty, now, projects, record};
 
 impl Store {
     /// Registers a session, or refreshes the agent it already has. Idempotent.
@@ -222,7 +222,15 @@ impl Store {
     /// The user sent the agent a prompt (UserPromptSubmit hook): it is busy, and no
     /// longer waits for an answer.
     pub fn agent_prompt(&mut self, id: AgentId) -> Result<AgentView> {
-        self.change_turn(id, Turn::Busy)
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        rows::get_agent(&tx, id)?;
+        news::moved_on(&tx, id)?;
+        set_turn(&tx, id, Turn::Busy, &mut out)?;
+        let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(view)
     }
 
     /// Its session ended (SessionEnd hook, not for `/clear`).
@@ -258,17 +266,6 @@ impl Store {
         tx.commit()?;
         self.events.extend(out);
         Ok(())
-    }
-
-    fn change_turn(&mut self, id: AgentId, turn: Turn) -> Result<AgentView> {
-        let mut out = Vec::new();
-        let tx = self.conn.transaction()?;
-        rows::get_agent(&tx, id)?;
-        set_turn(&tx, id, turn, &mut out)?;
-        let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
-        tx.commit()?;
-        self.events.extend(out);
-        Ok(view)
     }
 }
 

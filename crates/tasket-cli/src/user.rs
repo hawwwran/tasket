@@ -8,9 +8,9 @@ use anyhow::{Context, bail};
 use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
-    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, MAX_ATTACHMENT, MAX_TASK_IMAGE_BYTES,
-    MAX_TASK_IMAGES, MORE_SHOWN, Millis, NewComment, NewTask, PairingId, ProjectQuery, Source,
-    Task, TaskId, TaskQuery, TaskStatus, Turn,
+    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, InboxQuery, MAX_ATTACHMENT,
+    MAX_TASK_IMAGE_BYTES, MAX_TASK_IMAGES, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
+    ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn,
 };
 
 use crate::output::say;
@@ -108,6 +108,9 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
             context: None,
             attachments,
             by: None,
+            question: false,
+            page: None,
+            element: None,
         })
         .await?;
     let whose = match (&task.assignee_name, &task.project) {
@@ -215,8 +218,13 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
             CommentKind::Question => " asks",
             CommentKind::Answer => " answers",
         };
+        let to = comment
+            .reply_to
+            .map(|reply_to| format!(" to c{reply_to}"))
+            .unwrap_or_default();
         say!(
-            "\n{}{kind}, {}:\n{}",
+            "\nc{} {}{kind}{to}, {}:\n{}",
+            comment.id,
             comment.author.name(),
             ago(comment.created_at),
             indent(&comment.body)
@@ -225,7 +233,18 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn comment(client: &Client, id: TaskId, text: &str) -> anyhow::Result<()> {
+pub(crate) async fn comment(
+    client: &Client,
+    id: TaskId,
+    reply_to: Option<&str>,
+    text: &str,
+) -> anyhow::Result<()> {
+    let reply_to = reply_to
+        .map(|given| {
+            tasket_mcp::parse_comment_id(given)
+                .with_context(|| format!("{given:?} is no comment id; c31 is"))
+        })
+        .transpose()?;
     let detail = client
         .comment(
             id,
@@ -234,6 +253,9 @@ pub(crate) async fn comment(client: &Client, id: TaskId, text: &str) -> anyhow::
                 by: None,
                 question: false,
                 answer: false,
+                reply_to,
+                page: None,
+                element: None,
             },
         )
         .await?;
@@ -242,12 +264,40 @@ pub(crate) async fn comment(client: &Client, id: TaskId, text: &str) -> anyhow::
         .comments
         .last()
         .is_some_and(|comment| comment.kind == CommentKind::Answer);
-    if answered {
+    if answered && task.kind == TaskKind::Question {
+        let who = task.assignee_name.as_deref().unwrap_or("its agent");
+        say!("Answered: {who} gets the answer to #{}.", task.id);
+    } else if answered {
         let whose = task.assignee_name.as_deref().unwrap_or("the pool");
         say!("Answered: #{} is first in {whose}'s queue again.", task.id);
     } else {
         say!("Comment added to #{}.", task.id);
     }
+    Ok(())
+}
+
+/// `tasket questions`: what waits for the user's answer, the newest first.
+pub(crate) async fn questions(client: &Client) -> anyhow::Result<()> {
+    let inbox = client.inbox(&InboxQuery::default()).await?;
+    if inbox.questions.is_empty() {
+        say!("No questions.");
+        return Ok(());
+    }
+    for question in &inbox.questions {
+        let task = &question.task;
+        let who = task.assignee_name.as_deref().unwrap_or("An agent");
+        let on = match task.kind {
+            TaskKind::Question => String::new(),
+            TaskKind::Task => format!(" on {}", task.title),
+        };
+        say!(
+            "#{} {who} asks{on}, {}:\n{}",
+            task.id,
+            ago(question.asked_at),
+            indent(&question.text)
+        );
+    }
+    say!("\nAnswer with: tasket comment <number> <text>");
     Ok(())
 }
 

@@ -98,8 +98,18 @@ pub(crate) async fn run(
             let outcome = client
                 .agent_stop(agent.agent.id, &StopRequest { question })
                 .await?;
-            if let Some(task) = outcome.task {
-                print(&handed_over(from, &brief::claimed(&task)));
+            let mut handed = String::new();
+            if !outcome.news.is_empty() {
+                handed.push_str(&brief::news(&outcome.news));
+            }
+            if let Some(task) = &outcome.task {
+                if !handed.is_empty() {
+                    handed.push('\n');
+                }
+                handed.push_str(&brief::claimed(task));
+            }
+            if !handed.is_empty() {
+                print(&handed_over(from, &handed));
             }
         }
         Event::SessionEnd => {
@@ -222,7 +232,7 @@ fn context(event: &str, text: &str) -> serde_json::Value {
     })
 }
 
-/// The Stop hook's answer that hands a task over. Codex refuses any field it does not
+/// The Stop hook's answer that hands a task or news over. Codex refuses any field it does not
 /// know, so it gets the block it goes on from, with the task as its next instruction
 /// (spike 4).
 fn handed_over(from: HookClient, task: &str) -> serde_json::Value {

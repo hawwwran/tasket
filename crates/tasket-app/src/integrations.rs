@@ -18,7 +18,7 @@ use std::process::Output;
 use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, checkbox, container, row, scrollable, space, text};
-use iced::{Alignment, Element, Font, Length, Task};
+use iced::{Alignment, Element, Length, Padding, Task};
 use tasket_install::{CheckSummary, ClientSummary, ExtensionSummary, PlanSummary, ServiceSummary};
 use tasket_types::paths::{DataDir, in_flatpak};
 use tasket_types::{APP_ID, EXTENSION_ID, Millis, PairCode, Pairing as PairedExtension};
@@ -26,7 +26,8 @@ use tasket_types::{APP_ID, EXTENSION_ID, Millis, PairCode, Pairing as PairedExte
 use crate::app::{Message as AppMessage, Screen};
 use crate::host::{self, Host};
 use crate::link;
-use crate::ui::{PADDING, SPACING, ago, heading, muted, now};
+use crate::theme::{self, MEDIUM, MONO, T};
+use crate::ui::{self, Chip, SPACING, ago, heading, muted, now};
 
 #[derive(Debug)]
 pub(crate) struct State {
@@ -104,6 +105,17 @@ pub(crate) struct Status {
     outdated: bool,
     /// What the check prints in a terminal.
     lines: Vec<String>,
+}
+
+/// All the parts in a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    Checking,
+    SetUp,
+    /// A part is on this machine and not set up.
+    Wanted,
+    /// A part could not be checked.
+    Unknown,
 }
 
 #[derive(Debug)]
@@ -631,8 +643,8 @@ impl State {
     }
 
     /// Shown above the other screens while a part is not set up.
-    pub(crate) fn banner(&self) -> Option<Element<'_, AppMessage>> {
-        let mut banner = Column::new().spacing(4);
+    pub(crate) fn banner(&self, t: T) -> Option<Element<'_, AppMessage>> {
+        let mut banner = Column::new().spacing(6);
         let mut any = false;
         for part in PARTS {
             let section = self.section(part);
@@ -645,99 +657,136 @@ impl State {
             any = true;
             banner = banner.push(
                 row![
-                    text(says).size(14).style(text::warning),
+                    ui::alert(t, says, t.ask),
                     space::horizontal(),
-                    button(text(section.set_up_label()).size(14))
-                        .style(button::secondary)
-                        .on_press(AppMessage::Integrations(Message::SetUp(part))),
+                    action(
+                        t,
+                        section.set_up_label(),
+                        Weight::Small,
+                        Some(Message::SetUp(part))
+                    ),
                 ]
                 .spacing(SPACING)
                 .align_y(Alignment::Center),
             );
         }
-        any.then(|| container(banner).padding([6.0, PADDING]).into())
+        any.then(|| {
+            container(banner)
+                .padding([8.0, ui::gutter(t)])
+                .width(Length::Fill)
+                .style(move |_| theme::fill(t.ask_tint, 0.0))
+                .into()
+        })
     }
 
-    pub(crate) fn view(&self) -> Element<'_, AppMessage> {
-        let send = AppMessage::Integrations;
+    /// All parts in a word, for where the view is only named.
+    pub(crate) fn standing(&self) -> Standing {
+        let sections = PARTS.map(|part| self.section(part));
+        if sections.iter().any(|section| section.wants_setup()) {
+            Standing::Wanted
+        } else if sections.iter().any(|section| section.check.is_none()) {
+            Standing::Checking
+        } else if sections
+            .iter()
+            .any(|section| matches!(section.check, Some(Err(_))))
+        {
+            Standing::Unknown
+        } else {
+            Standing::SetUp
+        }
+    }
+
+    pub(crate) fn view(&self, t: T) -> Element<'_, AppMessage> {
         let checking = PARTS
             .iter()
             .any(|&part| self.section(part).checking.is_some());
-        let check_again = button(text("Check again").size(14))
-            .style(button::secondary)
-            .on_press_maybe((!checking).then_some(send(Message::Check)));
-        let mut page = Column::new()
-            .spacing(SPACING)
-            .push(row![space::horizontal(), check_again]);
+        let mut page = Column::new().spacing(SPACING * 2.5).push(
+            row![
+                ui::body(t, "What Tasket is connected to on this computer.").color(t.muted),
+                space::horizontal(),
+                action(
+                    t,
+                    "Check again",
+                    Weight::Small,
+                    (!checking).then_some(Message::Check)
+                ),
+            ]
+            .align_y(Alignment::Center),
+        );
         for part in PARTS {
-            page = page.push(self.section_view(part));
+            page = page.push(self.section_view(t, part)).push(ui::hrule(t));
         }
-        page = page.push(self.removal_view());
-        scrollable(container(page).padding(PADDING).width(Length::Fill))
-            .height(Length::Fill)
-            .into()
+        page = page.push(self.removal_view(t));
+        scrollable(
+            container(container(page).max_width(780))
+                .padding(Padding::from([4.0, ui::gutter(t)]).bottom(24))
+                .width(Length::Fill),
+        )
+        .height(Length::Fill)
+        .into()
     }
 
-    fn removal_view(&self) -> Element<'_, AppMessage> {
-        let send = AppMessage::Integrations;
+    fn removal_view(&self, t: T) -> Element<'_, AppMessage> {
         // Nothing starts beside an install or the removal itself.
         let idle = !self.is_applying();
-        let close = |label| {
-            button(text(label).size(14))
-                .style(button::secondary)
-                .on_press(send(Message::CloseRemoval))
-        };
+        let close = |label| action(t, label, Weight::Quiet, Some(Message::CloseRemoval));
         let mut column = Column::new()
             .spacing(SPACING)
-            .push(heading("Remove Tasket from this computer"))
-            .push(
-                text(if in_flatpak() {
+            .push(heading(t, "Remove Tasket from this computer"))
+            .push(ui::body(
+                t,
+                if in_flatpak() {
                     "Takes Tasket out of Chrome, Brave, Claude Code and Codex, stops the \
                      server and its start at login, and removes the tasket this app put on the \
                      computer. The app itself goes after that."
                 } else {
                     "Takes Tasket out of Chrome, Brave, Claude Code and Codex, and stops the \
                      server and its start at login."
-                })
-                .size(14),
-            );
+                },
+            ));
         match &self.removal {
             // Once done, removed_view takes the window's place.
             Setup::Done(_) => {}
             Setup::Closed => {
-                column = column.push(
-                    button(text("Remove...").size(14))
-                        .style(button::danger)
-                        .on_press_maybe(idle.then_some(send(Message::Remove))),
-                );
+                column = column.push(action(
+                    t,
+                    "Remove...",
+                    Weight::Danger,
+                    idle.then_some(Message::Remove),
+                ));
             }
-            Setup::Planning(_) => column = column.push(muted("Working out the changes...")),
+            Setup::Planning(_) => column = column.push(muted(t, "Working out the changes...")),
             Setup::Planned(plan) => {
-                let remove = button(text("Remove").size(14))
-                    .style(button::danger)
-                    .on_press_maybe(
-                        (idle && !plan.changes.is_empty()).then_some(send(Message::ApplyRemoval)),
-                    );
+                let remove = action(
+                    t,
+                    "Remove",
+                    Weight::Danger,
+                    (idle && !plan.changes.is_empty()).then_some(Message::ApplyRemoval),
+                );
                 column =
                     column
-                        .push(plan_view(plan))
+                        .push(plan_view(t, plan))
                         .push(
                             checkbox(self.delete_data)
+                                .icon(ui::tick())
                                 .label("Also delete every task, comment and attachment")
-                                .text_size(14)
+                                .text_size(t.size.body)
                                 .on_toggle_maybe(idle.then_some(|on| {
                                     AppMessage::Integrations(Message::DeleteData(on))
                                 })),
                         )
                         .push(row![remove, close("Cancel")].spacing(SPACING));
             }
-            Setup::Applying => column = column.push(muted("Removing...")),
+            Setup::Applying => column = column.push(muted(t, "Removing...")),
             Setup::Failed(err) => {
-                let again = button(text("Try again").size(14))
-                    .style(button::secondary)
-                    .on_press_maybe(idle.then_some(send(Message::Remove)));
+                let again = action(
+                    t,
+                    "Try again",
+                    Weight::Quiet,
+                    idle.then_some(Message::Remove),
+                );
                 column = column
-                    .push(text(sentence(err)).size(14).style(text::danger))
+                    .push(ui::alert(t, sentence(err), t.danger))
                     .push(row![again, close("Close")].spacing(SPACING));
             }
         }
@@ -745,98 +794,104 @@ impl State {
     }
 
     /// What the app shows once Tasket is removed, in place of everything else.
-    pub(crate) fn removed_view(&self) -> Option<Element<'_, AppMessage>> {
+    pub(crate) fn removed_view(&self, t: T) -> Option<Element<'_, AppMessage>> {
         let Setup::Done(said) = &self.removal else {
             return None;
         };
         let mut page = Column::new()
             .spacing(SPACING)
-            .push(heading("Tasket is removed from this computer"))
-            .push(text(said).size(14));
+            .push(heading(t, "Tasket is removed from this computer"))
+            .push(ui::body(t, said.as_str()));
         if in_flatpak() {
             page = page
-                .push(text("Remove the app itself in the Software app, or with:").size(14))
+                .push(ui::body(
+                    t,
+                    "Remove the app itself in the Software app, or with:",
+                ))
                 .push(
                     text(format!("flatpak uninstall {APP_ID}"))
-                        .size(13)
-                        .font(Font::MONOSPACE),
+                        .size(t.size.small)
+                        .font(MONO)
+                        .color(t.ink),
                 );
         }
         page = page.push(
-            button(text("Quit").size(14))
-                .style(button::primary)
+            button(ui::label(t, "Quit"))
+                .padding(ui::button_padding(t, false))
+                .style(t.primary())
                 .on_press(AppMessage::Quit),
         );
-        Some(container(page).padding(PADDING).into())
+        Some(container(page).padding(ui::gutter(t)).into())
     }
 
-    fn section_view(&self, part: Part) -> Element<'_, AppMessage> {
+    fn section_view(&self, t: T, part: Part) -> Element<'_, AppMessage> {
         let section = self.section(part);
-        let mut column = Column::new().spacing(SPACING).push(heading(part.title()));
+        let mut title = row![heading(t, part.title())]
+            .spacing(SPACING)
+            .align_y(Alignment::Center);
+        let mut column = Column::new().spacing(SPACING);
+        match &section.check {
+            None => column = column.push(title).push(muted(t, "Checking...")),
+            Some(Err(err)) => {
+                column = column.push(title).push(ui::alert(
+                    t,
+                    format!("The check failed: {err}"),
+                    t.danger,
+                ));
+            }
+            Some(Ok(status)) => {
+                title = title.push(match (status.present, status.set_up) {
+                    (_, true) => ui::chip(t, "Set up", Chip::Done),
+                    // Codex's entries carry no version: only how they are written differs.
+                    (true, false) if status.outdated && part == Part::Codex => {
+                        ui::chip(t, "Set up differently", Chip::Ask)
+                    }
+                    (true, false) if status.outdated => {
+                        ui::chip(t, "Set up by another version", Chip::Ask)
+                    }
+                    (true, false) => ui::chip(t, "Not set up", Chip::Ask),
+                    (false, false) => ui::chip(t, "Not on this machine", Chip::Plain),
+                });
+                column = column.push(title);
+                if !status.lines.is_empty() {
+                    column = column.push(printed(t, status.lines.iter().map(String::as_str)));
+                }
+                if section.wants_setup() && matches!(section.setup, Setup::Closed) {
+                    column = column.push(action(
+                        t,
+                        section.set_up_label(),
+                        Weight::Main,
+                        Some(Message::SetUp(part)),
+                    ));
+                }
+            }
+        }
         if part == Part::Extension {
             column = column.push(muted(
+                t,
                 "Chrome and Brave install it in every profile at their next start, and keep it \
                  up to date.",
             ));
         }
-        column = match &section.check {
-            None => column.push(muted("Checking...")),
-            Some(Err(err)) => {
-                column.push(text(format!("The check failed: {err}")).style(text::danger))
-            }
-            Some(Ok(status)) => {
-                let state = match (status.present, status.set_up) {
-                    (_, true) => text("Set up").style(text::success),
-                    // Codex's entries carry no version: only how they are written differs.
-                    (true, false) if status.outdated && part == Part::Codex => {
-                        text("Set up differently").style(text::warning)
-                    }
-                    (true, false) if status.outdated => {
-                        text("Set up by another version").style(text::warning)
-                    }
-                    (true, false) => text("Not set up").style(text::warning),
-                    (false, false) => text("Not on this machine").style(text::secondary),
-                };
-                let mut lines = Column::new().spacing(2);
-                for line in &status.lines {
-                    lines = lines.push(text(line).size(13).font(Font::MONOSPACE));
-                }
-                column = column.push(state).push(lines);
-                if section.wants_setup() && matches!(section.setup, Setup::Closed) {
-                    column = column.push(
-                        button(text(section.set_up_label()).size(14))
-                            .style(button::primary)
-                            .on_press(AppMessage::Integrations(Message::SetUp(part))),
-                    );
-                }
-                column
-            }
-        };
         if !matches!(section.setup, Setup::Closed) {
-            column = column.push(self.setup_view(part));
+            column = column.push(self.setup_view(t, part));
         }
         // Pairing needs only the server: also for a development build loaded unpacked, in
         // any browser, and when the check failed.
         if part == Part::Extension {
-            column = column.push(self.pairing_view());
+            column = column.push(self.pairing_view(t));
         }
-        // Space between the sections.
-        column.push(space().height(SPACING)).into()
+        column.into()
     }
 
-    fn setup_view(&self, part: Part) -> Element<'_, AppMessage> {
-        let send = AppMessage::Integrations;
-        let close = |label| {
-            button(text(label).size(14))
-                .style(button::secondary)
-                .on_press(send(Message::Close(part)))
-        };
+    fn setup_view(&self, t: T, part: Part) -> Element<'_, AppMessage> {
+        let close = |label| action(t, label, Weight::Quiet, Some(Message::Close(part)));
         let mut panel = Column::new().spacing(SPACING);
         match &self.section(part).setup {
             Setup::Closed => {}
-            Setup::Planning(_) => panel = panel.push(muted("Working out the changes...")),
+            Setup::Planning(_) => panel = panel.push(muted(t, "Working out the changes...")),
             Setup::Planned(plan) => {
-                panel = panel.push(plan_view(plan));
+                panel = panel.push(plan_view(t, plan));
                 // Also once ticked, when the plan lists the status line as a change.
                 if part == Part::ClaudeCode
                     && (self.replace_status_line
@@ -844,34 +899,34 @@ impl State {
                 {
                     panel = panel.push(
                         checkbox(self.replace_status_line)
+                            .icon(ui::tick())
                             .label("Replace the other tool's status line with Tasket's")
-                            .text_size(14)
+                            .text_size(t.size.body)
                             .on_toggle(|on| {
                                 AppMessage::Integrations(Message::ReplaceStatusLine(on))
                             }),
                     );
                 }
                 // One change at a time, the removal included.
-                let apply = button(text("Apply").size(14))
-                    .style(button::primary)
-                    .on_press_maybe(
-                        (!self.is_applying() && !plan.changes.is_empty())
-                            .then_some(send(Message::Apply(part))),
-                    );
+                let apply = action(
+                    t,
+                    "Apply",
+                    Weight::Main,
+                    (!self.is_applying() && !plan.changes.is_empty())
+                        .then_some(Message::Apply(part)),
+                );
                 panel = panel.push(row![apply, close("Cancel")].spacing(SPACING));
             }
-            Setup::Applying => panel = panel.push(muted("Setting up...")),
+            Setup::Applying => panel = panel.push(muted(t, "Setting up...")),
             Setup::Done(said) => {
                 panel = panel
-                    .push(text(said).size(14).style(text::success))
+                    .push(ui::alert(t, said.as_str(), t.done))
                     .push(close("Close"));
             }
             Setup::Failed(err) => {
-                let again = button(text("Try again").size(14))
-                    .style(button::secondary)
-                    .on_press(send(Message::SetUp(part)));
+                let again = action(t, "Try again", Weight::Quiet, Some(Message::SetUp(part)));
                 panel = panel
-                    .push(text(sentence(err)).size(14).style(text::danger))
+                    .push(ui::alert(t, sentence(err), t.danger))
                     .push(row![again, close("Close")].spacing(SPACING));
             }
         }
@@ -882,35 +937,32 @@ impl State {
 impl State {
     /// A code for the extension's options page, which opens by itself when the browser
     /// installs the extension. Also for a development build loaded unpacked.
-    fn pairing_view(&self) -> Element<'_, AppMessage> {
+    fn pairing_view(&self, t: T) -> Element<'_, AppMessage> {
         let asking = matches!(self.pairing, Pairing::Asking(_));
-        let pair = button(text("Pair").size(14))
-            .style(button::secondary)
-            .on_press_maybe((!asking).then_some(AppMessage::Integrations(Message::Pair)));
+        let pair = action(t, "Pair", Weight::Small, (!asking).then_some(Message::Pair));
         let mut column = Column::new().spacing(SPACING);
         let mut offer = "Pair the extension with this computer's Tasket:";
         match &self.paired {
             None => {}
             Some(Err(err)) => {
-                column = column.push(muted(format!(
-                    "Which extensions are paired is not known: {}",
-                    sentence(err)
-                )));
+                column = column.push(muted(
+                    t,
+                    format!(
+                        "Which extensions are paired is not known: {}",
+                        sentence(err)
+                    ),
+                ));
             }
             Some(Ok(paired)) if paired.is_empty() => {
-                column = column.push(muted("No extension is paired yet."));
+                column = column.push(muted(t, "No extension is paired yet."));
             }
             Some(Ok(paired)) => {
                 offer = "Pair another profile or browser:";
-                let mut lines = Column::new().spacing(2);
-                for extension in paired {
-                    lines = lines.push(text(paired_line(extension)).size(13).font(Font::MONOSPACE));
-                }
-                column = column.push(lines);
+                column = column.push(printed(t, paired.iter().map(paired_line)));
             }
         }
         column = column.push(
-            row![text(offer).size(14), pair]
+            row![ui::body(t, offer), pair]
                 .spacing(SPACING)
                 .align_y(Alignment::Center),
         );
@@ -920,34 +972,91 @@ impl State {
             Pairing::Code(code, issued, _)
                 if issued.elapsed() >= Duration::from_secs(code.expires_in) =>
             {
-                column = column.push(muted("The code has expired: Pair gives a new one."));
+                column = column.push(muted(t, "The code has expired: Pair gives a new one."));
             }
             Pairing::Code(code, ..) => {
                 column = column
                     .push(
-                        text(format!(
-                            "In the Tasket extension's options, enter port {} and code {}.",
-                            code.port, code.code
-                        ))
-                        .size(14),
+                        container(
+                            text(format!(
+                                "In the Tasket extension's options, enter port {} and code {}.",
+                                code.port, code.code
+                            ))
+                            .size(t.size.lead)
+                            .font(MEDIUM)
+                            .color(t.ink),
+                        )
+                        .padding([9.0, 12.0])
+                        .style(move |_| theme::fill(t.accent_tint, t.panel_radius)),
                     )
-                    .push(muted(format!(
-                        "The options open when the extension is installed; later, right-click \
-                         Tasket's icon and choose Options. Each profile pairs with its own \
-                         code: Pair gives a new one, which works once, within {} minutes.",
-                        code.expires_in.div_ceil(60)
-                    )));
+                    .push(muted(
+                        t,
+                        format!(
+                            "The options open when the extension is installed; later, right-click \
+                             Tasket's icon and choose Options. Each profile pairs with its own \
+                             code: Pair gives a new one, which works once, within {} minutes.",
+                            code.expires_in.div_ceil(60)
+                        ),
+                    ));
             }
             Pairing::Failed(err) => {
-                column = column.push(
-                    text(format!("No code: {}", sentence(err)))
-                        .size(14)
-                        .style(text::danger),
-                );
+                column = column.push(ui::alert(
+                    t,
+                    format!("No code: {}", sentence(err)),
+                    t.danger,
+                ));
             }
         }
         column.into()
     }
+}
+
+/// How much a button of this view weighs.
+#[derive(Clone, Copy)]
+enum Weight {
+    Main,
+    Quiet,
+    /// Quiet, and small: beside a line of text.
+    Small,
+    Danger,
+}
+
+fn action<'a>(
+    t: T,
+    label: &'a str,
+    weight: Weight,
+    press: Option<Message>,
+) -> Element<'a, AppMessage> {
+    let small = matches!(weight, Weight::Small);
+    let button = button(if small {
+        ui::small_label(t, label)
+    } else {
+        ui::label(t, label)
+    })
+    .padding(ui::button_padding(t, small))
+    .on_press_maybe(press.map(AppMessage::Integrations));
+    match weight {
+        Weight::Main => button.style(t.primary()),
+        Weight::Quiet | Weight::Small => button.style(t.quiet()),
+        Weight::Danger => button.style(t.dangerous()),
+    }
+    .into()
+}
+
+/// Lines as a terminal prints them.
+fn printed<'a>(
+    t: T,
+    lines: impl IntoIterator<Item = impl text::IntoFragment<'a>>,
+) -> Element<'a, AppMessage> {
+    let mut column = Column::new().spacing(2);
+    for line in lines {
+        column = column.push(text(line).size(t.size.small).font(MONO).color(t.ink));
+    }
+    container(column)
+        .padding([8.0, 12.0])
+        .width(Length::Fill)
+        .style(move |_| theme::fill(t.soft, t.panel_radius))
+        .into()
 }
 
 /// One paired extension. Every profile of every browser that installs the released
@@ -962,29 +1071,29 @@ fn paired_line(extension: &PairedExtension) -> String {
 }
 
 /// The changes of a dry run, what it leaves alone, and why that falls short.
-fn plan_view(plan: &PlanSummary) -> Column<'_, AppMessage> {
+fn plan_view(t: T, plan: &PlanSummary) -> Column<'_, AppMessage> {
     let mut panel = Column::new().spacing(SPACING);
     if plan.changes.is_empty() {
-        panel = panel.push(text("Nothing to change.").size(14));
+        panel = panel.push(ui::body(t, "Nothing to change."));
     } else {
-        panel = panel.push(text("Changes:").size(14));
+        panel = panel.push(ui::body(t, "Changes:").font(MEDIUM));
         for (at, change) in plan.changes.iter().enumerate() {
-            panel = panel.push(text(format!("{}. {change}", at + 1)).size(13));
+            panel = panel.push(ui::body(t, format!("{}. {change}", at + 1)));
         }
     }
     if !plan.skipped.is_empty() {
-        panel = panel.push(text("Left alone:").size(14));
+        panel = panel.push(ui::body(t, "Left alone:").font(MEDIUM));
         for skip in &plan.skipped {
-            let line = text(format!("- {}", skip.text)).size(13);
+            let line = ui::body(t, format!("- {}", skip.text));
             panel = panel.push(if skip.blocking {
-                line.style(text::warning)
+                line.color(t.ask)
             } else {
                 line
             });
         }
     }
     if let Some(why) = &plan.shortfall {
-        panel = panel.push(text(sentence(why)).size(14).style(text::warning));
+        panel = panel.push(ui::alert(t, sentence(why), t.ask));
     }
     panel
 }

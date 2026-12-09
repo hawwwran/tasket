@@ -153,6 +153,11 @@ impl DataDir {
         self.0.join("app.lock")
     }
 
+    /// What the desktop app remembers between runs, such as its layout.
+    pub fn app_prefs(&self) -> PathBuf {
+        self.0.join("app.json")
+    }
+
     /// Output of a server that a client started.
     pub fn log(&self) -> PathBuf {
         self.0.join("server.log")
@@ -223,6 +228,7 @@ impl DataDir {
                 self.server_info_partial(),
                 self.lock(),
                 self.app_lock(),
+                self.app_prefs(),
                 self.log(),
                 self.old_log(),
                 self.bin(),

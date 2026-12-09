@@ -4,6 +4,8 @@
 
 pub mod brief;
 mod params;
+
+pub use params::parse_comment_id;
 mod statusline;
 
 use std::collections::HashMap;
@@ -22,7 +24,8 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use tasket_types::{
     AgentId, AgentPatch, AgentView, AttachmentId, Claim, Client, Complete, NewComment, NewTask,
-    NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TaskStatus,
+    News, NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery,
+    TaskStatus,
 };
 
 use statusline::Seen;
@@ -63,6 +66,8 @@ pub trait TasketApi: Send + Sync + 'static {
         patch: &AgentPatch,
     ) -> impl Future<Output = ApiResult<AgentView>> + Send;
     fn next(&self, req: &NextRequest) -> impl Future<Output = ApiResult<Claim>> + Send;
+    /// The agent's news, handed over by this call.
+    fn news(&self, id: AgentId) -> impl Future<Output = ApiResult<Vec<News>>> + Send;
     fn tasks(&self, query: &TaskQuery) -> impl Future<Output = ApiResult<Vec<Task>>> + Send;
     fn task(&self, id: TaskId) -> impl Future<Output = ApiResult<TaskDetail>> + Send;
     /// The bytes of an attachment's image.
@@ -87,8 +92,10 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     take them with `next` (with Tasket's hooks they also reach you when a turn ends). Finish \
     each with `complete` and a one-line summary. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
-    instead of waiting: the answer brings the task back to you. When the user asks you to stop \
-    after the current task, call `pause`.";
+    instead of waiting: the answer brings the task back to you. A question that belongs to no \
+    task goes through `create` with question: true. The user's comments on the task you work \
+    on, and the answers to such questions, reach you as news when a turn ends or from `next`. \
+    When the user asks you to stop after the current task, call `pause`.";
 
 pub struct TasketTools<A> {
     api: Arc<A>,
@@ -198,7 +205,8 @@ impl<A: TasketApi> TasketTools<A> {
 
     #[tool(
         description = "Take your next task: answered questions first, then your queue in \
-                       order. Says when there is none, or when your queue is paused."
+                       order. News from the user comes first, with or without a task. Says \
+                       when there is none, or when your queue is paused."
     )]
     async fn next(
         &self,
@@ -245,7 +253,8 @@ impl<A: TasketApi> TasketTools<A> {
 
     #[tool(
         description = "Queue a task for yourself (to: \"me\"), another agent by name, or a \
-                       project's agents."
+                       project's agents. With question: true, ask the user a question that \
+                       belongs to no task, maybe about an element of a page."
     )]
     async fn create(
         &self,
@@ -273,7 +282,7 @@ impl<A: TasketApi> TasketTools<A> {
     #[tool(
         description = "Comment on a task. With question: true the task waits for the user; call \
                        `next` right after. With answer: true, record an answer the user gave \
-                       you in the conversation."
+                       you in the conversation. reply_to names the comment you answer."
     )]
     async fn comment(
         &self,
@@ -364,6 +373,8 @@ impl<A: TasketApi> TasketTools<A> {
 
     async fn take(&self, meta: &RequestMetaObject, params: NextParams) -> ApiResult<String> {
         let me = self.me(meta).await?;
+        // A server older than this bridge has no news to give.
+        let news = self.api.news(me.agent.id).await.unwrap_or_default();
         let claim = self
             .api
             .next(&NextRequest {
@@ -371,19 +382,32 @@ impl<A: TasketApi> TasketTools<A> {
                 user_asked: params.user_asked,
                 task: params.task,
             })
-            .await?;
-        Ok(match claim {
-            Claim::Claimed { task } => brief::claimed(&task),
-            Claim::Empty => "No task for you right now.".into(),
-            Claim::Paused => "Your queue is paused. When the user asks you for a task, call \
-                              `next` with user_asked: true."
-                .into(),
-            Claim::Holding { task } => format!(
-                "You still hold #{} {}: finish it with `complete`, or ask on it with \
-                 `comment` and question: true.",
-                task.id, task.title
-            ),
-        })
+            .await;
+        if news.is_empty() {
+            return Ok(match claim? {
+                Claim::Claimed { task } => brief::claimed(&task),
+                Claim::Empty => "No task for you right now.".into(),
+                Claim::Paused => "Your queue is paused. When the user asks you for a task, \
+                                  call `next` with user_asked: true."
+                    .into(),
+                Claim::Holding { task } => format!(
+                    "You still hold #{} {}: finish it with `complete`, or ask on it with \
+                     `comment` and question: true.",
+                    task.id, task.title
+                ),
+            });
+        }
+        // The news is handed over by now, so it is told whatever became of the task.
+        let then = match claim {
+            Ok(Claim::Claimed { task }) => format!("\n{}", brief::claimed(&task)),
+            Ok(Claim::Holding { task }) => {
+                format!("You still hold #{} {}: carry on.", task.id, task.title)
+            }
+            Ok(Claim::Empty) => "No task for you right now.".into(),
+            Ok(Claim::Paused) => "Your queue is paused.".into(),
+            Err(Failure(message)) => format!("Taking a task failed: {message}"),
+        };
+        Ok(format!("{}{then}", brief::news(&news)))
     }
 
     async fn list(&self, meta: &RequestMetaObject, params: TasksParams) -> ApiResult<String> {
@@ -446,8 +470,18 @@ impl<A: TasketApi> TasketTools<A> {
                 context: None,
                 attachments: Vec::new(),
                 by: Some(me.agent.id),
+                question: params.question,
+                page: params.page,
+                element: params.element,
             })
             .await?;
+        if task.kind == TaskKind::Question {
+            return Ok(format!(
+                "Asked the user as #{}. The answer reaches you as news, when a turn ends or \
+                 from `next`; go on with what does not depend on it.",
+                task.id
+            ));
+        }
         let whose = match (&task.assignee_name, &task.project) {
             (Some(agent), _) if *agent == me.agent.name => "for you".to_owned(),
             (Some(agent), _) => format!("for {agent}"),
@@ -459,6 +493,14 @@ impl<A: TasketApi> TasketTools<A> {
 
     async fn change(&self, params: UpdateParams) -> ApiResult<String> {
         let place = params.position.as_deref().map(parse_place).transpose()?;
+        if params.status.is_some()
+            && self.api.task(params.task).await?.task.kind == TaskKind::Question
+        {
+            return Err(Failure(format!(
+                "#{} is a question: the user's answer closes it",
+                params.task
+            )));
+        }
         let task = self
             .api
             .update_task(
@@ -494,6 +536,9 @@ impl<A: TasketApi> TasketTools<A> {
                     by: Some(me.agent.id),
                     question: params.question,
                     answer: params.answer,
+                    reply_to: params.reply_to,
+                    page: params.page,
+                    element: params.element,
                 },
             )
             .await?;
@@ -509,7 +554,8 @@ impl<A: TasketApi> TasketTools<A> {
         } else if params.answer {
             format!("Answer recorded on #{id}.")
         } else {
-            format!("Comment added to #{id}.")
+            let added = detail.comments.last().map_or(0, |comment| comment.id);
+            format!("Comment c{added} added to #{id}.")
         })
     }
 
