@@ -630,6 +630,8 @@ mod tests {
             created_at: 1,
             reply_to: None,
             anchor: None,
+            done: false,
+            attachments: Vec::new(),
         };
         model.apply(Change::Comment { comment: question });
         let asked = model.task(4).unwrap();

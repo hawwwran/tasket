@@ -24,4 +24,8 @@ page?: string,
 /**
  * A CSS selector on that page, or a source location.
  */
-element?: string, };
+element?: string, 
+/**
+ * Uploads the comment takes. With any, the body may be empty.
+ */
+attachments?: Array<number>, };

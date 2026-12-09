@@ -2,6 +2,7 @@
 //! [`TasketApi`]. The `tasket mcp` bridge implements it over HTTP; the server can
 //! implement it in-process once it serves `/mcp`.
 
+mod attach;
 pub mod brief;
 mod params;
 
@@ -10,6 +11,7 @@ mod statusline;
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -23,9 +25,9 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use tasket_types::{
-    AgentId, AgentPatch, AgentView, AttachmentId, Claim, Client, Complete, NewComment, NewTask,
-    News, NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery,
-    TaskStatus,
+    AgentId, AgentPatch, AgentView, Attachment, AttachmentId, Claim, Client, Complete, NewComment,
+    NewTask, News, NextRequest, Place, Source, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
+    TaskQuery, TaskStatus,
 };
 
 use statusline::Seen;
@@ -72,6 +74,12 @@ pub trait TasketApi: Send + Sync + 'static {
     fn task(&self, id: TaskId) -> impl Future<Output = ApiResult<TaskDetail>> + Send;
     /// The bytes of an attachment's image.
     fn attachment_file(&self, id: AttachmentId) -> impl Future<Output = ApiResult<Vec<u8>>> + Send;
+    /// Uploads a file for a comment to take.
+    fn upload_attachment(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> impl Future<Output = ApiResult<Attachment>> + Send;
     fn create_task(&self, req: &NewTask) -> impl Future<Output = ApiResult<Task>> + Send;
     fn update_task(
         &self,
@@ -97,12 +105,16 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     than the first, as when the first would collide with a task you hold. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
     instead of waiting: the answer brings the task back to you. A question that belongs to no \
-    task goes through `create` with question: true. The user's comments on the task you work \
+    task goes through `create` with question: true. `comment` and `complete` take \
+    `attachments`, files by absolute path, to show the user a screenshot of the result or a \
+    log. The user's comments on the task you work \
     on, and the answers to such questions, reach you as news when a turn ends or from `next`. \
     When the user asks you to stop after the current task, call `pause`.";
 
 pub struct TasketTools<A> {
     api: Arc<A>,
+    /// The folder the attachments' files are in, which agents open them from.
+    attachments: Arc<Path>,
     tool_router: ToolRouter<Self>,
     /// Codex's subagent threads, each with its root's session, as their tool calls name
     /// both: the status line of a thread names only the thread.
@@ -113,6 +125,7 @@ impl<A> Clone for TasketTools<A> {
     fn clone(&self) -> Self {
         Self {
             api: Arc::clone(&self.api),
+            attachments: Arc::clone(&self.attachments),
             tool_router: self.tool_router.clone(),
             sessions: Arc::clone(&self.sessions),
         }
@@ -142,9 +155,10 @@ fn meta_str<'a>(meta: &'a RequestMetaObject, key: &str) -> Option<&'a str> {
 // that went away.
 #[tool_router]
 impl<A: TasketApi> TasketTools<A> {
-    pub fn new(api: A) -> Self {
+    pub fn new(api: A, attachments: PathBuf) -> Self {
         Self {
             api: Arc::new(api),
+            attachments: attachments.into(),
             tool_router: Self::tool_router(),
             sessions: Arc::default(),
         }
@@ -231,7 +245,11 @@ impl<A: TasketApi> TasketTools<A> {
         reply(self.list(&meta, params).await)
     }
 
-    #[tool(description = "Show one task with its body, captured context, discussion and images.")]
+    #[tool(
+        description = "Show one task with its body, captured context, discussion and \
+                       attachments: images as images, up to four in one answer, and every \
+                       file with the path to open it from."
+    )]
     async fn task(
         &self,
         meta: RequestMetaObject,
@@ -244,14 +262,16 @@ impl<A: TasketApi> TasketTools<A> {
             Ok(detail) => detail,
             Err(failure) => return reply(Err(failure)),
         };
-        let mut content = vec![ContentBlock::text(brief::task(&detail))];
-        for attachment in &detail.attachments {
-            content.push(match self.api.attachment_file(attachment.id).await {
-                Ok(bytes) => ContentBlock::image(BASE64.encode(bytes), attachment.mime.as_str()),
-                Err(Failure(message)) => ContentBlock::text(format!(
-                    "Image {} could not be loaded: {message}",
-                    attachment.id
-                )),
+        let images = brief::images_to_show(&detail);
+        let shown: Vec<AttachmentId> = images.iter().map(|image| image.id).collect();
+        let text = brief::task(&detail, &self.attachments, &shown);
+        let mut content = vec![ContentBlock::text(text)];
+        for image in images {
+            content.push(match self.api.attachment_file(image.id).await {
+                Ok(bytes) => ContentBlock::image(BASE64.encode(bytes), image.mime.as_str()),
+                Err(Failure(message)) => {
+                    ContentBlock::text(format!("Image {} could not be loaded: {message}", image.id))
+                }
             });
         }
         Ok(CallToolResult::success(content))
@@ -288,7 +308,8 @@ impl<A: TasketApi> TasketTools<A> {
     #[tool(
         description = "Comment on a task. With question: true the task waits for the user; call \
                        `next` right after. With answer: true, record an answer the user gave \
-                       you in the conversation. reply_to names the comment you answer."
+                       you in the conversation. reply_to names the comment you answer. \
+                       attachments adds files by path, such as a screenshot or a log."
     )]
     async fn comment(
         &self,
@@ -298,7 +319,10 @@ impl<A: TasketApi> TasketTools<A> {
         reply(self.discuss(&meta, params).await)
     }
 
-    #[tool(description = "Mark a task done, with a one-line summary of what you did.")]
+    #[tool(
+        description = "Mark a task done, with a one-line summary of what you did. attachments \
+                       adds files that show the result, by path."
+    )]
     async fn complete(
         &self,
         meta: RequestMetaObject,
@@ -391,7 +415,7 @@ impl<A: TasketApi> TasketTools<A> {
             .await;
         if news.is_empty() {
             return Ok(match claim? {
-                Claim::Claimed { task } => brief::claimed(&task),
+                Claim::Claimed { task } => brief::claimed(&task, &self.attachments),
                 Claim::Empty => "No task for you right now.".into(),
                 Claim::Paused => "Your queue is paused: you take no task by your own choice. \
                                   When the user asks you for a task, call `next` with \
@@ -406,7 +430,9 @@ impl<A: TasketApi> TasketTools<A> {
         }
         // The news is handed over by now, so it is told whatever became of the task.
         let then = match claim {
-            Ok(Claim::Claimed { task }) => format!("\n{}", brief::claimed(&task)),
+            Ok(Claim::Claimed { task }) => {
+                format!("\n{}", brief::claimed(&task, &self.attachments))
+            }
             Ok(Claim::Holding { task }) => {
                 format!("You still hold #{} {}: carry on.", task.id, task.title)
             }
@@ -414,7 +440,7 @@ impl<A: TasketApi> TasketTools<A> {
             Ok(Claim::Paused) => "Your queue is paused.".into(),
             Err(Failure(message)) => format!("Taking a task failed: {message}"),
         };
-        Ok(format!("{}{then}", brief::news(&news)))
+        Ok(format!("{}{then}", brief::news(&news, &self.attachments)))
     }
 
     async fn list(&self, meta: &RequestMetaObject, params: TasksParams) -> ApiResult<String> {
@@ -532,8 +558,34 @@ impl<A: TasketApi> TasketTools<A> {
         ))
     }
 
+    /// Reads the files an agent attaches and uploads them, all or none: the comment that
+    /// takes them is filed after.
+    async fn attach(&self, me: &AgentView, paths: Vec<String>) -> ApiResult<Vec<AttachmentId>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cwd = me.agent.cwd.as_ref().map(PathBuf::from);
+        let dir = Arc::clone(&self.attachments);
+        let picked =
+            tokio::task::spawn_blocking(move || attach::read(&paths, cwd.as_deref(), &dir))
+                .await
+                .map_err(|err| Failure(format!("reading the attachments failed: {err}")))?
+                .map_err(|why| Failure(format!("Nothing was filed. {why}")))?;
+        let mut ids = Vec::new();
+        for file in picked {
+            let uploaded = self.api.upload_attachment(&file.name, file.bytes).await;
+            let uploaded = uploaded.map_err(|Failure(why)| {
+                Failure(format!("Nothing was filed. {}: {why}", file.name))
+            })?;
+            ids.push(uploaded.id);
+        }
+        Ok(ids)
+    }
+
     async fn discuss(&self, meta: &RequestMetaObject, params: CommentParams) -> ApiResult<String> {
         let me = self.me(meta).await?;
+        let attachments = self.attach(&me, params.attachments).await?;
+        let with = attached(attachments.len());
         let detail = self
             .api
             .comment(
@@ -546,28 +598,31 @@ impl<A: TasketApi> TasketTools<A> {
                     reply_to: params.reply_to,
                     page: params.page,
                     element: params.element,
+                    attachments,
                 },
             )
             .await?;
         let id = detail.task.id;
         Ok(if params.question {
             format!(
-                "Asked on #{id}. It waits for the user's answer and then comes back to you \
-                 first. Call `next` now to go on with your queue."
+                "Asked on #{id}{with}. It waits for the user's answer and then comes back to \
+                 you first. Call `next` now to go on with your queue."
             )
         } else if params.answer && detail.task.status == TaskStatus::Queued {
             let whose = detail.task.assignee_name.as_deref().unwrap_or("the pool");
-            format!("Answer recorded; #{id} is queued for {whose}.")
+            format!("Answer recorded{with}; #{id} is queued for {whose}.")
         } else if params.answer {
-            format!("Answer recorded on #{id}.")
+            format!("Answer recorded on #{id}{with}.")
         } else {
             let added = detail.comments.last().map_or(0, |comment| comment.id);
-            format!("Comment c{added} added to #{id}.")
+            format!("Comment c{added} added to #{id}{with}.")
         })
     }
 
     async fn finish(&self, meta: &RequestMetaObject, params: CompleteParams) -> ApiResult<String> {
         let me = self.me(meta).await?;
+        let attachments = self.attach(&me, params.attachments).await?;
+        let with = attached(attachments.len());
         let task = self
             .api
             .complete(
@@ -575,10 +630,20 @@ impl<A: TasketApi> TasketTools<A> {
                 &Complete {
                     summary: params.summary,
                     by: Some(me.agent.id),
+                    attachments,
                 },
             )
             .await?;
-        Ok(format!("Done: #{} {}.", task.id, task.title))
+        Ok(format!("Done: #{} {}{with}.", task.id, task.title))
+    }
+}
+
+/// ", with 2 attachments", or nothing.
+fn attached(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => ", with 1 attachment".to_owned(),
+        count => format!(", with {count} attachments"),
     }
 }
 

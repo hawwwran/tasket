@@ -132,6 +132,15 @@ UPDATE tasks SET seen_comment =
     COALESCE((SELECT MAX(id) FROM comments WHERE comments.task = tasks.id), 0);
 UPDATE tasks SET handed_comment = seen_comment;
 "#,
+    // Phase 7b. An attachment may be a comment's and any file; `mime` is free text from
+    // here on, which the column took all along.
+    r#"
+ALTER TABLE attachments ADD COLUMN comment INTEGER REFERENCES comments (id) ON DELETE CASCADE;
+ALTER TABLE attachments ADD COLUMN name TEXT;
+CREATE INDEX attachments_comment ON attachments (comment);
+-- The summary a task was completed with.
+ALTER TABLE comments ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {
@@ -175,5 +184,31 @@ mod tests {
             .unwrap();
         let change: Change = serde_json::from_str(&payload).unwrap();
         assert_eq!(change, Change::AgentForgotten { agent: 3 });
+    }
+
+    #[test]
+    fn what_was_stored_before_comments_took_attachments_reads_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tasks (id, title, body, status, position, source, created_at, \
+                 updated_at) VALUES (1, 'T', 'T', 'done', 1, 'cli', 1, 1);
+             INSERT INTO comments (task, author_name, body, kind, created_at) \
+                 VALUES (1, 'Paul', 'Looked at it', 'note', 1);
+             INSERT INTO attachments (task, mime, size, created_at) \
+                 VALUES (1, 'image/png', 10, 1);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let detail = crate::rows::get_detail(&conn, 1).unwrap();
+        assert!(!detail.comments[0].done);
+        // Unseen as before: no summary, so it still counts.
+        assert_eq!(detail.task.new_comments, 1);
+        let image = &detail.attachments[0];
+        assert_eq!((image.comment, image.name.as_deref()), (None, None));
+        assert_eq!(image.file_name(), "1.png");
     }
 }

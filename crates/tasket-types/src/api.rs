@@ -153,13 +153,29 @@ pub struct NewComment {
     /// A CSS selector on that page, or a source location.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<String>,
+    /// Uploads the comment takes. With any, the body may be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub attachments: Vec<AttachmentId>,
 }
 
+/// Body of `POST /tasks/{id}/complete`. The summary is filed as a comment marked `done`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Complete {
     pub summary: String,
     #[serde(default)]
     pub by: Option<AgentId>,
+    /// Uploads that comment takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentId>,
+}
+
+/// Query of `POST /attachments`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadQuery {
+    /// The file's name, for showing; its extension may name the stored file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Body of `POST /projects`.

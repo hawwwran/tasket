@@ -5,6 +5,7 @@
 //! and in the database.
 
 mod api;
+mod attachment;
 mod capture;
 mod entity;
 mod enums;
@@ -16,6 +17,7 @@ pub mod paths;
 mod typescript;
 
 pub use api::*;
+pub use attachment::*;
 pub use capture::*;
 pub use entity::*;
 pub use enums::*;
@@ -34,13 +36,19 @@ pub type Millis = i64;
 /// Name shown as the author of what the user writes.
 pub const USER_NAME: &str = "user";
 
-/// The largest attachment the server takes, in bytes. Claude's API takes images up to
-/// 5 MB as base64, which is 4/3 of the bytes, so an agent can be shown any attachment.
-pub const MAX_ATTACHMENT: usize = 3 * 1024 * 1024;
+/// The largest image the server takes, in bytes. Claude's API takes images up to 5 MB as
+/// base64, which is 4/3 of the bytes, so an agent can be shown any image attached.
+pub const MAX_IMAGE: usize = 3 * 1024 * 1024;
 
-/// Images one task may take, and the bytes they may take together. The `task` tool
-/// hands an agent all of them at once, and Claude's API takes at most 32 MB in a
-/// request, the agent's history included.
+/// The largest attachment that is no image.
+pub const MAX_FILE: usize = 10 * 1024 * 1024;
+
+/// The bytes a task's attachments may take together, its comments' included.
+pub const MAX_TASK_ATTACHMENTS: usize = 50 * 1024 * 1024;
+
+/// The images one answer of the `task` tool hands an agent, and the bytes they may take
+/// together: Claude's API takes at most 32 MB in a request, the agent's history included.
+/// The rest it opens from their files.
 pub const MAX_TASK_IMAGES: usize = 4;
 pub const MAX_TASK_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 

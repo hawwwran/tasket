@@ -9,9 +9,9 @@ use tasket_client::{Client, ClientError};
 use tasket_mcp::{ApiResult, Call, Failure, TasketApi, TasketTools};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, AttachmentId, Claim, Client as Kind, Complete,
-    NewComment, NewTask, News, NextRequest, ProcessQuery, ProcessRef, RegisterAgent, Task,
-    TaskDetail, TaskId, TaskPatch, TaskQuery,
+    AgentId, AgentPatch, AgentQuery, AgentView, Attachment, AttachmentId, Claim, Client as Kind,
+    Complete, NewComment, NewTask, News, NextRequest, ProcessQuery, ProcessRef, RegisterAgent,
+    Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
 };
 
 use crate::process;
@@ -22,6 +22,7 @@ const CLAUDE_SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 
 pub(crate) async fn run(client: Client, data: DataDir, exe: PathBuf) -> anyhow::Result<()> {
     let cwd = std::env::current_dir().ok();
+    let attachments = data.attachments();
     let bridge = Bridge {
         client: Mutex::new(client),
         data,
@@ -30,7 +31,7 @@ pub(crate) async fn run(client: Client, data: DataDir, exe: PathBuf) -> anyhow::
         project: cwd.as_deref().and_then(project_of),
         cwd: cwd.map(|cwd| cwd.display().to_string()),
     };
-    TasketTools::new(bridge)
+    TasketTools::new(bridge, attachments)
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()
@@ -226,6 +227,13 @@ impl TasketApi for Bridge {
 
     async fn attachment_file(&self, id: AttachmentId) -> ApiResult<Vec<u8>> {
         self.client().attachment_file(id).await.map_err(failed)
+    }
+
+    async fn upload_attachment(&self, name: &str, bytes: Vec<u8>) -> ApiResult<Attachment> {
+        self.client()
+            .upload_attachment(Some(name), bytes)
+            .await
+            .map_err(failed)
     }
 
     async fn create_task(&self, req: &NewTask) -> ApiResult<Task> {

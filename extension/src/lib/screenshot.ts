@@ -7,7 +7,7 @@ import type { Rect } from "@/api/Rect";
 
 /** CSS pixels around the elements. */
 const MARGIN = 32;
-/** The server's limits (tasket-types MAX_SIDE and MAX_ATTACHMENT). */
+/** The server's limits (tasket-types MAX_SIDE and MAX_IMAGE). */
 const MAX_SIDE = 2000;
 const MAX_BYTES = 3 * 1024 * 1024;
 

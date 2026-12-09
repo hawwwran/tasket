@@ -17,14 +17,14 @@ pub(crate) const TASK_SELECT: &str = "SELECT t.id, t.title, t.body, t.done_when,
      t.source, t.context, t.result, t.created_at, t.claimed_at, t.finished_at, t.updated_at, \
      t.kind, t.anchor, \
      (SELECT COUNT(*) FROM comments c WHERE c.task = t.id AND c.id > t.seen_comment \
-      AND c.author_name IS NOT NULL) \
+      AND c.author_name IS NOT NULL AND c.done = 0) \
      FROM tasks t LEFT JOIN agents a ON a.id = t.assignee";
 
 pub(crate) const AGENT_SELECT: &str = "SELECT id, name, client, session_key, cwd, project, \
      note, auto_take, paused, turn, last_seen, created_at, ended_at FROM agents";
 
 pub(crate) const COMMENT_COLUMNS: &str = "c.id, c.task, c.author_agent, c.author_name, c.body, \
-     c.kind, c.created_at, c.reply_to, c.anchor";
+     c.kind, c.created_at, c.reply_to, c.anchor, c.done";
 
 fn text_enum<T: FromStr<Err = UnknownValue>>(row: &Row, index: usize) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
@@ -88,6 +88,7 @@ pub(crate) fn agent(row: &Row) -> rusqlite::Result<Agent> {
     })
 }
 
+/// Without its attachments, which are rows of their own: `with_attachments` reads them.
 pub(crate) fn comment(row: &Row) -> rusqlite::Result<Comment> {
     Ok(Comment {
         id: row.get(0)?,
@@ -98,7 +99,19 @@ pub(crate) fn comment(row: &Row) -> rusqlite::Result<Comment> {
         created_at: row.get(6)?,
         reply_to: row.get(7)?,
         anchor: anchor(row, 8)?,
+        done: row.get(9)?,
+        attachments: Vec::new(),
     })
+}
+
+pub(crate) fn with_attachments(conn: &Connection, comment: &mut Comment) -> Result<()> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {ATTACHMENT_COLUMNS} FROM attachments WHERE comment = ?1 ORDER BY id"
+    ))?;
+    comment.attachments = stmt
+        .query_map([comment.id], attachment)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(())
 }
 
 /// The column the server wrote an anchor into, as JSON.
@@ -122,42 +135,59 @@ pub(crate) fn get_detail(conn: &Connection, id: TaskId) -> Result<TaskDetail> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COMMENT_COLUMNS} FROM comments c WHERE c.task = ?1 ORDER BY c.id"
     ))?;
-    let comments = stmt
+    let mut comments: Vec<Comment> = stmt
         .query_map([id], comment)?
         .collect::<rusqlite::Result<_>>()?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {ATTACHMENT_COLUMNS} FROM attachments WHERE task = ?1 ORDER BY id"
     ))?;
-    let attachments = stmt
-        .query_map([id], attachment)?
-        .collect::<rusqlite::Result<_>>()?;
+    let (mut attachments, mut files) = (Vec::new(), Vec::new());
+    for found in stmt.query_map([id], attachment)? {
+        let found = found?;
+        match found.comment {
+            // Comments are in id order, as the query gave them.
+            Some(of) => {
+                if let Ok(at) = comments.binary_search_by_key(&of, |comment| comment.id) {
+                    comments[at].attachments.push(found);
+                }
+            }
+            None if found.image().is_some() => attachments.push(found),
+            None => files.push(found),
+        }
+    }
     Ok(TaskDetail {
         task,
         comments,
         attachments,
+        files,
     })
 }
 
-pub(crate) const ATTACHMENT_COLUMNS: &str = "id, task, mime, size, created_at";
+pub(crate) const ATTACHMENT_COLUMNS: &str = "id, task, comment, name, mime, size, created_at";
 
 pub(crate) fn attachment(row: &Row) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
         id: row.get(0)?,
         task: row.get(1)?,
-        mime: text_enum(row, 2)?,
-        size: row.get(3)?,
-        created_at: row.get(4)?,
+        comment: row.get(2)?,
+        name: row.get(3)?,
+        mime: row.get(4)?,
+        size: row.get(5)?,
+        created_at: row.get(6)?,
     })
 }
 
 pub(crate) fn get_comment(conn: &Connection, id: CommentId) -> Result<Comment> {
-    conn.query_row(
-        &format!("SELECT {COMMENT_COLUMNS} FROM comments c WHERE c.id = ?1"),
-        [id],
-        comment,
-    )
-    .optional()?
-    .ok_or_else(|| CoreError::NotFound(format!("comment c{id}")))
+    let mut found = conn
+        .query_row(
+            &format!("SELECT {COMMENT_COLUMNS} FROM comments c WHERE c.id = ?1"),
+            [id],
+            comment,
+        )
+        .optional()?
+        .ok_or_else(|| CoreError::NotFound(format!("comment c{id}")))?;
+    with_attachments(conn, &mut found)?;
+    Ok(found)
 }
 
 pub(crate) fn get_agent(conn: &Connection, id: AgentId) -> Result<Agent> {

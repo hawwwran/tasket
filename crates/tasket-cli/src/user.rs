@@ -1,16 +1,16 @@
 //! The user's commands: queue, read and steer tasks and agents from a terminal.
 
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
-    AgentPatch, AgentQuery, AgentView, AutoTake, CommentKind, InboxQuery, MAX_ATTACHMENT,
-    MAX_TASK_IMAGE_BYTES, MAX_TASK_IMAGES, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
-    ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn,
+    AgentPatch, AgentQuery, AgentView, Attachment, AttachmentId, AutoTake, CommentKind, InboxQuery,
+    MAX_FILE, MAX_TASK_ATTACHMENTS, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
+    ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn, UNKNOWN_TYPE,
 };
 
 use crate::output::say;
@@ -31,7 +31,8 @@ pub(crate) struct Add {
     /// How the agent can tell the task is done.
     #[arg(long)]
     done_when: Option<String>,
-    /// Attach an image (PNG, JPEG or WebP), such as a screenshot. Give it once per image.
+    /// Attach a file, such as a screenshot or a log. Give it once per file. An agent is
+    /// shown a PNG, JPEG or WebP image; any other file it opens itself.
     #[arg(long, value_name = "FILE")]
     attach: Vec<PathBuf>,
 }
@@ -66,37 +67,7 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
     } else {
         add.text.join(" ")
     };
-    if add.attach.len() > MAX_TASK_IMAGES {
-        bail!("a task takes at most {MAX_TASK_IMAGES} images");
-    }
-    let mut attachments = Vec::new();
-    let mut total = 0;
-    for path in &add.attach {
-        let size = std::fs::metadata(path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .len();
-        // Checked before reading, so a mistaken video is not loaded whole.
-        if size > MAX_ATTACHMENT as u64 {
-            bail!(
-                "{} is over the {} MiB an attachment may have",
-                path.display(),
-                MAX_ATTACHMENT >> 20
-            );
-        }
-        total += size;
-        if total > MAX_TASK_IMAGE_BYTES as u64 {
-            bail!(
-                "a task's images take at most {} MiB together",
-                MAX_TASK_IMAGE_BYTES >> 20
-            );
-        }
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let attachment = client
-            .upload_attachment(bytes)
-            .await
-            .with_context(|| format!("attaching {}", path.display()))?;
-        attachments.push(attachment.id);
-    }
+    let attachments = attach(client, &add.attach).await?;
     let task = client
         .create_task(&NewTask {
             title: add.title,
@@ -120,6 +91,60 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
     };
     say!("#{} queued {whose}: {}", task.id, task.title);
     Ok(())
+}
+
+/// Uploads the files of `--attach` for a task or a comment to take.
+async fn attach(client: &Client, paths: &[PathBuf]) -> anyhow::Result<Vec<AttachmentId>> {
+    // Sizes first, so nothing is uploaded when one of them cannot go, and a mistaken video
+    // is not loaded whole.
+    let mut total = 0;
+    for path in paths {
+        let size = std::fs::metadata(path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        if size > MAX_FILE as u64 {
+            bail!(
+                "{} is over the {} MiB an attachment may have",
+                path.display(),
+                MAX_FILE >> 20
+            );
+        }
+        total += size;
+    }
+    if total > MAX_TASK_ATTACHMENTS as u64 {
+        bail!(
+            "a task's attachments take at most {} MiB together",
+            MAX_TASK_ATTACHMENTS >> 20
+        );
+    }
+    let mut attachments = Vec::new();
+    for path in paths {
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        let attachment = client
+            .upload_attachment(name.as_deref(), bytes)
+            .await
+            .with_context(|| format!("attaching {}", path.display()))?;
+        attachments.push(attachment.id);
+    }
+    Ok(attachments)
+}
+
+/// "  17  shot.png, image/png, 120 KiB, /home/me/.local/share/tasket/attachments/17.png".
+fn attachment_line(attachment: &Attachment, files: &Path) -> String {
+    // The type of a file whose sender named none says nothing.
+    let kind = match attachment.mime.as_str() {
+        UNKNOWN_TYPE => String::new(),
+        mime => format!(" {mime},"),
+    };
+    // A page or an agent may have named it: no escape sequence reaches the terminal.
+    format!(
+        "  {}  {},{kind} {} KiB, {}",
+        attachment.id,
+        attachment.label().replace(char::is_control, " "),
+        (attachment.size + 1023) / 1024,
+        files.join(attachment.file_name()).display()
+    )
 }
 
 pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
@@ -155,7 +180,8 @@ pub(crate) async fn ls(client: &Client, ls: Ls) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
+/// `files` is the folder the attachments' files are in.
+pub(crate) async fn show(client: &Client, id: TaskId, files: &Path) -> anyhow::Result<()> {
     let detail = client.task(id).await?;
     let task = &detail.task;
     say!("#{} {}", task.id, task.title);
@@ -199,7 +225,9 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
             );
         }
     }
-    if let Some(result) = &task.result {
+    // A summary filed as a comment stands in the discussion below.
+    let filed = detail.comments.iter().any(|comment| comment.done);
+    if let Some(result) = task.result.as_ref().filter(|_| !filed) {
         let label = if task.reopened() {
             "Earlier result"
         } else {
@@ -207,19 +235,15 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
         };
         say!("\n{label}: {result}");
     }
-    if !detail.attachments.is_empty() {
-        say!("\nImages:");
-        for image in &detail.attachments {
-            say!(
-                "  {}  {}, {} KiB",
-                image.id,
-                image.mime,
-                (image.size + 1023) / 1024
-            );
+    if !detail.attachments.is_empty() || !detail.files.is_empty() {
+        say!("\nAttached:");
+        for attachment in detail.attachments.iter().chain(&detail.files) {
+            say!("{}", attachment_line(attachment, files));
         }
     }
     for comment in &detail.comments {
         let kind = match comment.kind {
+            CommentKind::Note if comment.done => " completed it",
             CommentKind::Note => "",
             CommentKind::Question => " asks",
             CommentKind::Answer => " answers",
@@ -229,12 +253,18 @@ pub(crate) async fn show(client: &Client, id: TaskId) -> anyhow::Result<()> {
             .map(|reply_to| format!(" to c{reply_to}"))
             .unwrap_or_default();
         say!(
-            "\nc{} {}{kind}{to}, {}:\n{}",
+            "\nc{} {}{kind}{to}, {}:",
             comment.id,
             comment.author.name(),
-            ago(comment.created_at),
-            indent(&comment.body)
+            ago(comment.created_at)
         );
+        // A comment may be its attachments alone.
+        if !comment.body.trim().is_empty() {
+            say!("{}", indent(&comment.body));
+        }
+        for attachment in &comment.attachments {
+            say!("{}", attachment_line(attachment, files));
+        }
     }
     Ok(())
 }
@@ -244,6 +274,7 @@ pub(crate) async fn comment(
     id: TaskId,
     reply_to: Option<&str>,
     text: &str,
+    attach_paths: &[PathBuf],
 ) -> anyhow::Result<()> {
     let reply_to = reply_to
         .map(|given| {
@@ -251,6 +282,7 @@ pub(crate) async fn comment(
                 .with_context(|| format!("{given:?} is no comment id; c31 is"))
         })
         .transpose()?;
+    let attachments = attach(client, attach_paths).await?;
     let detail = client
         .comment(
             id,
@@ -262,6 +294,7 @@ pub(crate) async fn comment(
                 reply_to,
                 page: None,
                 element: None,
+                attachments,
             },
         )
         .await?;

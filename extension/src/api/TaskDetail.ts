@@ -4,6 +4,16 @@ import type { Comment } from "./Comment";
 import type { Task } from "./Task";
 
 /**
- * A task with its discussion, oldest comment first, and its images.
+ * A task with its discussion, oldest comment first, and what is attached to the task
+ * itself. Each comment carries its own attachments.
  */
-export type TaskDetail = { task: Task, comments: Array<Comment>, attachments: Array<Attachment>, };
+export type TaskDetail = { task: Task, comments: Array<Comment>, 
+/**
+ * The task's own images, and nothing else: a client from before other files could be
+ * attached reads every entry's type as an image's.
+ */
+attachments: Array<Attachment>, 
+/**
+ * The task's own attachments that are no images.
+ */
+files: Array<Attachment>, };

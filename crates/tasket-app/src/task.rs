@@ -117,12 +117,13 @@ impl State {
                         )
                     })
                     .collect();
-                // The newest of the agents' comments are the ones not seen yet.
+                // The newest of the agents' comments are the ones not seen yet. A summary
+                // is none of them: the server does not count it.
                 self.fresh = detail
                     .comments
                     .iter()
                     .rev()
-                    .filter(|comment| !comment.author.is_user())
+                    .filter(|comment| !comment.author.is_user() && !comment.done)
                     .take(detail.task.new_comments as usize)
                     .map(|comment| comment.id)
                     .collect();
@@ -334,6 +335,9 @@ impl State {
         if let Some(shots) = self.shots(t) {
             opening = opening.push(shots);
         }
+        if let Some(files) = chat::attached(t, &detail.files) {
+            opening = opening.push(files);
+        }
         let filed = match task.kind {
             TaskKind::Task => "Filed",
             TaskKind::Question => "Asked",
@@ -386,6 +390,9 @@ impl State {
             .push(space().height(4));
         if let Some(done_when) = &task.done_when {
             story = story.push(fact(t, "Done when", done_when));
+        }
+        if let Some(files) = chat::attached(t, &detail.files) {
+            story = story.push(files);
         }
         let shots = self.shots(t);
         let captured = captured(t, detail);
@@ -591,6 +598,7 @@ fn comment(body: String, reply_to: Option<CommentId>) -> NewComment {
         reply_to,
         page: None,
         element: None,
+        attachments: Vec::new(),
     }
 }
 

@@ -262,9 +262,11 @@ test("the toolbar panel lists the page's open tasks and the side panel every tas
   await words.fill("Revert the change.");
   await panel.keyboard.press("Control+Enter");
   await expect(panel.getByText("reopened", { exact: true })).toBeVisible();
-  // The result stays in the chat, with a line where the comment reopened the task.
-  await expect(panel.getByRole("heading", { name: "Earlier result" })).toBeVisible();
-  await expect(panel.locator(".chat .result")).toContainText("Made it green");
+  // The summary stays in the chat as its agent's message, with a line where the comment
+  // reopened the task.
+  const summary = panel.locator(".chat .said", { hasText: "Made it green" });
+  await expect(summary.locator(".what")).toHaveText("done");
+  await expect(panel.locator(".chat .result")).toHaveCount(0);
   await expect(panel.locator(".mark")).toHaveText("Reopened by your comment");
   await expect(panel.locator(".chat > :last-child")).toContainText("Revert the change.");
   const reopened = (await api("GET", `/tasks/${done.id}`)).task;

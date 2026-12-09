@@ -79,19 +79,20 @@ impl Store {
 pub(crate) fn waiting(conn: &Connection, agent: AgentId) -> Result<Vec<News>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COMMENT_COLUMNS}, t.title, t.kind FROM comments c JOIN tasks t ON t.id = c.task \
-         WHERE t.assignee = ?1 AND c.author_name IS NULL AND c.id > t.handed_comment \
+         WHERE t.assignee = ?1 AND c.author_name IS NULL AND c.done = 0 \
+         AND c.id > t.handed_comment \
          AND (t.status = 'in_progress' OR t.kind = 'question' \
               OR (t.claimed_at IS NOT NULL AND c.created_at <= t.finished_at)) \
          ORDER BY c.id"
     ))?;
-    let news = stmt
+    let mut news: Vec<News> = stmt
         .query_map([agent], |row| {
             let comment = rows::comment(row)?;
-            let kind: String = row.get(10)?;
+            let kind: String = row.get(11)?;
             Ok(News {
                 task: TaskBrief {
                     id: comment.task,
-                    title: row.get(9)?,
+                    title: row.get(10)?,
                 },
                 answers_question: kind == TaskKind::Question.as_str()
                     && comment.kind == CommentKind::Answer,
@@ -99,6 +100,9 @@ pub(crate) fn waiting(conn: &Connection, agent: AgentId) -> Result<Vec<News>> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    for piece in &mut news {
+        rows::with_attachments(conn, &mut piece.comment)?;
+    }
     Ok(news)
 }
 
@@ -230,7 +234,7 @@ fn unseen(conn: &Connection) -> Result<Vec<Task>> {
     let mut stmt = conn.prepare(&format!(
         "{TASK_SELECT} WHERE t.status != 'blocked' AND EXISTS (\
              SELECT 1 FROM comments c WHERE c.task = t.id AND c.id > t.seen_comment \
-             AND c.author_name IS NOT NULL) \
+             AND c.author_name IS NOT NULL AND c.done = 0) \
          ORDER BY (SELECT MAX(id) FROM comments WHERE task = t.id) DESC"
     ))?;
     let tasks = stmt

@@ -1,28 +1,32 @@
-//! Images on tasks. The server keeps their files; the store keeps what they are and which
-//! task has each.
+//! Files on tasks and their comments. The server keeps the files; the store keeps what
+//! they are and what has each.
 
 use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use tasket_types::{
-    Attachment, AttachmentId, ImageType, MAX_TASK_IMAGE_BYTES, MAX_TASK_IMAGES, Millis, TaskId,
-};
+use tasket_types::{Attachment, AttachmentId, CommentId, MAX_TASK_ATTACHMENTS, Millis, TaskId};
 
 use crate::rows::{self, ATTACHMENT_COLUMNS};
 use crate::{CoreError, Result, Store, now};
 
-/// How long an upload waits for a task to take it.
+/// How long an upload waits for a task or a comment to take it.
 const UNCLAIMED_FOR: Millis = 24 * 60 * 60 * 1000;
 
 impl Store {
-    /// Records an upload, which no task has yet.
-    pub fn add_attachment(&mut self, mime: ImageType, size: i64) -> Result<Attachment> {
+    /// Records an upload, which nothing has taken yet. `mime` is an image's type only when
+    /// the bytes are that image (`tasket_types::file_type` for any other file).
+    pub fn add_attachment(
+        &mut self,
+        mime: &str,
+        name: Option<&str>,
+        size: i64,
+    ) -> Result<Attachment> {
         Ok(self.conn.query_row(
             &format!(
-                "INSERT INTO attachments (mime, size, created_at) VALUES (?1, ?2, ?3) \
+                "INSERT INTO attachments (mime, name, size, created_at) VALUES (?1, ?2, ?3, ?4) \
                  RETURNING {ATTACHMENT_COLUMNS}"
             ),
-            params![mime.as_str(), size, now()],
+            params![mime, name, size, now()],
             rows::attachment,
         )?)
     }
@@ -39,22 +43,24 @@ impl Store {
     }
 }
 
-/// Gives the uploads to a new task.
-pub(crate) fn claim(tx: &Transaction, task: TaskId, ids: &[AttachmentId]) -> Result<()> {
-    let ids: BTreeSet<_> = ids.iter().collect();
-    if ids.len() > MAX_TASK_IMAGES {
-        return Err(CoreError::Invalid(format!(
-            "a task takes at most {MAX_TASK_IMAGES} images"
-        )));
+/// Gives the uploads to a new task, or to a new comment of the task.
+pub(crate) fn claim(
+    tx: &Transaction,
+    task: TaskId,
+    comment: Option<CommentId>,
+    ids: &[AttachmentId],
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
     }
-    for id in ids {
+    for id in ids.iter().collect::<BTreeSet<_>>() {
         let taken = tx.execute(
-            "UPDATE attachments SET task = ?1 WHERE id = ?2 AND task IS NULL",
-            params![task, id],
+            "UPDATE attachments SET task = ?1, comment = ?2 WHERE id = ?3 AND task IS NULL",
+            params![task, comment, id],
         )?;
         if taken == 0 {
             return Err(CoreError::Invalid(format!(
-                "attachment {id} does not exist or is on another task"
+                "attachment {id} does not exist or is taken already"
             )));
         }
     }
@@ -63,10 +69,10 @@ pub(crate) fn claim(tx: &Transaction, task: TaskId, ids: &[AttachmentId]) -> Res
         [task],
         |row| row.get(0),
     )?;
-    if bytes > MAX_TASK_IMAGE_BYTES as i64 {
+    if bytes > MAX_TASK_ATTACHMENTS as i64 {
         return Err(CoreError::Invalid(format!(
-            "a task's images take at most {} MiB together",
-            MAX_TASK_IMAGE_BYTES >> 20
+            "a task's attachments take at most {} MiB together, its comments' included",
+            MAX_TASK_ATTACHMENTS >> 20
         )));
     }
     Ok(())

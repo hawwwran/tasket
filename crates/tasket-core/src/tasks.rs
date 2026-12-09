@@ -80,7 +80,7 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        attachments::claim(&tx, id, &req.attachments)?;
+        attachments::claim(&tx, id, None, &req.attachments)?;
         if let Some(project) = &project {
             projects::note_in(&tx, project, &mut out)?;
         }
@@ -223,9 +223,14 @@ impl Store {
     /// Adds a comment. A question from an agent puts the task on hold; an answer, or
     /// anything the user writes on a task on hold, puts it back at the front of its
     /// agent's queue (plan section 7). A question of its own is done at the user's answer
-    /// instead. Anything the user writes on a done task reopens it, at the front too.
+    /// instead. Anything the user writes on a done task reopens it, at the front too. With
+    /// attachments it may be without words.
     pub fn comment(&mut self, task_id: TaskId, req: &NewComment) -> Result<TaskDetail> {
-        let body = required(&req.body, "comment")?;
+        let body = if req.attachments.is_empty() {
+            required(&req.body, "comment")?
+        } else {
+            req.body.trim()
+        };
         if req.question && req.answer {
             return Err(CoreError::Invalid(
                 "a comment is a question or an answer, not both".into(),
@@ -235,6 +240,9 @@ impl Store {
             return Err(CoreError::Invalid(
                 "questions come from agents; the user's comment answers them".into(),
             ));
+        }
+        if req.question && body.is_empty() {
+            return Err(CoreError::Invalid("a question needs its words".into()));
         }
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
@@ -317,7 +325,9 @@ impl Store {
                 about.as_ref().map(to_json),
             ],
         )?;
-        let comment = rows::get_comment(&tx, tx.last_insert_rowid())?;
+        let comment_id = tx.last_insert_rowid();
+        attachments::claim(&tx, task_id, Some(comment_id), &req.attachments)?;
+        let comment = rows::get_comment(&tx, comment_id)?;
         tx.execute(
             "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
             params![task_id, at],
@@ -338,6 +348,9 @@ impl Store {
         Ok(detail)
     }
 
+    /// Closes the task with a summary, which goes into its discussion as a comment marked
+    /// `done`, with what is attached to it: so each round's summary stays when a reopened
+    /// task is completed again, while `result` holds the last.
     pub fn complete(&mut self, task_id: TaskId, req: &Complete) -> Result<Task> {
         let summary = required(&req.summary, "summary")?;
         let mut out = Vec::new();
@@ -369,6 +382,23 @@ impl Store {
              WHERE id = ?1",
             params![task_id, summary, at],
         )?;
+        let (author_id, author_name) = author(&tx, req.by)?;
+        tx.execute(
+            "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at, \
+             done) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+            params![
+                task_id,
+                author_id,
+                author_name,
+                summary,
+                CommentKind::Note.as_str(),
+                at
+            ],
+        )?;
+        let comment_id = tx.last_insert_rowid();
+        attachments::claim(&tx, task_id, Some(comment_id), &req.attachments)?;
+        let comment = rows::get_comment(&tx, comment_id)?;
+        record(&tx, Change::Comment { comment }, &mut out)?;
         let task = rows::get_task(&tx, task_id)?;
         record(&tx, task_change(&task), &mut out)?;
         if let Some(id) = req.by {

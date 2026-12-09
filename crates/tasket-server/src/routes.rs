@@ -12,10 +12,10 @@ use axum::http::header::ORIGIN;
 use axum::routing::{delete, get, patch, post};
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health, Inbox,
-    InboxQuery, MAX_ATTACHMENT, NewComment, NewProject, NewTask, News, NextRequest, PairCode,
-    PairReply, PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch,
-    ProjectQuery, RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskKind,
-    TaskPatch, TaskQuery, Wake,
+    InboxQuery, MAX_FILE, NewComment, NewProject, NewTask, News, NextRequest, PairCode, PairReply,
+    PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
+    RegisterAgent, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
+    TaskQuery, Wake,
 };
 
 use crate::attachments;
@@ -54,7 +54,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/end", post(agent_end))
         .route(
             "/attachments",
-            post(attachments::upload).layer(DefaultBodyLimit::max(MAX_ATTACHMENT)),
+            post(attachments::upload).layer(DefaultBodyLimit::max(MAX_FILE)),
         )
         .route("/attachments/{id}", get(attachments::download))
         .route("/projects", get(list_projects).post(create_project))

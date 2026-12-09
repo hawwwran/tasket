@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, CommentKind, ImageType, Millis,
-    PairingId, Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, CommentKind, Millis, PairingId,
+    Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -110,6 +110,12 @@ pub struct Comment {
     /// The element a question is about, when not the task's own.
     #[serde(default)]
     pub anchor: Option<Anchor>,
+    /// The summary its author completed the task with. Its kind is `note`, so that a
+    /// client from before summaries were comments reads it as one.
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 /// An element of a page that a question is about.
@@ -157,25 +163,40 @@ pub struct News {
     pub comment: Comment,
 }
 
-/// A task with its discussion, oldest comment first, and its images.
+/// A task with its discussion, oldest comment first, and what is attached to the task
+/// itself. Each comment carries its own attachments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct TaskDetail {
     pub task: Task,
     pub comments: Vec<Comment>,
+    /// The task's own images, and nothing else: a client from before other files could be
+    /// attached reads every entry's type as an image's.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// The task's own attachments that are no images.
+    #[serde(default)]
+    pub files: Vec<Attachment>,
 }
 
-/// An image on a task, such as the screenshot of the element the user picked. It is
-/// uploaded before the task that takes it, so it is in place when an agent reads the task.
+/// A file on a task or on one of its comments, such as the screenshot of the element the
+/// user picked. It is uploaded before what takes it, so it is in place when an agent reads
+/// the task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Attachment {
     pub id: AttachmentId,
-    /// None until a task takes it.
+    /// None until a task or a comment of it takes it.
     pub task: Option<TaskId>,
-    pub mime: ImageType,
+    /// The comment that took it; none for the task's own.
+    #[serde(default)]
+    pub comment: Option<CommentId>,
+    /// The file's name as its sender gave it, for showing.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// An image's type, as its bytes say (`Attachment::image`). For any other file the type
+    /// its sender gave, which is only shown.
+    pub mime: String,
     /// In bytes.
     pub size: i64,
     pub created_at: Millis,

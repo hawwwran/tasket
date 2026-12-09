@@ -131,7 +131,7 @@ pub(crate) fn remove_attachments(dir: &Path, dropped: &[Attachment]) {
 }
 
 fn attachment_path(dir: &Path, of: &Attachment) -> PathBuf {
-    dir.join(format!("{}.{}", of.id, of.mime.extension()))
+    dir.join(of.file_name())
 }
 
 /// Creates the file readable by the user only, replacing any file there.

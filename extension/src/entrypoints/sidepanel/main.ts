@@ -6,6 +6,7 @@
 // element there.
 
 import { browser } from "#imports";
+import type { Attachment } from "@/api/Attachment";
 import type { Author } from "@/api/Author";
 import type { Comment } from "@/api/Comment";
 import type { Inbox } from "@/api/Inbox";
@@ -310,8 +311,9 @@ class TaskView implements View {
   private draw(detail: TaskDetail): void {
     if (view !== this) return;
     const { task, comments } = detail;
-    // The newest of the agents' comments are the ones not seen yet.
-    const theirs = comments.filter((comment) => comment.author.kind !== "user");
+    // The newest of the agents' comments are the ones not seen yet. A summary is none of
+    // them: the server does not count it.
+    const theirs = comments.filter((comment) => comment.author.kind !== "user" && !comment.done);
     const unseen = task.new_comments > 0 ? theirs.slice(-task.new_comments) : [];
     for (const comment of unseen) this.fresh.add(comment.id);
     if (unseen.length > 0 && document.visibilityState === "visible") void this.see();
@@ -396,13 +398,17 @@ class TaskView implements View {
       }
       said.append(shot);
     }
+    // A server from before files sends none.
+    const files = attached(detail.files ?? []);
+    if (files) said.append(files);
     return said.childElementCount > 0 ? said : null;
   }
 
   /**
    * The discussion as a chat (plan, Phase 7b): an agent's messages on the left beside its
-   * tile, the user's on the right, a run from one speaker under one name. The task's
-   * result stands where the task was finished, and a line where a comment reopened it.
+   * tile, the user's on the right, a run from one speaker under one name. Each summary
+   * the task was completed with is its author's message, and a line stands where a comment
+   * reopened it.
    */
   private chat(detail: TaskDetail): HTMLElement {
     const { task, comments } = detail;
@@ -418,11 +424,12 @@ class TaskView implements View {
       if (task.kind === "question") opening.classList.add("asks");
       say(task.created_by, opening);
     }
-    // The task holds only its last summary, and not who wrote it or when, so it stands in
-    // the chat as the task's result, under nobody's name, until `complete` files each
-    // summary as a comment (Phase 7b, step 2).
+    // A task completed before summaries were comments holds only its last one, and not who
+    // wrote it or when: it stands in the chat as the task's result, under nobody's name.
     const label = reopened(task) ? "Earlier result" : "Result";
-    let summary = task.result ? h("div", { className: "result" }, fact(label, task.result)) : null;
+    const filed = comments.some((comment) => comment.done);
+    let summary =
+      task.result && !filed ? h("div", { className: "result" }, fact(label, task.result)) : null;
     const result = (): void => {
       if (!summary) return;
       list.append(summary);
@@ -455,11 +462,16 @@ class TaskView implements View {
     reply.addEventListener("click", () => this.answer(comment.id));
     // A server from before replies sends none.
     const to = comment.reply_to == null ? "" : ` to c${comment.reply_to}`;
-    const what = { question: `question${to}`, answer: `answer${to}`, note: to.trim() }[comment.kind];
+    const note = comment.done ? "done" : to.trim();
+    const what = { question: `question${to}`, answer: `answer${to}`, note }[comment.kind];
+    const body = comment.body.trim();
     const said = h(
       "div",
       { className: comment.kind === "question" ? "said asks" : "said" },
-      h("div", { className: "words lead" }, ...mentions(comment.body.trim(), ids)),
+      comment.done && h("div", { className: "muted small" }, "Done"),
+      // A comment may be its attachments alone.
+      body && h("div", { className: "words lead" }, ...mentions(body, ids)),
+      attached(comment.attachments ?? []),
       h(
         "div",
         { className: "line about" },
@@ -552,6 +564,22 @@ function fact(name: string, said: string): HTMLElement {
     h("h2", {}, name),
     h("p", { className: "words" }, said),
   );
+}
+
+/**
+ * What is attached, a line each with its name and size. Showing the images and downloading
+ * the files comes with the extension's attachments (Phase 7b, step 3).
+ */
+function attached(attachments: Attachment[]): HTMLElement | null {
+  if (attachments.length === 0) return null;
+  const lines = h("div", { className: "attached stack tight" });
+  for (const attachment of attachments) {
+    const kib = Math.ceil(attachment.size / 1024);
+    const size = kib < 1024 ? `${kib} KiB` : `${(attachment.size / (1 << 20)).toFixed(1)} MiB`;
+    const name = attachment.name ?? `attachment ${attachment.id}`;
+    lines.append(h("span", { className: "mono muted small" }, `${name} · ${size}`));
+  }
+  return lines;
 }
 
 /** One message on its speaker's side. The first of a run carries the name, an agent's its tile. */

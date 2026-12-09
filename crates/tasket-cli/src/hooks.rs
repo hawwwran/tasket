@@ -100,13 +100,13 @@ pub(crate) async fn run(
                 .await?;
             let mut handed = String::new();
             if !outcome.news.is_empty() {
-                handed.push_str(&brief::news(&outcome.news));
+                handed.push_str(&brief::news(&outcome.news, &data.attachments()));
             }
             if let Some(task) = &outcome.task {
                 if !handed.is_empty() {
                     handed.push('\n');
                 }
-                handed.push_str(&brief::claimed(task));
+                handed.push_str(&brief::claimed(task, &data.attachments()));
             }
             if !handed.is_empty() {
                 print(&handed_over(from, &handed));

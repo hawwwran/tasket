@@ -13,8 +13,8 @@ use tasket_install::{
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, EXTENSION_ID, Element, Event, ImageType, Page, PairCode, Pairing, Picked, Project,
-    Source, Task, TaskDetail, TaskStatus, Turn,
+    CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Project, Source,
+    Task, TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen, Shortcut};
@@ -147,6 +147,8 @@ pub(crate) fn snapshot() -> Snapshot {
             created_at: now() - 300_000,
             reply_to: None,
             anchor: None,
+            done: false,
+            attachments: Vec::new(),
         }],
     }
 }
@@ -249,14 +251,19 @@ pub(crate) fn detail() -> TaskDetail {
             created_at: now() - 300_000,
             reply_to: None,
             anchor: None,
+            done: false,
+            attachments: Vec::new(),
         }],
         attachments: vec![Attachment {
             id: 7,
             task: Some(14),
-            mime: ImageType::Png,
+            comment: None,
+            name: None,
+            mime: "image/png".into(),
             size: 100,
             created_at: 1,
         }],
+        files: Vec::new(),
     }
 }
 
@@ -1302,6 +1309,8 @@ fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
         created_at: now(),
         reply_to: None,
         anchor: None,
+        done: false,
+        attachments: Vec::new(),
     };
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
         id: 1,
@@ -1426,6 +1435,8 @@ fn a_task_reopened_by_a_comment_keeps_the_earlier_result_and_shows_where_it_was_
         created_at: now(),
         reply_to: None,
         anchor: None,
+        done: false,
+        attachments: Vec::new(),
     };
     changed(&mut app, 3, Change::Comment { comment });
     let mut ui = screen(&app);
@@ -1440,4 +1451,61 @@ fn a_task_reopened_by_a_comment_keeps_the_earlier_result_and_shows_where_it_was_
     }
     drop(ui);
     keep(&app, "lanes-task-reopened");
+}
+
+#[test]
+fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attached() {
+    let mut app = loaded();
+    let mut task = detail().task;
+    task.status = TaskStatus::Done;
+    task.result = Some("Took the dots out".into());
+    task.finished_at = Some(now());
+    let changed = |app: &mut App, id: i64, change: Change| {
+        let event = Event {
+            id,
+            at: now(),
+            change,
+        };
+        let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(event))));
+    };
+    open(&mut app, 14);
+    let summary = Comment {
+        id: 2,
+        task: 14,
+        author: Author::Agent {
+            id: Some(1),
+            name: "Paul".into(),
+        },
+        body: "Took the dots out".into(),
+        kind: CommentKind::Note,
+        created_at: now(),
+        reply_to: None,
+        anchor: None,
+        done: true,
+        attachments: vec![Attachment {
+            id: 9,
+            task: Some(14),
+            comment: Some(2),
+            name: Some("after.png".into()),
+            mime: "image/png".into(),
+            size: 2048,
+            created_at: now(),
+        }],
+    };
+    changed(&mut app, 1, Change::Comment { comment: summary });
+    changed(
+        &mut app,
+        2,
+        Change::Task {
+            task: Box::new(task),
+        },
+    );
+    let mut ui = screen(&app);
+    for text in ["Done", "Took the dots out", "after.png · 2 KiB"] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    // The summary stands once, as the message: not as the task's result under nobody's name.
+    assert!(ui.find("Result").is_err());
+    drop(ui);
+    keep(&app, "lanes-task-done-with-summary");
 }

@@ -78,6 +78,7 @@ fn claims_follow_queue_order_and_never_repeat() {
         let summary = Complete {
             summary: "done".into(),
             by: Some(paul.id),
+            attachments: Vec::new(),
         };
         store.complete(done, &summary).unwrap();
     }
@@ -202,6 +203,7 @@ fn an_answered_question_comes_back_first() {
                 reply_to: None,
                 page: None,
                 element: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -218,6 +220,7 @@ fn an_answered_question_comes_back_first() {
             &Complete {
                 summary: "ok".into(),
                 by: Some(paul.id),
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -233,6 +236,7 @@ fn an_answered_question_comes_back_first() {
                 reply_to: None,
                 page: None,
                 element: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -259,6 +263,7 @@ fn a_question_needs_an_agent() {
                 reply_to: None,
                 page: None,
                 element: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap_err();
@@ -563,6 +568,7 @@ fn a_forgotten_agent_stays_the_author_of_its_words() {
                 reply_to: None,
                 page: None,
                 element: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -614,6 +620,7 @@ fn status_edits_follow_the_rules() {
             &Complete {
                 summary: "fixed".into(),
                 by: Some(paul.id),
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -709,6 +716,7 @@ fn unblocking_by_edit_also_moves_the_task_first() {
                 reply_to: None,
                 page: None,
                 element: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -751,6 +759,7 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
         reply_to: None,
         page: None,
         element: None,
+        attachments: Vec::new(),
     };
     assert!(matches!(
         store.comment(id, &ask).unwrap_err(),
@@ -759,6 +768,7 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
     let done = Complete {
         summary: "x".into(),
         by: Some(ada.id),
+        attachments: Vec::new(),
     };
     assert!(matches!(
         store.complete(id, &done).unwrap_err(),
@@ -771,6 +781,7 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
             &Complete {
                 summary: "x".into(),
                 by: None,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -913,6 +924,7 @@ fn says(body: &str, by: Option<i64>) -> NewComment {
         reply_to: None,
         page: None,
         element: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -1028,6 +1040,7 @@ fn a_comment_made_before_the_agent_finished_still_reaches_it() {
     let done = Complete {
         summary: "done".into(),
         by: Some(paul.id),
+        attachments: Vec::new(),
     };
     store.complete(task, &done).unwrap();
     let stop = store.agent_stop(paul.id, false).unwrap();
@@ -1055,6 +1068,7 @@ fn the_users_comment_reopens_a_done_task_first_in_its_agents_queue() {
     let done = |summary: &str| Complete {
         summary: summary.into(),
         by: Some(paul.id),
+        attachments: Vec::new(),
     };
     store
         .complete(task, &done("Made the button green"))
@@ -1212,6 +1226,7 @@ fn a_question_of_its_own_waits_from_the_start_and_its_answer_is_news() {
     let done = Complete {
         summary: "never mind".into(),
         by: Some(paul.id),
+        attachments: Vec::new(),
     };
     assert!(matches!(
         store.complete(question, &done),
@@ -1426,4 +1441,179 @@ fn a_question_on_a_task_may_name_its_element() {
         store.comment(task, &nowhere),
         Err(CoreError::Invalid(_))
     ));
+}
+
+fn attaching(body: &str, by: Option<i64>, attachments: Vec<i64>) -> NewComment {
+    NewComment {
+        attachments,
+        ..says(body, by)
+    }
+}
+
+#[test]
+fn a_comment_takes_attachments_and_needs_no_words_with_them() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", Some("/w/shop")).agent;
+    let task = add(&mut store, "Fix the header", Some(&paul.name), None);
+    let shot = store.add_attachment("image/png", None, 100).unwrap();
+    let log = store
+        .add_attachment("text/plain", Some("build.log"), 200)
+        .unwrap();
+    assert_eq!((shot.task, shot.comment), (None, None));
+
+    assert!(store.comment(task, &says(" ", None)).is_err());
+    let detail = store
+        .comment(task, &attaching(" ", None, vec![shot.id, log.id]))
+        .unwrap();
+    let comment = &detail.comments[0];
+    assert_eq!(comment.body, "");
+    let attached: Vec<_> = comment.attachments.iter().map(|a| a.id).collect();
+    assert_eq!(attached, [shot.id, log.id]);
+    assert_eq!(comment.attachments[1].name.as_deref(), Some("build.log"));
+    assert_eq!(comment.attachments[1].comment, Some(comment.id));
+    assert_eq!(comment.attachments[1].task, Some(task));
+    // They are the comment's, not the task's own.
+    assert!(detail.attachments.is_empty() && detail.files.is_empty());
+    // The event and the news carry them too.
+    let events = store.take_events();
+    let in_event = events.iter().find_map(|event| match &event.change {
+        Change::Comment { comment } => Some(comment.attachments.len()),
+        _ => None,
+    });
+    assert_eq!(in_event, Some(2));
+    store.claim(paul.id, false, None).unwrap();
+    let more = store.add_attachment("image/png", None, 100).unwrap();
+    store
+        .comment(task, &attaching("And this", None, vec![more.id]))
+        .unwrap();
+    let news = store.take_news(paul.id).unwrap();
+    assert_eq!(news[0].comment.attachments[0].id, more.id);
+
+    // Taken once: neither another comment nor a task gets it again.
+    let again = store.comment(task, &attaching("again", None, vec![shot.id]));
+    assert!(matches!(again, Err(CoreError::Invalid(why)) if why.contains("taken already")));
+    assert_eq!(store.task(task).unwrap().comments.len(), 2);
+    // A question still needs its words.
+    let spare = store.add_attachment("image/png", None, 100).unwrap();
+    let mut asks = attaching("", Some(paul.id), vec![spare.id]);
+    asks.question = true;
+    assert!(store.comment(task, &asks).is_err());
+}
+
+#[test]
+fn a_tasks_own_files_stand_beside_its_images() {
+    let mut store = store();
+    let shot = store.add_attachment("image/webp", None, 100).unwrap();
+    let pdf = store
+        .add_attachment("application/pdf", Some("spec.pdf"), 200)
+        .unwrap();
+    let task = store
+        .create_task(&NewTask {
+            title: None,
+            body: "Build what the spec says".into(),
+            done_when: None,
+            assignee: None,
+            project: None,
+            source: Source::Cli,
+            context: None,
+            attachments: vec![pdf.id, shot.id],
+            by: None,
+            question: false,
+            page: None,
+            element: None,
+        })
+        .unwrap();
+    let detail = store.task(task.id).unwrap();
+    // A client from before files reads `attachments` as images only.
+    assert_eq!(detail.attachments.len(), 1);
+    assert_eq!(detail.attachments[0].id, shot.id);
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(detail.files[0].name.as_deref(), Some("spec.pdf"));
+}
+
+#[test]
+fn a_tasks_attachments_have_a_limit_together() {
+    let mut store = store();
+    let task = add(&mut store, "Fix the header", None, None);
+    let ten = 10 << 20;
+    for _ in 0..5 {
+        let file = store.add_attachment("application/zip", None, ten).unwrap();
+        store
+            .comment(task, &attaching("", None, vec![file.id]))
+            .unwrap();
+    }
+    let one_more = store.add_attachment("text/plain", None, 1).unwrap();
+    let over = store.comment(task, &attaching("", None, vec![one_more.id]));
+    assert!(matches!(over, Err(CoreError::Invalid(why)) if why.contains("50 MiB")));
+    // Refused whole: the comment is not there, and the upload is still free.
+    assert_eq!(store.task(task).unwrap().comments.len(), 5);
+    assert_eq!(store.attachment(one_more.id).unwrap().task, None);
+}
+
+#[test]
+fn completing_files_the_summary_as_a_done_comment() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", Some("/w/shop")).agent;
+    let task = add(&mut store, "Fix the header", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    let shot = store.add_attachment("image/png", None, 100).unwrap();
+    store.take_events();
+    let done = Complete {
+        summary: "Made it sticky".into(),
+        by: Some(paul.id),
+        attachments: vec![shot.id],
+    };
+    let closed = store.complete(task, &done).unwrap();
+    assert_eq!(closed.result.as_deref(), Some("Made it sticky"));
+    // A summary is no comment the user has yet to see.
+    assert_eq!(closed.new_comments, 0);
+    assert!(store.inbox(None).unwrap().unseen.is_empty());
+    let detail = store.task(task).unwrap();
+    let summary = &detail.comments[0];
+    assert!(summary.done);
+    assert_eq!(summary.kind, CommentKind::Note);
+    assert_eq!(summary.body, "Made it sticky");
+    assert_eq!(summary.author.name(), paul.name);
+    assert_eq!(summary.attachments[0].id, shot.id);
+    let changes: Vec<_> = store
+        .take_events()
+        .into_iter()
+        .map(|event| match event.change {
+            Change::Comment { comment } => format!("comment done={}", comment.done),
+            Change::Task { task } => format!("task {}", task.status),
+            _ => "other".into(),
+        })
+        .collect();
+    assert_eq!(changes[..2], ["comment done=true", "task done"]);
+
+    // Reopened and completed again, both rounds' summaries stay in the discussion.
+    store.comment(task, &says("Not on mobile", None)).unwrap();
+    store.claim(paul.id, false, None).unwrap();
+    let again = Complete {
+        summary: "Sticky on mobile too".into(),
+        by: Some(paul.id),
+        attachments: Vec::new(),
+    };
+    let closed = store.complete(task, &again).unwrap();
+    assert_eq!(closed.result.as_deref(), Some("Sticky on mobile too"));
+    let detail = store.task(task).unwrap();
+    let summaries: Vec<_> = detail
+        .comments
+        .iter()
+        .filter(|comment| comment.done)
+        .map(|comment| comment.body.as_str())
+        .collect();
+    assert_eq!(summaries, ["Made it sticky", "Sticky on mobile too"]);
+
+    // The user closing an agent's task with a summary is no news to that agent.
+    let other = add(&mut store, "Another", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    let by_user = Complete {
+        summary: "Did it myself".into(),
+        by: None,
+        attachments: Vec::new(),
+    };
+    store.complete(other, &by_user).unwrap();
+    assert!(store.take_news(paul.id).unwrap().is_empty());
+    assert!(store.task(other).unwrap().comments[0].author.is_user());
 }

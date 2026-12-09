@@ -433,11 +433,18 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn upload(bytes: Vec<u8>) -> Request<Body> {
-    Request::post("/attachments")
+    upload_as("", None, bytes)
+}
+
+/// `query` as it follows the path: `?name=build.log`.
+fn upload_as(query: &str, mime: Option<&str>, bytes: Vec<u8>) -> Request<Body> {
+    let mut builder = Request::post(format!("/attachments{query}"))
         .header("host", HOST)
-        .header("authorization", format!("Bearer {TOKEN}"))
-        .body(Body::from(bytes))
-        .unwrap()
+        .header("authorization", format!("Bearer {TOKEN}"));
+    if let Some(mime) = mime {
+        builder = builder.header("content-type", mime);
+    }
+    builder.body(Body::from(bytes)).unwrap()
 }
 
 #[tokio::test]
@@ -452,16 +459,18 @@ async fn a_task_takes_an_uploaded_image() {
     assert_eq!(image["task"], Value::Null);
     let id = image["id"].as_i64().unwrap();
 
-    let (status, body) = call(&app, upload(b"<svg onload=alert(1)>".to_vec())).await;
-    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_eq!(body["code"], "unsupported_media_type");
-    let too_big = [png.as_slice(), &vec![0; tasket_types::MAX_ATTACHMENT]].concat();
-    let (status, body) = call(&app, upload(too_big)).await;
+    // An image has to fit what an agent can be shown; it does not pass as a file instead.
+    let heavy = [png.as_slice(), &vec![0; tasket_types::MAX_IMAGE]].concat();
+    let (status, body) = call(&app, upload(heavy)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body["code"], "invalid");
+    assert_eq!(body["code"], "image_too_large");
     let (status, body) = call(&app, upload(tall)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["code"], "image_too_large");
+    let too_big = vec![0; tasket_types::MAX_FILE + 1];
+    let (status, body) = call(&app, upload(too_big)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "invalid");
 
     let new_task = || {
         request(
@@ -488,13 +497,14 @@ async fn a_task_takes_an_uploaded_image() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "image/png");
     assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert!(!response.headers().contains_key("content-disposition"));
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(bytes.as_ref(), png.as_slice());
 
     let (status, body) = call(&app, new_task()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
-        body["error"].as_str().unwrap().contains("another task"),
+        body["error"].as_str().unwrap().contains("taken already"),
         "{body}"
     );
     assert_eq!(
@@ -504,46 +514,172 @@ async fn a_task_takes_an_uploaded_image() {
         StatusCode::NOT_FOUND
     );
 
+    // A task takes as many as it is given: only one answer to an agent is limited.
     let mut five = Vec::new();
     for _ in 0..5 {
         five.push(call(&app, upload(png.clone())).await.1["id"].clone());
     }
-    let (status, body) = call(
+    let (status, task) = call(
         &app,
         request(
             Method::POST,
             "/tasks",
-            Some(json!({"body": "Too many", "source": "cli", "attachments": five})),
+            Some(json!({"body": "Five", "source": "cli", "attachments": five})),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        body["error"].as_str().unwrap().contains("at most 4"),
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+}
 
-    let big = [png.as_slice(), &vec![0; 5 << 19]].concat();
-    let mut two = Vec::new();
-    for _ in 0..2 {
-        let (status, body) = call(&app, upload(big.clone())).await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        two.push(body["id"].clone());
+#[tokio::test]
+async fn any_file_is_taken_and_served_as_a_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("attachments");
+    let app = app_at(files.clone());
+    let svg = b"<svg onload=alert(1)>".to_vec();
+    let sent = upload_as("?name=logo.svg", Some("image/svg+xml"), svg.clone());
+    let (status, logo) = call(&app, sent).await;
+    assert_eq!(status, StatusCode::CREATED, "{logo}");
+    assert_eq!(logo["name"], "logo.svg");
+    assert_eq!(logo["mime"], "image/svg+xml");
+    // The name is the last part of a path, and the type is taken without its parameters.
+    let sent = upload_as(
+        "?name=..%2F..%2Fbuild%20v%C3%BDstup.LOG",
+        Some("text/plain; charset=utf-8"),
+        b"ok".to_vec(),
+    );
+    let (_, log) = call(&app, sent).await;
+    assert_eq!(log["name"], "build výstup.LOG");
+    assert_eq!(log["mime"], "text/plain");
+    // What is no image never carries an image's type, whatever its sender says.
+    let sent = upload_as("?name=shot.png", Some("image/png"), b"not a png".to_vec());
+    let (_, fake) = call(&app, sent).await;
+    assert_eq!(fake["mime"], "application/octet-stream");
+    let (_, shot) = call(&app, upload(png(10, 10))).await;
+    let id = |attachment: &Value| attachment["id"].as_i64().unwrap();
+    for (attachment, file) in [
+        (&logo, "svg"),
+        (&log, "log"),
+        (&fake, "bin"),
+        (&shot, "png"),
+    ] {
+        let path = files.join(format!("{}.{file}", id(attachment)));
+        assert!(path.exists(), "{}", path.display());
     }
-    let (status, body) = call(
+
+    let attachments = json!([id(&logo), id(&shot), id(&log)]);
+    let (status, task) = call(
         &app,
         request(
             Method::POST,
             "/tasks",
-            Some(json!({"body": "Too big together", "source": "cli", "attachments": two})),
+            Some(json!({"body": "Use these", "source": "cli", "attachments": attachments})),
         ),
     )
     .await;
+    assert_eq!(status, StatusCode::CREATED, "{task}");
+    let path = format!("/tasks/{}", task["id"]);
+    let (_, detail) = call(&app, request(Method::GET, &path, None)).await;
+    // The images stay where a client from before files looks; the files stand beside.
+    let images = detail["attachments"].as_array().unwrap();
+    assert_eq!(images.len(), 1, "{detail}");
+    assert_eq!(images[0]["id"], shot["id"]);
+    let files: Vec<_> = detail["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(files, ["logo.svg", "build výstup.LOG"]);
+
+    for (attachment, bytes, name) in [
+        (
+            &logo,
+            svg.as_slice(),
+            "attachment; filename*=UTF-8''logo.svg",
+        ),
+        (
+            &log,
+            b"ok".as_slice(),
+            "attachment; filename*=UTF-8''build%20v%C3%BDstup.LOG",
+        ),
+    ] {
+        let path = format!("/attachments/{}", id(attachment));
+        let response = app
+            .clone()
+            .oneshot(request(Method::GET, &path, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers["content-type"], "application/octet-stream");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["content-disposition"], name);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.as_ref(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn comments_and_completions_take_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_at(dir.path().join("attachments"));
+    let (_, task) = call(
+        &app,
+        request(
+            Method::POST,
+            "/tasks",
+            Some(json!({"body": "Fix this", "source": "cli"})),
+        ),
+    )
+    .await;
+    let comments = format!("/tasks/{}/comments", task["id"]);
+    let (status, body) = call(
+        &app,
+        request(Method::POST, &comments, Some(json!({"body": ""}))),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        body["error"].as_str().unwrap().contains("together"),
-        "{body}"
-    );
+
+    let (_, log) = call(&app, upload_as("?name=out.log", None, b"ok".to_vec())).await;
+    let (status, detail) = call(
+        &app,
+        request(
+            Method::POST,
+            &comments,
+            Some(json!({"body": "", "attachments": [log["id"]]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let comment = &detail["comments"][0];
+    assert_eq!(comment["body"], "");
+    assert_eq!(comment["done"], false);
+    assert_eq!(comment["attachments"][0]["name"], "out.log");
+    assert_eq!(comment["attachments"][0]["comment"], comment["id"]);
+
+    let (_, shot) = call(&app, upload(png(10, 10))).await;
+    let (status, done) = call(
+        &app,
+        request(
+            Method::POST,
+            &format!("/tasks/{}/complete", task["id"]),
+            Some(json!({"summary": "Fixed it", "attachments": [shot["id"]]})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["result"], "Fixed it");
+    let path = format!("/tasks/{}", task["id"]);
+    let (_, detail) = call(&app, request(Method::GET, &path, None)).await;
+    let summary = &detail["comments"][1];
+    assert_eq!(summary["body"], "Fixed it");
+    assert_eq!(summary["kind"], "note");
+    assert_eq!(summary["done"], true);
+    assert_eq!(summary["attachments"][0]["id"], shot["id"]);
+    // Neither is the task's own.
+    assert_eq!(detail["attachments"], json!([]));
+    assert_eq!(detail["files"], json!([]));
 }
 
 #[tokio::test]

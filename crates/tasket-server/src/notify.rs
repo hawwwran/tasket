@@ -165,6 +165,8 @@ mod tests {
             created_at: 4,
             reply_to: None,
             anchor: None,
+            done: false,
+            attachments: Vec::new(),
         }
     }
 
@@ -189,6 +191,7 @@ mod tests {
             task: task(TaskStatus::Blocked, None),
             comments: vec![comment(paul, " Which button?\n", CommentKind::Question)],
             attachments: Vec::new(),
+            files: Vec::new(),
         };
         let note = question_note(&detail).unwrap();
         assert_eq!(

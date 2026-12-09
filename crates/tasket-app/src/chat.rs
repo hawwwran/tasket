@@ -1,12 +1,12 @@
 //! A task's discussion as a chat (plan section 12, Phase 7b): an agent speaks from the
 //! left beside its tile, in its colour, the user from the right in an outline. Messages
-//! in a row from one speaker go under one name. The task's result stands where the task
-//! was finished, and a line where the user's comment reopened it.
+//! in a row from one speaker go under one name. Each time the task was completed, the
+//! summary stands as its author's message, and a line where the user's comment reopened it.
 
 use iced::alignment::Horizontal;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Length, border};
-use tasket_types::{AgentId, Author, Comment, CommentId, CommentKind, Task, TaskKind};
+use tasket_types::{AgentId, Attachment, Author, Comment, CommentId, CommentKind, Task, TaskKind};
 
 use crate::app::Message as AppMessage;
 use crate::theme::{self, BOLD, MEDIUM, MONO, T};
@@ -37,7 +37,7 @@ enum Entry<'a> {
         asks: bool,
         words: Element<'a, AppMessage>,
     },
-    /// The agent's summary, of an earlier round while the task is reopened.
+    /// The summary of a task completed before summaries were comments.
     Result(&'static str, &'a str),
     /// A line across the chat.
     Mark(&'static str),
@@ -66,9 +66,11 @@ pub(crate) fn view<'a>(
     } else {
         "Result"
     };
+    // A summary filed as a comment stands in the chat already, as its author's message.
     let mut summary = task
         .result
         .as_deref()
+        .filter(|_| !comments.iter().any(|comment| comment.done))
         .map(|said| Entry::Result(label, said));
     let mut reopened = task.reopened();
     for comment in comments {
@@ -119,9 +121,9 @@ pub(crate) fn view<'a>(
     list.into()
 }
 
-/// The agent's summary of the task. The task holds only its last one, and not who wrote it
-/// or when, so it stands in the chat as the task's result, under nobody's name, until
-/// `complete` files each summary as a comment (Phase 7b, step 2).
+/// The summary of a task completed before `complete` filed it as a comment. The task holds
+/// only that one, and not who wrote it or when, so it stands in the chat as the task's
+/// result, under nobody's name.
 fn result<'a>(t: T, label: &'static str, said: &'a str) -> Element<'a, AppMessage> {
     container(
         column![
@@ -164,6 +166,7 @@ fn said<'a>(
             );
         }
         CommentKind::Answer => about = about.push(muted(t, format!("answer{to}"))),
+        CommentKind::Note if comment.done => about = about.push(muted(t, "done")),
         CommentKind::Note if !to.is_empty() => {
             about = about.push(muted(t, to.trim_start().to_owned()));
         }
@@ -179,13 +182,41 @@ fn said<'a>(
             .style(t.ghost())
             .on_press(on_reply(comment.id)),
     );
+    let mut words = Column::new().spacing(2);
+    if comment.done {
+        words = words.push(text("Done").size(t.size.small).font(MEDIUM).color(t.muted));
+    }
+    // A comment may be its attachments alone.
+    if !comment.body.is_empty() {
+        words = words.push(text(&comment.body).size(t.size.lead).color(t.ink));
+    }
+    if let Some(files) = attached(t, &comment.attachments) {
+        words = words.push(files);
+    }
     // In a narrow pane the line breaks before it is squeezed.
-    column![
-        text(&comment.body).size(t.size.lead).color(t.ink),
-        about.wrap()
-    ]
-    .spacing(2)
-    .into()
+    words.push(about.wrap()).into()
+}
+
+/// What is attached, a line each with its name and size. Showing the images and opening
+/// the files comes with the app's attachments (Phase 7b, step 4).
+pub(crate) fn attached<'a>(t: T, attachments: &[Attachment]) -> Option<Element<'a, AppMessage>> {
+    if attachments.is_empty() {
+        return None;
+    }
+    let mut lines = Column::new().spacing(2);
+    for attachment in attachments {
+        let size = match attachment.size {
+            bytes if bytes < 1 << 20 => format!("{} KiB", (bytes + 1023) / 1024),
+            bytes => format!("{:.1} MiB", bytes as f64 / f64::from(1 << 20)),
+        };
+        lines = lines.push(
+            text(format!("{} · {size}", attachment.label()))
+                .size(t.size.small)
+                .font(MONO)
+                .color(t.muted),
+        );
+    }
+    Some(lines.into())
 }
 
 /// One message on its speaker's side. The `first` of a run carries the name, and an

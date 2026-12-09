@@ -58,7 +58,11 @@ enum Command {
         /// The comment of the task this one answers, as `tasket show` names it: c31.
         #[arg(long, value_name = "COMMENT")]
         reply_to: Option<String>,
-        #[arg(required = true)]
+        /// Attach a file, such as a screenshot or a log. Give it once per file. With one,
+        /// the comment needs no text.
+        #[arg(long, value_name = "FILE")]
+        attach: Vec<PathBuf>,
+        #[arg(required_unless_present = "attach")]
         text: Vec<String>,
     },
     /// List the questions agents wait on you for.
@@ -183,9 +187,15 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
     match command {
         Command::Add(add) => user::add(&client, add).await,
         Command::Ls(ls) => user::ls(&client, ls).await,
-        Command::Show { id } => user::show(&client, id).await,
-        Command::Comment { id, reply_to, text } => {
-            user::comment(&client, id, reply_to.as_deref(), &text.join(" ")).await
+        Command::Show { id } => user::show(&client, id, &data.attachments()).await,
+        Command::Comment {
+            id,
+            reply_to,
+            attach,
+            text,
+        } => {
+            let text = text.join(" ");
+            user::comment(&client, id, reply_to.as_deref(), &text, &attach).await
         }
         Command::Questions => user::questions(&client).await,
         Command::Agents { all } => user::agents(&client, all).await,

@@ -17,7 +17,7 @@ use tasket_types::{
     Claim, Client as AgentClient, Complete, Health, Inbox, InboxQuery, NewComment, NewProject,
     NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch,
     ProjectQuery, RegisterAgent, ServerInfo, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
-    TaskPatch, TaskQuery, Wake,
+    TaskPatch, TaskQuery, UploadQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -130,9 +130,22 @@ impl Client {
         reply(self.request(Method::GET, &["tasks", &id.to_string()])).await
     }
 
-    /// Uploads an image for a task to take. The server tells its type from the bytes.
-    pub async fn upload_attachment(&self, bytes: Vec<u8>) -> Result<Attachment> {
-        reply(self.request(Method::POST, &["attachments"]).body(bytes)).await
+    /// Uploads a file for a task or a comment to take, under the name to show it by. The
+    /// server tells an image from the bytes.
+    pub async fn upload_attachment(
+        &self,
+        name: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<Attachment> {
+        let query = UploadQuery {
+            name: name.map(str::to_owned),
+        };
+        reply(
+            self.request(Method::POST, &["attachments"])
+                .query(&query)
+                .body(bytes),
+        )
+        .await
     }
 
     pub async fn attachment_file(&self, id: AttachmentId) -> Result<Vec<u8>> {
