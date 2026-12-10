@@ -379,7 +379,12 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
         .on_submit(Message::Queue(queue::Message::Add))
         .size(t.size.body)
         .padding([8.0, 11.0])
-        .style(t.field());
+        .style(move |theme, status| {
+            let mut field = t.field()(theme, status);
+            field.border.color = frame.attached.edge(t, Slot::New, field.border.color);
+            field.background = frame.attached.ground(t, Slot::New).into();
+            field
+        });
     let whom = lane_target.is_none().then(|| {
         pick_list(
             target::choices(model)

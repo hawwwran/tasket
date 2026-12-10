@@ -282,7 +282,10 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([5.0, 6.0]).left(18))
-    .style(move |_| theme::outline(t.paper, t.ink, 1.5, 23.0));
+    .style(move |_| {
+        let edge = frame.attached.edge(t, Slot::New, t.ink);
+        theme::outline(frame.attached.ground(t, Slot::New), edge, 1.5, 23.0)
+    });
     match frame.attached.line(t, Slot::New) {
         Some(files) => column![bar, container(files).padding([0.0, 18.0])]
             .spacing(6)

@@ -21,9 +21,9 @@ use crate::app::{App, Message, Screen, Shortcut};
 use crate::host::Host;
 use crate::integrations::Part;
 use crate::link::Signal;
-use crate::model::{Lane, Snapshot};
+use crate::model::{Lane, Show, Snapshot};
 use crate::theme::{self, Layout};
-use crate::{agents, attach, choices, integrations, settings, task};
+use crate::{agents, attach, choices, integrations, queue, settings, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -654,6 +654,55 @@ fn roll_call_sends_a_question_with_points_to_its_task() {
         "{messages:?}"
     );
     keep(&app, "roll-question-with-points");
+}
+
+#[test]
+fn files_dragged_over_the_window_are_told_where_a_drop_puts_them() {
+    let over = |app: &mut App| {
+        let _ = app.update(Message::Hovered(true));
+    };
+    let mut app = loaded();
+    over(&mut app);
+    assert!(screen(&app).find("Drop to attach to the new task").is_ok());
+    keep(&app, "lanes-files-dragged-over");
+    // Leaving the window takes the note down.
+    let _ = app.update(Message::Hovered(false));
+    assert!(screen(&app).find("Drop to attach to the new task").is_err());
+
+    open(&mut app, 14);
+    over(&mut app);
+    assert!(
+        screen(&app)
+            .find("Drop to attach to your reply on #14")
+            .is_ok()
+    );
+    keep(&app, "lanes-files-dragged-over-a-task");
+    // A task that goes while files are over the window takes the drop's place with it.
+    let _ = app.update(Message::Back);
+    assert!(screen(&app).find("Drop to attach to the new task").is_ok());
+    open(&mut app, 14);
+    // So does the drop, whatever becomes of the file.
+    let _ = app.update(Message::Dropped("/nowhere/gone.png".into()));
+    assert!(
+        screen(&app)
+            .find("Drop to attach to your reply on #14")
+            .is_err()
+    );
+
+    let nowhere = "No box on this screen takes files";
+    let mut settings = loaded();
+    let _ = settings.update(Message::Show(Screen::Settings));
+    over(&mut settings);
+    assert!(screen(&settings).find(nowhere).is_ok());
+    // Roll call's Done lists what is closed, without a box for a new task.
+    let mut roll = loaded_in_roll_call();
+    over(&mut roll);
+    assert!(screen(&roll).find("Drop to attach to the new task").is_ok());
+    keep(&roll, "roll-files-dragged-over");
+    let show = queue::Message::Show(Show::Closed);
+    let _ = roll.update(Message::Queue(show));
+    over(&mut roll);
+    assert!(screen(&roll).find(nowhere).is_ok());
 }
 
 #[test]

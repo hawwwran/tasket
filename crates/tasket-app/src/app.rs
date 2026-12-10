@@ -14,7 +14,7 @@ use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, Tas
 use crate::attach::{self, Slot, Waiting};
 use crate::host::Host;
 use crate::link::{self, Signal};
-use crate::model::{Lane, Load, Model, Snapshot};
+use crate::model::{Lane, Load, Model, Show, Snapshot};
 use crate::theme::{self, Appearance, Layout, T};
 use crate::{agents, integrations, lanes, prefs, queue, roll, settings, task, update};
 
@@ -155,6 +155,8 @@ pub(crate) enum Message {
     Attach(attach::Message),
     /// A file was saved where the user said, or why it was not.
     Saved(Result<(), String>),
+    /// Files are dragged over the window, or no longer, which only X11 tells of.
+    Hovered(bool),
     /// A file dropped on the window, which only X11 tells of.
     Dropped(PathBuf),
     /// Ends the app, once Tasket is removed from the computer.
@@ -281,9 +283,12 @@ impl App {
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             system::theme_changes().map(Message::Mode),
             keyboard::listen().filter_map(shortcut),
-            iced::event::listen_with(dropped),
+            iced::event::listen_with(dragged),
             iced::time::every(TICK).map(|_| Message::Tick),
         ];
+        if self.attached.is_hovered() {
+            subscriptions.push(iced::event::listen_with(pointed));
+        }
         // Once Tasket is removed there is no server to wait for.
         if !self.integrations.is_removed() {
             subscriptions.push(link::events(&self.data).map(Message::Stream));
@@ -301,6 +306,18 @@ impl App {
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
+        // A window that closes hears no more of the files that were over it.
+        if matches!(message, Message::WindowClosed) {
+            self.attached.hover_ended();
+        }
+        let task = self.handle(message);
+        // What happens while files are over the window may move where a drop puts them:
+        // a task that is deleted, a list that arrives.
+        self.attached.retarget(self.landing());
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             // A tiling desktop may have given it another size than asked for.
             Message::WindowOpened => match self.window {
@@ -427,17 +444,21 @@ impl App {
                 }
                 Task::none()
             }
-            // To the open task's reply box, else to the box of a new task where the
-            // screen shows it.
+            Message::Hovered(true) => {
+                self.attached.hover(self.landing());
+                Task::none()
+            }
+            Message::Hovered(false) => {
+                self.attached.hover_ended();
+                Task::none()
+            }
             Message::Dropped(file) => {
-                let slot = match &self.task {
-                    Some(task) => Slot::Task(task.id()),
-                    None if self.screen == Screen::Queue => Slot::New,
-                    None => {
-                        let nowhere = "A dropped file goes to an open task or to a new one";
-                        self.problem = Some(format!("{nowhere}: open the queue first."));
-                        return Task::none();
-                    }
+                self.attached.hover_ended();
+                let Some(slot) = self.landing() else {
+                    let nowhere = "No box on this screen takes a dropped file";
+                    let instead = "drop it on an open task, or where a new task is added";
+                    self.problem = Some(format!("{nowhere}: {instead}."));
+                    return Task::none();
                 };
                 if let Err(refused) = self.attached.dropped(slot, file) {
                     self.problem = Some(refused);
@@ -755,6 +776,20 @@ impl App {
         })
     }
 
+    /// The box a dropped file goes under: the open task's reply box, else the box of a
+    /// new task where the screen shows one. Roll call's Done has none, and neither has a
+    /// list or a task that is not there yet.
+    fn landing(&self) -> Option<Slot> {
+        match &self.task {
+            Some(task) => task.is_loaded().then(|| Slot::Task(task.id())),
+            None => {
+                let listed = self.layout == Layout::Lanes || self.queue.filter().show == Show::Open;
+                let shown = self.screen == Screen::Queue && self.model.is_loaded();
+                (shown && listed).then_some(Slot::New)
+            }
+        }
+    }
+
     pub(crate) fn view(&self, _window: window::Id) -> Element<'_, Message> {
         let t = self.tokens();
         if let Some(removed) = self.integrations.removed_view(t) {
@@ -812,6 +847,10 @@ impl App {
                 background: Some(Color { a: 0.55, ..t.paper }.into()),
                 ..container::Style::default()
             })));
+        }
+        if let Some(note) = self.attached.drop_note(t) {
+            // In the middle, clear of the boxes it points to at the window's top and bottom.
+            layers = layers.push(center(note));
         }
         layers.into()
     }
@@ -873,12 +912,24 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     Some(Message::Key(key))
 }
 
-/// Winit tells of dropped files under X11 only, which is why the app runs there when it
-/// can (session module). On Wayland nothing comes, and the box takes files through its
-/// paperclip.
-fn dropped(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+/// Winit tells of files dragged over the window and dropped on it under X11 only, which
+/// is why the app runs there when it can (session module). On Wayland nothing comes, and
+/// the box takes files through its paperclip.
+fn dragged(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
     match event {
+        iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::Hovered(true)),
+        iced::Event::Window(window::Event::FilesHoveredLeft) => Some(Message::Hovered(false)),
         iced::Event::Window(window::Event::FileDropped(file)) => Some(Message::Dropped(file)),
+        _ => None,
+    }
+}
+
+/// Listened to while files are over the window. A drag keeps the pointer to itself, so
+/// a pointer that moves in the window says the drag is over: winit may tell of files
+/// that hover after it told that they left, and of a drop elsewhere it tells nothing.
+fn pointed(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::Hovered(false)),
         _ => None,
     }
 }

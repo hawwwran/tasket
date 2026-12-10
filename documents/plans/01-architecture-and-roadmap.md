@@ -1999,6 +1999,14 @@ theirs on winit 0.30.13 already uses: in a Wayland session that also runs X11 pr
 - The window is then drawn by XWayland: Mutter frames it with its own title bar, and
   where the display is scaled by a fraction it is scaled up as a picture, so softer than
   a Wayland window.
+- While files are dragged over the window, a note in its middle says where a drop puts
+  them ("Drop to attach to the new task", "to your reply on #14"), or that the screen
+  has no box for them, and that box is tinted. winit tells that files are over the
+  window and not where, so the whole window is the place to drop, and the note cannot
+  follow the pointer. Roll call's Done has no box for a new task: a drop there is
+  refused as on the other screens without one. A drag keeps the pointer to itself, so
+  a pointer that moves in the window takes the note down: winit may tell of hovering
+  files after it told that they left.
 - Bringing the window forward stays the close and reopen of section 10: under XWayland
   the new window comes up with the keyboard focus too.
 - Paste of pictures and files is not built: Iced's clipboard reads text only under X11
@@ -2009,8 +2017,9 @@ Tried on 2026-12-10: on a private X display (Xvfb), started with a `WAYLAND_DISP
 that names no display, the app came up as an X11 program, and a drop spoken to it in
 XDND by a small script put the file under the new-task box. In the dev app on the
 GNOME session the window is an X11 one named `com.hawwwran.tasket`, and `tasket open`
-closed and reopened it with the focus. Not tried: a drag from Files by hand, bringing
-the window forward while another program has the focus, and the Flatpak.
+closed and reopened it with the focus, also while a terminal had it. The user dropped
+a file from Files on the dev app, which took it; the note for a drag came after that
+and was tried with the script's drag alone. Not tried: the Flatpak.
 
 **Order**
 

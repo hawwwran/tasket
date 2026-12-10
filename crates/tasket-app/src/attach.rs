@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Row, button, container, row, text};
-use iced::{Alignment, Element, Padding, Task};
+use iced::{Alignment, Color, Element, Padding, Task};
 use tasket_client::Client;
 use tasket_types::paths::in_flatpak;
 use tasket_types::{AttachmentId, MAX_FILE, TaskId};
@@ -38,6 +38,9 @@ pub(crate) struct State {
     waiting: HashMap<Slot, Vec<Waiting>>,
     /// The file dialog is open, and the desktop shows one at a time.
     choosing: bool,
+    /// Files are dragged over the window: the box a drop would put them under, if the
+    /// screen has one for them.
+    over: Option<Option<Slot>>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +132,68 @@ impl State {
         } else {
             Err(refused.join(". "))
         }
+    }
+
+    /// Files dragged over the window would go under `landing`. Where they are over it
+    /// is not known: winit tells only that they are.
+    pub(crate) fn hover(&mut self, landing: Option<Slot>) {
+        self.over = Some(landing);
+    }
+
+    pub(crate) fn is_hovered(&self) -> bool {
+        self.over.is_some()
+    }
+
+    /// While files are over the window: where a drop puts them now.
+    pub(crate) fn retarget(&mut self, landing: Option<Slot>) {
+        if self.over.is_some() {
+            self.over = Some(landing);
+        }
+    }
+
+    /// The files were dropped, or left the window.
+    pub(crate) fn hover_ended(&mut self) {
+        self.over = None;
+    }
+
+    /// The colour of a box's edge: the accent while a drop would put files under it.
+    pub(crate) fn edge(&self, t: T, slot: Slot, usual: Color) -> Color {
+        if self.over == Some(Some(slot)) {
+            t.accent
+        } else {
+            usual
+        }
+    }
+
+    /// The colour a box is filled with: tinted while a drop would put files under it,
+    /// which shows in Roll call too, where the accent is the ink of every edge.
+    pub(crate) fn ground(&self, t: T, slot: Slot) -> Color {
+        if self.over == Some(Some(slot)) {
+            t.accent_tint
+        } else {
+            t.paper
+        }
+    }
+
+    /// Says over the window where a drop goes, while files are dragged over it.
+    pub(crate) fn drop_note<'a>(&self, t: T) -> Option<Element<'a, AppMessage>> {
+        let note = match self.over? {
+            Some(Slot::New) => "Drop to attach to the new task".to_owned(),
+            Some(Slot::Task(id)) => format!("Drop to attach to your reply on #{id}"),
+            None => "No box on this screen takes files".to_owned(),
+        };
+        let (ground, ink) = match self.over? {
+            Some(_) => (t.accent, t.on_accent),
+            None => (t.ink, t.paper),
+        };
+        let note = text(note).size(t.size.body).font(theme::MEDIUM).color(ink);
+        let note = container(note)
+            .padding([10.0, 18.0])
+            .style(move |_| container::Style {
+                shadow: t.shadow(),
+                ..theme::fill(ground, t.panel_radius)
+            });
+        Some(note.into())
     }
 
     pub(crate) fn has(&self, slot: Slot) -> bool {

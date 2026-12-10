@@ -289,6 +289,11 @@ impl State {
         }
     }
 
+    /// Whether the task is read and drawn, with its reply box.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.detail.is_some()
+    }
+
     pub(crate) fn id(&self) -> TaskId {
         self.id
     }
@@ -815,7 +820,10 @@ impl State {
             ),
         )
         .padding(Padding::from([10.0, 10.0]).left(12))
-        .style(move |_| theme::outline(t.paper, edge, width, corners))
+        .style(move |_| {
+            let edge = attached.edge(t, slot, edge);
+            theme::outline(attached.ground(t, slot), edge, width, corners)
+        })
         .into()
     }
 }
