@@ -48,6 +48,35 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.0" date="2026-12-10">
+      <description>
+        <ul>
+          <li>Attach any file to tasks and comments, not only images. Agents can attach screenshots or logs, and <code>tasket comment --attach FILE</code> attaches files from the CLI. A comment can now be just attachments, with no text.</li>
+          <li>In the app, attach files to a task or comment with the paperclip button, which opens the desktop's file chooser.</li>
+          <li>Drag files from the file manager and drop them on the app. While you drag, a note says which box will get the files and that box is highlighted.</li>
+          <li>Paste screenshots and files copied in the file manager into the app's boxes with Ctrl+V.</li>
+          <li>In the browser extension's side panel and picker, attach files by pasting, dropping or choosing them with the paperclip.</li>
+          <li>Pictures in the chat are now shown, not just named. Click an attachment to open it, or use Save as. The app opens pictures, PDFs, text and archives, and shows scripts and programs in their folder instead of opening them. In the side panel, a click downloads the file or opens a picture in a new tab.</li>
+          <li>New "open data folder" button on tasks with attachments, which opens the task's folder of files.</li>
+          <li>Agents can ask a question made of several points, each with options. The app and the side panel show it as a form, with a note field for each point and a button that picks the agent's recommended options. Roll call opens the task for such a question.</li>
+          <li>Delete a task, with its comments and files, from the app or with <code>tasket rm</code>. Both ask before deleting. The browser extension cannot delete tasks.</li>
+          <li>New Settings page in the app, at the foot of the rail in Lanes and as a tab in Roll call. It has the theme (System, Light or Dark) and the layout.</li>
+          <li>Optional setting to delete closed tasks after a number of days. It is off by default, and before you save it tells you how many tasks the new number would delete.</li>
+          <li>Claude Code can read attachments without asking: install adds a permission rule to its settings.json, and uninstall removes it. If the rule cannot be written, install still finishes with a warning, and the app offers Try again.</li>
+          <li>The agent's Tasket name and status line now show in Claude Code's desktop app, VS Code and mobile apps, not only in the terminal.</li>
+          <li>Images of any size are accepted as attachments, so HiDPI screenshots no longer need scaling down first. Images too large to show to an agent directly are given to it as a file path.</li>
+          <li>Attachments are stored in a folder per task under their original names, so they open in the right application. Existing attachments are moved when the server starts.</li>
+          <li>When an agent completes a task, its summary is kept as a comment, so a task that was reopened keeps the summaries and files of every round.</li>
+          <li>Install no longer adds a <code>statusLine</code> entry to Claude Code's settings.json. Upgrading removes the one an earlier version added, unless that would leave a session without a status line.</li>
+          <li>The option to replace another tool's status line has been removed from the CLI and the app.</li>
+          <li>The agent's name appears sooner after a Claude Code session starts.</li>
+          <li>Install no longer fails when Claude Code's settings.json cannot be read.</li>
+          <li>The app now runs through XWayland so that dropped files reach it. Set <code>TASKET_WAYLAND=1</code> to keep it on Wayland, without drag and drop.</li>
+          <li>The Flatpak now uses X11 alongside Wayland and has read-only access to your home folder, both needed for drag and drop. Files dropped from outside your home folder are refused.</li>
+          <li>Opening the server's address in a browser shows a page with Tasket's name and version instead of a JSON error.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-09">
       <description>
         <ul>

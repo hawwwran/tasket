@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3789,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3810,7 +3810,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -3833,7 +3833,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-install"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64",
  "rmcp",
@@ -3858,7 +3858,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "tasket-types"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "directories",
  "schemars",
