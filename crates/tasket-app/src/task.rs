@@ -3,24 +3,28 @@
 //! is for. Lanes shows it as a pane beside the list, where the task opens its own chat;
 //! Roll call as a page with the chat beside it. Both are made of the same parts.
 
+use std::path::PathBuf;
+
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::Binding;
 use iced::widget::{
-    Column, Row, button, column, container, image, markdown, mouse_area, pick_list, row,
-    scrollable, space, text, text_editor, tooltip,
+    Column, Row, button, column, container, image, markdown, pick_list, row, scrollable, space,
+    text, text_editor, tooltip,
 };
-use iced::{Alignment, Element, Length, Padding, Task as Command, border, mouse};
+use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, CommentId, ImageType, MORE_SHOWN,
-    NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus, task_folder,
+    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, ImageType,
+    MORE_SHOWN, NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus, task_folder,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
+use crate::attach::{self, Slot};
 use crate::chat;
 use crate::desktop;
 use crate::link;
 use crate::model::Model;
+use crate::portal;
 use crate::queue;
 use crate::target::{self, Brief, Target};
 use crate::theme::{self, Layout, MONO, T};
@@ -70,6 +74,8 @@ pub(crate) enum Message {
     OpenFolder,
     /// Open an attachment of the task or of a comment in the desktop's app for it.
     OpenFile(AttachmentId),
+    /// Copy an attachment's file to where the user says.
+    SaveFile(AttachmentId),
     /// Ask whether the task is to be deleted, or take the question back.
     AskDelete(bool),
     /// Delete the task for good: the user said they mean it.
@@ -103,7 +109,12 @@ impl State {
         (state, load(data, id))
     }
 
-    pub(crate) fn update(&mut self, message: Message, data: &DataDir) -> Command<AppMessage> {
+    pub(crate) fn update(
+        &mut self,
+        message: Message,
+        data: &DataDir,
+        attached: &attach::State,
+    ) -> Command<AppMessage> {
         if let Message::Detail(task, _) | Message::Image(task, ..) = &message
             && *task != self.id
         {
@@ -112,20 +123,15 @@ impl State {
         match message {
             Message::Detail(_, Ok(detail)) => {
                 self.body = markdown::Content::parse(&detail.task.body);
-                self.images = pictures(&detail)
-                    .map(|attachment| (attachment.id, None))
+                let said = detail.comments.iter().flat_map(said_pictures);
+                let shown: Vec<AttachmentId> = pictures(&detail)
+                    .chain(said)
+                    .map(|attachment| attachment.id)
                     .collect();
-                let mut follow: Vec<_> = pictures(&detail)
-                    .map(|attachment| {
-                        let (data, task, id) = (data.clone(), self.id, attachment.id);
-                        Command::perform(
-                            async move {
-                                let client = link::connect(&data).await?;
-                                client.attachment_file(id).await.map_err(link::text)
-                            },
-                            move |bytes| AppMessage::Task(Message::Image(task, id, bytes)),
-                        )
-                    })
+                self.images = shown.iter().map(|id| (*id, None)).collect();
+                let mut follow: Vec<_> = shown
+                    .into_iter()
+                    .map(|id| fetch(data, self.id, id))
                     .collect();
                 // The newest of the agents' comments are the ones not seen yet. A summary
                 // is none of them: the server does not count it.
@@ -142,7 +148,7 @@ impl State {
                 }
                 self.detail = Some(*detail);
                 for change in std::mem::take(&mut self.early) {
-                    follow.push(self.on_change(&change));
+                    follow.push(self.on_change(&change, data));
                 }
                 if std::mem::take(&mut self.answering) {
                     follow.push(iced::widget::operation::focus(REPLY));
@@ -155,7 +161,11 @@ impl State {
                     slot.1 = Some(image::Handle::from_bytes(bytes));
                 }
             }
-            Message::Image(_, _, Err(err)) => self.error = Some(format!("A screenshot: {err}")),
+            // Not held as a picture any more, it is a line like any file, to open or save.
+            Message::Image(_, id, Err(err)) => {
+                self.images.retain(|(image, _)| *image != id);
+                self.error = Some(format!("A picture: {err}"));
+            }
             Message::Edit(action) => self.reply.perform(action),
             Message::ReplyTo(comment) => {
                 self.reply_to = comment;
@@ -165,7 +175,8 @@ impl State {
             }
             Message::Send => {
                 let body = self.reply.text().trim().to_owned();
-                if body.is_empty() {
+                // A comment may be its files alone.
+                if body.is_empty() && !attached.has(Slot::Task(self.id)) {
                     return Command::none();
                 }
                 self.reply = text_editor::Content::new();
@@ -197,7 +208,7 @@ impl State {
                 // it, in `new/`: the folder of them all shows where.
                 desktop::show_folder(if folder.is_dir() { &folder } else { &files });
             }
-            Message::OpenFile(id) => {
+            Message::OpenFile(id) | Message::SaveFile(id) => {
                 let Some(file) = self
                     .detail
                     .as_ref()
@@ -208,14 +219,17 @@ impl State {
                 let files = data.attachments();
                 let places = [file.path_in(&files), file.waiting_path_in(&files)];
                 let missed = |error: &String| error.ends_with(NO_FILE);
-                match places.iter().find(|place| place.is_file()) {
-                    Some(place) => {
-                        desktop::open_file(place);
-                        // An earlier miss is over; another error stays.
-                        self.error = self.error.take().filter(|error| !missed(error));
-                    }
-                    None => self.error = Some(format!("{}{NO_FILE}", file.label())),
+                let Some(place) = places.into_iter().find(|place| place.is_file()) else {
+                    self.error = Some(format!("{}{NO_FILE}", file.label()));
+                    return Command::none();
+                };
+                let name = file.label();
+                // An earlier miss is over; another error stays.
+                self.error = self.error.take().filter(|error| !missed(error));
+                if matches!(message, Message::SaveFile(_)) {
+                    return save(place, name);
                 }
+                desktop::open_file(&place);
             }
         }
         Command::none()
@@ -275,7 +289,7 @@ impl State {
 
     /// Keeps the open task and its discussion current. An agent's comment that comes in
     /// is seen at once: the discussion is in view.
-    pub(crate) fn on_change(&mut self, change: &Change) -> Command<AppMessage> {
+    pub(crate) fn on_change(&mut self, change: &Change, data: &DataDir) -> Command<AppMessage> {
         let Some(detail) = &mut self.detail else {
             let ours = match change {
                 Change::Task { task } => task.id == self.id,
@@ -302,9 +316,15 @@ impl State {
                     && !detail.comments.iter().any(|known| known.id == comment.id) =>
             {
                 detail.comments.push(comment.clone());
-                if !comment.author.is_user() {
-                    return act(Action::Seen(self.id));
+                let mut follow = Vec::new();
+                for picture in said_pictures(comment) {
+                    self.images.push((picture.id, None));
+                    follow.push(fetch(data, self.id, picture.id));
                 }
+                if !comment.author.is_user() {
+                    follow.push(act(Action::Seen(self.id)));
+                }
+                return Command::batch(follow);
             }
             _ => {}
         }
@@ -317,6 +337,7 @@ impl State {
         &'a self,
         t: T,
         model: &'a Model,
+        attached: &'a attach::State,
         covers: bool,
     ) -> Element<'a, AppMessage> {
         let close = if covers {
@@ -383,10 +404,10 @@ impl State {
                     .style(move |_| theme::fill(t.soft, t.panel_radius)),
             );
         }
-        if let Some(shots) = self.shots(t) {
+        if let Some(shots) = self.shots(t, detail) {
             opening = opening.push(shots);
         }
-        if let Some(files) = chat::attached(t, other_files(detail), open_file) {
+        if let Some(files) = chat::attached(t, other_files(detail), ASKS) {
             opening = opening.push(files);
         }
         let filed = match task.kind {
@@ -404,7 +425,10 @@ impl State {
         // The newest message is in view, as in the side panel.
         let chat = scrollable(container(body).padding([14.0, 20.0])).anchor_bottom();
         page.push(chat.height(Length::Fill))
-            .push(container(self.reply_box(t, task)).padding(Padding::from([0.0, 20.0]).bottom(16)))
+            .push(
+                container(self.reply_box(t, task, attached))
+                    .padding(Padding::from([0.0, 20.0]).bottom(16)),
+            )
             .into()
     }
 
@@ -414,6 +438,7 @@ impl State {
         &'a self,
         t: T,
         model: &'a Model,
+        attached: &'a attach::State,
         wide: bool,
     ) -> Element<'a, AppMessage> {
         let gutter = ui::gutter(t);
@@ -442,10 +467,10 @@ impl State {
         if let Some(done_when) = &task.done_when {
             story = story.push(fact(t, "Done when", done_when));
         }
-        if let Some(files) = chat::attached(t, other_files(detail), open_file) {
+        if let Some(files) = chat::attached(t, other_files(detail), ASKS) {
             story = story.push(files);
         }
-        let shots = self.shots(t);
+        let shots = self.shots(t, detail);
         let captured = captured(t, detail);
         if shots.is_some() || captured.is_some() {
             let mut figure = Row::new().spacing(14);
@@ -491,7 +516,7 @@ impl State {
 
         let talk =
             column![caption(t, "Conversation"), self.chat(t, task, detail, None)].spacing(SPACING);
-        let reply = self.reply_box(t, task);
+        let reply = self.reply_box(t, task, attached);
         if wide {
             row![
                 scrollable(story.padding(Padding::ZERO.right(14).bottom(20))).width(Length::Fill),
@@ -552,30 +577,23 @@ impl State {
         .map(|uri| AppMessage::Task(Message::Link(uri)))
     }
 
-    fn shots<'a>(&'a self, t: T) -> Option<Element<'a, AppMessage>> {
-        if self.images.is_empty() {
-            return None;
-        }
+    /// The task's own pictures. The comments' stand in the chat.
+    fn shots<'a>(&'a self, t: T, detail: &TaskDetail) -> Option<Element<'a, AppMessage>> {
+        let mut own = pictures(detail).peekable();
+        own.peek()?;
         let mut shots = Column::new().spacing(SPACING);
-        for (id, handle) in &self.images {
-            shots = shots.push(match handle {
-                Some(handle) => Element::from(
-                    mouse_area(
-                        container(
-                            image(handle.clone())
-                                .width(Length::Shrink)
-                                .border_radius(t.panel_radius - 1.0),
-                        )
-                        .padding(1)
-                        .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius)),
-                    )
-                    .on_press(open_file(*id))
-                    .interaction(mouse::Interaction::Pointer),
-                ),
-                None => muted(t, "Loading the screenshot...").into(),
-            });
+        let mut unread = Vec::new();
+        for picture in own {
+            match self.images.iter().find(|(id, _)| *id == picture.id) {
+                Some((_, handle)) => {
+                    let open = open_file(picture.id);
+                    shots = shots.push(chat::picture(t, handle.as_ref(), open));
+                }
+                // Its bytes did not come.
+                None => unread.push(picture),
+            }
         }
-        Some(shots.into())
+        Some(shots.push(chat::attached(t, unread, ASKS)).into())
     }
 
     fn chat<'a>(
@@ -585,14 +603,17 @@ impl State {
         detail: &'a TaskDetail,
         opening: Option<Element<'a, AppMessage>>,
     ) -> Element<'a, AppMessage> {
-        let asks = chat::Asks {
-            reply: |comment| AppMessage::Task(Message::ReplyTo(Some(comment))),
-            open: open_file,
-        };
-        chat::view(t, task, &detail.comments, &self.fresh, opening, asks)
+        let (said, fresh) = (&detail.comments, &self.fresh);
+        chat::view(t, task, said, fresh, opening, &self.images, ASKS)
     }
 
-    fn reply_box<'a>(&'a self, t: T, task: &Task) -> Element<'a, AppMessage> {
+    fn reply_box<'a>(
+        &'a self,
+        t: T,
+        task: &Task,
+        attached: &'a attach::State,
+    ) -> Element<'a, AppMessage> {
+        let slot = Slot::Task(self.id);
         let asked = task.status == TaskStatus::Blocked;
         // The user's comment on a done task gives it back to its agent (plan section 7).
         let reopens = task.status == TaskStatus::Done && task.kind == TaskKind::Task;
@@ -642,9 +663,11 @@ impl State {
             );
         }
         container(
-            parts
-                .push(editor)
-                .push(row![hint, space::horizontal(), send].align_y(Alignment::Center)),
+            parts.push(editor).push(attached.line(t, slot)).push(
+                row![attached.clip(t, slot), hint, space::horizontal(), send]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            ),
         )
         .padding(Padding::from([10.0, 10.0]).left(12))
         .style(move |_| theme::outline(t.paper, edge, width, corners))
@@ -891,6 +914,48 @@ fn open_link(uri: &markdown::Uri) {
 
 fn open_file(id: AttachmentId) -> AppMessage {
     AppMessage::Task(Message::OpenFile(id))
+}
+
+const ASKS: chat::Asks = chat::Asks {
+    reply: |comment| AppMessage::Task(Message::ReplyTo(Some(comment))),
+    open: open_file,
+    save: |id| AppMessage::Task(Message::SaveFile(id)),
+};
+
+/// A comment's attachments that the chat draws as pictures.
+fn said_pictures(comment: &Comment) -> impl Iterator<Item = &Attachment> {
+    comment.attachments.iter().filter(|file| drawn(file))
+}
+
+/// Reads a picture's bytes from the server, for the view to draw.
+fn fetch(data: &DataDir, task: TaskId, id: AttachmentId) -> Command<AppMessage> {
+    let data = data.clone();
+    Command::perform(
+        async move {
+            let client = link::connect(&data).await?;
+            client.attachment_file(id).await.map_err(link::text)
+        },
+        move |bytes| AppMessage::Task(Message::Image(task, id, bytes)),
+    )
+}
+
+/// Asks the user where to, and copies the attachment's file there. The dialog does not
+/// hold the app, so what went wrong is said by the app, whatever is open by then.
+fn save(from: PathBuf, name: String) -> Command<AppMessage> {
+    Command::perform(
+        async move {
+            let Some(to) = portal::save_file("Save the attachment", &name).await? else {
+                return Ok(());
+            };
+            let copied = tokio::task::spawn_blocking(move || std::fs::copy(from, to)).await;
+            match copied {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(err)) => Err(format!("Saving {name}: {err}")),
+                Err(err) => Err(format!("Saving {name}: {err}")),
+            }
+        },
+        AppMessage::Saved,
+    )
 }
 
 /// The task's own attachment or a comment's.

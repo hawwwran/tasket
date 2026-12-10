@@ -19,6 +19,23 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen  # noqa: E402
 
 EM = 1000
 STROKE = 88
+
+
+def arc(x, y, radius, start, end, steps=10):
+    """The points of an arc around (x, y), from one angle to another in degrees."""
+    angles = [math.radians(start + (end - start) * step / steps) for step in range(steps + 1)]
+    return [(x + radius * math.cos(angle), y + radius * math.sin(angle)) for angle in angles]
+
+
+def turned(points, degrees):
+    """The points turned around the middle of the icons, (500, 300)."""
+    cos, sin = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [
+        (500 + (x - 500) * cos - (y - 300) * sin, 300 + (x - 500) * sin + (y - 300) * cos)
+        for x, y in points
+    ]
+
+
 # Strokes are drawn around (500, 300): the middle of a capital letter in Roboto.
 ICONS = {
     # name: (code point, polylines)
@@ -38,6 +55,20 @@ ICONS = {
             [(170, 470), (830, 470)],
             [(390, 470), (390, 580), (610, 580), (610, 470)],
             [(250, 470), (300, 20), (700, 20), (750, 470)],
+        ],
+    ),
+    # A paper clip, leaning: the inner strand, round to the middle one, over the top and
+    # down the outer one.
+    "clip": (
+        0xE009,
+        [
+            turned(
+                [(500, 390)]
+                + arc(600, 190, 100, 180, 360)
+                + arc(500, 390, 200, 0, 180)
+                + [(300, 10)],
+                -40,
+            )
         ],
     ),
 }

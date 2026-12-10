@@ -23,7 +23,7 @@ use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::{Lane, Snapshot};
 use crate::theme::{self, Layout};
-use crate::{agents, integrations, settings, task};
+use crate::{agents, attach, integrations, settings, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -1578,14 +1578,24 @@ fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attach
             task: Box::new(task),
         },
     );
+    // The picture is drawn in the chat once its bytes are there, and is no line of text.
+    assert!(screen(&app).find("Loading the picture...").is_ok());
+    let _ = app.update(Message::Task(task::Message::Image(14, 9, Ok(png()))));
     let mut ui = screen(&app);
-    for text in ["Done", "Took the dots out", "after.png · 2 KiB"] {
+    for text in ["Done", "Took the dots out"] {
         assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    for text in ["Loading the picture...", "after.png · 2 KiB"] {
+        assert!(ui.find(text).is_err(), "{text} is on the view");
     }
     // The summary stands once, as the message: not as the task's result under nobody's name.
     assert!(ui.find("Result").is_err());
     drop(ui);
     keep(&app, "lanes-task-done-with-summary");
+    // A picture whose bytes do not come is a line like any file, to open or to save.
+    let unread = task::Message::Image(14, 9, Err("gone".into()));
+    let _ = app.update(Message::Task(unread));
+    assert!(screen(&app).find("after.png · 2 KiB").is_ok());
 }
 
 #[test]
@@ -1663,10 +1673,68 @@ fn a_click_on_an_attachment_opens_its_file() {
                 "{messages:?}"
             );
         }
+        // Each has its Save as, which asks where to before anything is copied.
+        let mut ui = screen(&app);
+        ui.click("Save as").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            matches!(messages[..], [Message::Task(task::Message::SaveFile(_))]),
+            "{messages:?}"
+        );
         // This test's data dir holds no file: the app says so instead of opening nothing.
         let _ = app.update(Message::Task(task::Message::OpenFile(9)));
         let missing = "after.pdf: its file is not in Tasket's folder";
         assert!(screen(&app).find(missing).is_ok());
+    }
+}
+
+#[test]
+fn files_wait_under_their_box_until_it_is_sent() {
+    // The paper clip and the cross of `Tasket-Icons.ttf`.
+    const CLIP: &str = "\u{E009}";
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str, size: usize| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, vec![b'.'; size]).unwrap();
+        path
+    };
+    let (log, shot) = (file("build.log", 900), file("after.png", 300_000));
+    for (mut app, name) in [(loaded(), "lanes"), (loaded_in_roll_call(), "roll")] {
+        // The paper clip of the new-task box asks for files for it.
+        let mut ui = screen(&app);
+        ui.click(CLIP).unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        let choose = attach::Message::Choose(attach::Slot::New);
+        assert!(
+            matches!(&messages[..], [Message::Attach(asked)] if format!("{asked:?}") == format!("{choose:?}")),
+            "{messages:?}"
+        );
+        // Without an open task a dropped file is for the new task.
+        let chosen = attach::Message::Chosen(attach::Slot::New, Ok(vec![log.clone()]));
+        let _ = app.update(Message::Attach(chosen));
+        let _ = app.update(Message::Dropped(shot.clone()));
+        let mut ui = screen(&app);
+        for line in ["build.log · 1 KiB", "after.png · 293 KiB"] {
+            assert!(ui.find(line).is_ok(), "{line} is not under the box");
+        }
+        drop(ui);
+        keep(&app, &format!("{name}-new-task-with-files"));
+        // Taken off again, a file is gone from the line.
+        let _ = app.update(Message::Attach(attach::Message::Off(attach::Slot::New, 0)));
+        let mut ui = screen(&app);
+        assert!(ui.find("build.log · 1 KiB").is_err());
+        assert!(ui.find("after.png · 293 KiB").is_ok());
+        drop(ui);
+
+        // With a task open, its reply box takes what is dropped.
+        open(&mut app, 14);
+        let _ = app.update(Message::Dropped(log.clone()));
+        assert!(screen(&app).find("build.log · 1 KiB").is_ok());
+        keep(&app, &format!("{name}-reply-with-files"));
+        // A file over the limit is not taken, and the app says which.
+        let _ = app.update(Message::Dropped(file("huge.bin", 10 * 1024 * 1024 + 1)));
+        let refused = "Over 10 MiB, which Tasket does not take: huge.bin";
+        assert!(screen(&app).find(refused).is_ok());
     }
 }
 

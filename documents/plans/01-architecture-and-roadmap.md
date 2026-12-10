@@ -7,7 +7,8 @@ install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the id
 working from the browser, is built but for its step 5 and the live half of its spikes.
 Phase 7b, attachments and the discussion as a chat, and Phase 8, picking in Rust desktop
 apps, are planned, in that order; of Phase 7b the chat is built, and attachments in the
-server, for agents, in the CLI and in the extension. Phase 6, extended support, comes after them: the
+server, for agents, in the CLI, in the extension and, through the file chooser, in the
+app. Phase 6, extended support, comes after them: the
 other platforms and browsers, Brave's live test included, Codex's live test and its wake
 through `codex queue`, which is not built yet, and the source locations' live test
 (Phase 5). Facts about Claude Code,
@@ -1949,7 +1950,32 @@ So:
   0.20.0 (through Iced's clipboard) are in `Cargo.lock` already, and are taken at exactly
   those versions so that no third copy comes in. Taking them directly may switch on
   features that pull in more, so the lock is checked against the 14-day rule before
-  anything builds.
+  anything builds. zbus came in so on 2026-12-10, with the features notify-rust takes
+  it with, and the lock gained no package.
+
+The spike's question was answered on 2026-12-10 from Mutter's source (46.2, the version
+on the development machine, `src/wayland/meta-wayland-data-device.c`), without a trial:
+a second data device does not get drops reliably.
+
+- A drag over a window goes to one data device of the program, the first of its devices
+  in Mutter's list (`meta_wayland_drag_grab_set_focus`). Each time the program gains and
+  loses the keyboard focus, Mutter moves its devices between two lists, which reverses
+  their order: of two devices, each gets the drops of every other focus round. The
+  clipboard's device takes no drop, so half the time a drop would be refused.
+- A device made while the program does not have the keyboard focus takes the place of
+  the program's first device in that list (`get_data_device` unlinks the older one),
+  which then hears of no clipboard again: made at the wrong moment, the second device
+  would end the pasting of text in the whole app.
+- The clipboard's content is announced to every device of the program that has the
+  focus (`meta_wayland_data_device_sync_focus`), so pasting alone could work with a
+  second device made while the window has the focus.
+
+So paste and drop on Wayland wait for the user's decision what the app's boxes promise.
+The ways on the table: the app's own clipboard in place of Iced's on Wayland, one data
+device for text, images, files and drops, with Iced's `window_clipboard` replaced through
+`[patch.crates-io]`; or pasting through a second device and no drop on Wayland; or the
+paperclip alone. Until then the app's boxes take files through the paperclip, and a drop
+under X11, where winit tells of it.
 
 **Order**
 
@@ -1977,6 +2003,12 @@ So:
    Mutter may hand a drop to one data device of a program only. If it does not, the user
    decides what the app's boxes promise. Then the file chooser, paste and drop; the
    attached line under each box; attachments in the chat, files with Open and Save as.
+   Built on 2026-12-10: the file chooser behind a paperclip in the new-task box, the
+   reply box and Roll call's answer box, the line of waiting files under each, a comment
+   that is its files alone, the comments' pictures in the chat, Save as, and the drop
+   under X11, which goes to the open task's reply box and else to the new-task box.
+   Mutter does hand a drop to one data device only (above), so paste and drop on Wayland
+   are not built and wait for the user. The file dialogs were not tried by hand yet.
 
 Each step comes with its tests. The e2e tests paste, drop and choose files through
 Playwright; in the app, view tests cover what is drawn, and paste, drop and the portals

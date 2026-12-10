@@ -13,6 +13,7 @@ use tasket_types::{Agent, Task, TaskId, TaskStatus, Turn};
 
 use crate::agents;
 use crate::app::{Frame, Link, Message, Screen};
+use crate::attach::Slot;
 use crate::integrations::Standing;
 use crate::model::{Flag, Group, Lane, Model, Owner, Show};
 use crate::queue::{self, QUICK_ADD};
@@ -67,11 +68,11 @@ pub(crate) fn view<'a>(
                 row![
                     container(list(frame, frame.width - RAIL - pane)).width(Length::Fill),
                     ui::vrule(t),
-                    container(task.pane(t, frame.model, false)).width(pane),
+                    container(task.pane(t, frame.model, frame.attached, false)).width(pane),
                 ]
                 .into()
             }
-            Some(task) => task.pane(t, frame.model, true),
+            Some(task) => task.pane(t, frame.model, frame.attached, true),
             None => list(frame, frame.width - RAIL),
         }
     };
@@ -398,25 +399,30 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
         .padding(ui::button_padding(t, false))
         .style(t.primary())
         .on_press(Message::Queue(queue::Message::Add));
+    let clip = frame.attached.clip(t, Slot::New);
     let add: Element<'a, Message> = match whom {
         // Beside an open task the three do not fit in a line: the task's text keeps a
         // line of its own.
         Some(whom) if width < ADD_IN_A_LINE => column![
             draft,
-            row![whom.width(Length::Fill), queue_it]
+            row![whom.width(Length::Fill), clip, queue_it]
                 .spacing(SPACING)
                 .align_y(Alignment::Center)
         ]
         .spacing(SPACING)
         .into(),
-        Some(whom) => row![draft, whom, queue_it]
+        Some(whom) => row![draft, whom, clip, queue_it]
             .spacing(SPACING)
             .align_y(Alignment::Center)
             .into(),
-        None => row![draft, queue_it]
+        None => row![draft, clip, queue_it]
             .spacing(SPACING)
             .align_y(Alignment::Center)
             .into(),
+    };
+    let add: Element<'a, Message> = match frame.attached.line(t, Slot::New) {
+        Some(files) => column![add, files].spacing(6).into(),
+        None => add,
     };
 
     let (name, about): (String, Option<String>) = match &filter.lane {

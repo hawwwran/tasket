@@ -3739,6 +3739,7 @@ name = "tasket-app"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "iced",
  "iced_test",
  "image",
@@ -3749,6 +3750,7 @@ dependencies = [
  "tasket-types",
  "tempfile",
  "tokio",
+ "zbus 6.3.0",
 ]
 
 [[package]]

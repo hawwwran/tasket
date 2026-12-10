@@ -4,6 +4,7 @@
 
 mod agents;
 mod app;
+mod attach;
 mod chat;
 mod desktop;
 mod host;
@@ -11,6 +12,7 @@ mod integrations;
 mod lanes;
 mod link;
 mod model;
+mod portal;
 mod prefs;
 mod queue;
 mod roll;

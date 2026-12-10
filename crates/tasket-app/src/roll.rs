@@ -12,6 +12,7 @@ use iced::{Alignment, Element, Length, Padding, border};
 use tasket_types::{Agent, Task, TaskId, TaskKind, TaskStatus, Turn};
 
 use crate::app::{Frame, Link, Message, Screen};
+use crate::attach::Slot;
 use crate::integrations::Standing;
 use crate::lanes::layout_switch;
 use crate::model::{Filter, Flag, Owner, Show};
@@ -51,7 +52,7 @@ pub(crate) fn view<'a>(
             .padding([8.0, ui::gutter(t)])
             .into()
     } else if let Some(task) = frame.task {
-        task.page(t, frame.model, wide)
+        task.page(t, frame.model, frame.attached, wide)
     } else if frame.screen == Screen::Agents {
         frame.agents.view(t, frame.model)
     } else if frame.queue.filter().show == Show::Closed {
@@ -249,7 +250,7 @@ fn roll<'a>(frame: Frame<'a>, wide: bool) -> Element<'a, Message> {
 fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
     let t = frame.t;
     let choices: Vec<Whom> = target::choices(frame.model).into_iter().map(Whom).collect();
-    container(
+    let bar = container(
         row![
             ui::body(t, "Ask").size(15),
             pick_list(
@@ -271,6 +272,7 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
                 .size(15)
                 .padding(0)
                 .style(t.bare_field()),
+            frame.attached.clip(t, Slot::New),
             button(ui::label(t, "Queue it"))
                 .padding(ui::button_padding(t, false))
                 .style(t.primary())
@@ -280,8 +282,13 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     )
     .padding(Padding::from([5.0, 6.0]).left(18))
-    .style(move |_| theme::outline(t.paper, t.ink, 1.5, 23.0))
-    .into()
+    .style(move |_| theme::outline(t.paper, t.ink, 1.5, 23.0));
+    match frame.attached.line(t, Slot::New) {
+        Some(files) => column![bar, container(files).padding([0.0, 18.0])]
+            .spacing(6)
+            .into(),
+        None => bar.into(),
+    }
 }
 
 /// Who a new task is for, as the ask bar's sentence names them.
@@ -502,6 +509,7 @@ fn asked<'a>(frame: Frame<'a>, agent: &'a Agent, task: &'a Task) -> Element<'a, 
                     .size(15)
                     .padding(0)
                     .style(t.bare_field()),
+                frame.attached.clip(t, Slot::Task(id)),
                 button(ui::small_label(t, "Answer"))
                     .padding(ui::button_padding(t, true))
                     .style(t.primary())
@@ -518,6 +526,7 @@ fn asked<'a>(frame: Frame<'a>, agent: &'a Agent, task: &'a Task) -> Element<'a, 
             border::radius(14).bottom_right(4)
         )),
     ]
+    .push(frame.attached.line(t, Slot::Task(id)))
     .spacing(7)
     .max_width(720)
     .into()

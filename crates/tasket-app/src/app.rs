@@ -1,6 +1,7 @@
 //! The app as Iced's Elm-style program: its state, messages, keyboard and window.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
@@ -10,6 +11,7 @@ use tasket_client::StreamItem;
 use tasket_types::paths::DataDir;
 use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, TaskPatch};
 
+use crate::attach::{self, Slot, Waiting};
 use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Lane, Load, Model, Snapshot};
@@ -40,6 +42,8 @@ pub(crate) struct App {
     /// Replies typed on a task and not sent: kept while the user is elsewhere, and typed
     /// where Roll call shows a question.
     drafts: HashMap<TaskId, String>,
+    /// The files that wait under the boxes.
+    attached: attach::State,
     connection: Connection,
     /// The last request that failed, until one succeeds.
     problem: Option<String>,
@@ -96,6 +100,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) appearance: Appearance,
     pub(crate) task: Option<&'a task::State>,
     pub(crate) drafts: &'a HashMap<TaskId, String>,
+    pub(crate) attached: &'a attach::State,
     /// The last request that failed.
     pub(crate) problem: Option<&'a str>,
 }
@@ -126,8 +131,8 @@ pub(crate) enum Message {
     /// A request went through.
     Done,
     /// A request failed: the error shows at the bottom of the window, and what the user
-    /// typed for it goes back where they typed it.
-    Failed(Action, String),
+    /// typed for it goes back where they typed it, with the files it took along.
+    Failed(Action, Vec<Waiting>, String),
     Key(Shortcut),
     Show(Screen),
     /// Shows a lane of the queue.
@@ -147,6 +152,11 @@ pub(crate) enum Message {
     Integrations(integrations::Message),
     Settings(settings::Message),
     Update(update::Message),
+    Attach(attach::Message),
+    /// A file was saved where the user said, or why it was not.
+    Saved(Result<(), String>),
+    /// A file dropped on the window, which only X11 tells of.
+    Dropped(PathBuf),
     /// Ends the app, once Tasket is removed from the computer.
     Quit,
     /// Ends the app once the requests under way are through: the new build of an update
@@ -154,7 +164,8 @@ pub(crate) enum Message {
     Leave,
 }
 
-/// What the views ask of the server.
+/// What the views ask of the server. A new task and a comment take the files that wait
+/// under their box with them.
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
     Create(Box<NewTask>),
@@ -217,6 +228,7 @@ impl App {
             task: None,
             connection: Connection::Connecting,
             drafts: HashMap::new(),
+            attached: attach::State::default(),
             problem: None,
             pending: 0,
             closing: false,
@@ -269,6 +281,7 @@ impl App {
             window::resize_events().map(|(_, size)| Message::Resized(size)),
             system::theme_changes().map(Message::Mode),
             keyboard::listen().filter_map(shortcut),
+            iced::event::listen_with(dropped),
             iced::time::every(TICK).map(|_| Message::Tick),
         ];
         // Once Tasket is removed there is no server to wait for.
@@ -355,12 +368,12 @@ impl App {
                 self.finished()
             }
             // Asked twice, the task went with the first: that is no problem to show.
-            Message::Failed(Action::Delete(id), _) if self.model.task(id).is_none() => {
+            Message::Failed(Action::Delete(id), ..) if self.model.task(id).is_none() => {
                 self.finished()
             }
-            Message::Failed(action, err) => {
+            Message::Failed(action, files, err) => {
                 self.problem = Some(err);
-                self.give_back(action);
+                self.give_back(action, files);
                 self.finished()
             }
             Message::Key(Shortcut::Screen(screen)) | Message::Show(screen) => self.show(screen),
@@ -384,19 +397,65 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SendReply(id) => match self.drafts.remove(&id) {
-                Some(reply) if !reply.trim().is_empty() => {
-                    Task::done(Message::Act(task::answer(id, reply.trim().to_owned())))
+            Message::SendReply(id) => {
+                let reply = self.drafts.remove(&id).unwrap_or_default();
+                // An answer may be its files alone.
+                if reply.trim().is_empty() && !self.attached.has(Slot::Task(id)) {
+                    return Task::none();
                 }
-                _ => Task::none(),
-            },
+                Task::done(Message::Act(task::answer(id, reply.trim().to_owned())))
+            }
+            Message::Attach(message) => {
+                let chosen_for = match &message {
+                    attach::Message::Chosen(Slot::Task(id), _) => Some(*id),
+                    _ => None,
+                };
+                let outcome = self.attached.update(message);
+                // Deleted while the dialog was open: nothing is left to attach to.
+                if let Some(id) = chosen_for.filter(|id| self.model.task(*id).is_none()) {
+                    self.attached.take(Slot::Task(id));
+                }
+                outcome.unwrap_or_else(|refused| {
+                    self.problem = Some(refused);
+                    Task::none()
+                })
+            }
+            Message::Saved(saved) => {
+                if let Err(err) = saved {
+                    self.problem = Some(err);
+                }
+                Task::none()
+            }
+            // To the open task's reply box, else to the box of a new task where the
+            // screen shows it.
+            Message::Dropped(file) => {
+                let slot = match &self.task {
+                    Some(task) => Slot::Task(task.id()),
+                    None if self.screen == Screen::Queue => Slot::New,
+                    None => {
+                        let nowhere = "A dropped file goes to an open task or to a new one";
+                        self.problem = Some(format!("{nowhere}: open the queue first."));
+                        return Task::none();
+                    }
+                };
+                if let Err(refused) = self.attached.add(slot, vec![file]) {
+                    self.problem = Some(refused);
+                }
+                Task::none()
+            }
             Message::Act(action) => {
                 self.pending += 1;
+                // What waits under a box goes with what the box sends.
+                let files = match &action {
+                    Action::Create(_) => self.attached.take(Slot::New),
+                    Action::Comment(id, _) => self.attached.take(Slot::Task(*id)),
+                    _ => Vec::new(),
+                };
                 let data = self.data.clone();
-                let sent = action.clone();
-                Task::perform(run(data, action), move |outcome| match outcome {
+                let sent = (action.clone(), files.clone());
+                Task::perform(run(data, action, files), move |outcome| match outcome {
                     Ok(()) => Message::Done,
-                    Err(err) => Message::Failed(sent, err),
+                    Err(err) => Message::Failed(sent.0, sent.1, err),
                 })
             }
             Message::Queue(message) => {
@@ -425,7 +484,7 @@ impl App {
                 task
             }
             Message::Task(message) => match &mut self.task {
-                Some(task) => task.update(message, &self.data),
+                Some(task) => task.update(message, &self.data, &self.attached),
                 None => Task::none(),
             },
             Message::Update(message) => {
@@ -471,17 +530,26 @@ impl App {
 
     /// What the user typed for a request that failed, back in its field unless they
     /// have typed something new there since.
-    fn give_back(&mut self, action: Action) {
+    fn give_back(&mut self, action: Action, files: Vec<Waiting>) {
         match action {
-            Action::Create(task) => self.queue.give_back(task.body),
-            Action::Comment(id, comment) => match &mut self.task {
-                Some(task) if task.id() == id => task.give_back(comment.body, comment.reply_to),
-                // Deleted meanwhile: nothing is left to say it on.
-                _ if self.model.task(id).is_none() => {}
-                _ => {
-                    self.drafts.entry(id).or_insert(comment.body);
+            Action::Create(task) => {
+                self.queue.give_back(task.body);
+                self.attached.give_back(Slot::New, files);
+            }
+            // Deleted meanwhile: nothing is left to say it on.
+            Action::Comment(id, _) if self.model.task(id).is_none() => {}
+            Action::Comment(id, comment) => {
+                self.attached.give_back(Slot::Task(id), files);
+                match &mut self.task {
+                    Some(task) if task.id() == id => {
+                        task.give_back(comment.body, comment.reply_to);
+                    }
+                    _ if comment.body.is_empty() => {}
+                    _ => {
+                        self.drafts.entry(id).or_insert(comment.body);
+                    }
                 }
-            },
+            }
             Action::PatchAgent(
                 id,
                 AgentPatch {
@@ -519,6 +587,7 @@ impl App {
             self.task = None;
         }
         self.drafts.remove(&id);
+        self.attached.take(Slot::Task(id));
         self.queue.deleted(id);
     }
 
@@ -640,7 +709,7 @@ impl App {
             }
             Signal::Item(StreamItem::Change(event)) => {
                 let seen = match &mut self.task {
-                    Some(task) => task.on_change(&event.change),
+                    Some(task) => task.on_change(&event.change, &self.data),
                     None => Task::none(),
                 };
                 match &event.change {
@@ -710,6 +779,7 @@ impl App {
             appearance: self.appearance,
             task: self.task.as_ref(),
             drafts: &self.drafts,
+            attached: &self.attached,
             problem: self.problem.as_deref(),
         };
         let mut notices = Vec::new();
@@ -800,12 +870,28 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     Some(Message::Key(key))
 }
 
-async fn run(data: DataDir, action: Action) -> Result<(), String> {
+/// Winit tells of dropped files under X11 only. On Wayland nothing comes, and the box
+/// takes files through its paperclip.
+fn dropped(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(window::Event::FileDropped(file)) => Some(Message::Dropped(file)),
+        _ => None,
+    }
+}
+
+/// `files` are uploaded first, for the new task or the comment to take.
+async fn run(data: DataDir, action: Action, files: Vec<Waiting>) -> Result<(), String> {
     let client = link::connect(&data).await?;
     match action {
-        Action::Create(task) => client.create_task(&task).await.map(drop),
+        Action::Create(mut task) => {
+            task.attachments = attach::upload(&client, files).await?;
+            client.create_task(&task).await.map(drop)
+        }
         Action::Patch(id, patch) => client.update_task(id, &patch).await.map(drop),
-        Action::Comment(id, comment) => client.comment(id, &comment).await.map(drop),
+        Action::Comment(id, mut comment) => {
+            comment.attachments = attach::upload(&client, files).await?;
+            client.comment(id, &comment).await.map(drop)
+        }
         Action::Seen(id) => client.seen(id).await.map(drop),
         Action::PatchAgent(id, patch) => client.update_agent(id, &patch).await.map(drop),
         Action::Forget(id) => client.forget_agent(id).await,
@@ -825,6 +911,38 @@ mod tests {
         let _ = app.update(Message::Open(14));
         let detail = Ok(Box::new(detail()));
         let _ = app.update(Message::Task(task::Message::Detail(14, detail)));
+    }
+
+    #[test]
+    fn a_box_sends_its_files_and_gets_them_back_when_that_fails() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("build.log");
+        std::fs::write(&log, "all green\n").unwrap();
+        let mut app = loaded();
+        open(&mut app);
+        let send = || Message::Task(task::Message::Send);
+        // Nothing typed and nothing attached is nothing to send.
+        assert_eq!(app.update(send()).units(), 0);
+        let _ = app.update(Message::Dropped(log));
+        // The file alone is a comment.
+        assert_eq!(app.update(send()).units(), 1);
+        let comment = task::answer(14, String::new());
+        let _ = app.update(Message::Act(comment.clone()));
+        assert!(!app.attached.has(Slot::Task(14)));
+        assert_eq!(app.pending, 1);
+
+        // Sent while the server was away: the file waits under the box again.
+        let mut elsewhere = attach::State::default();
+        elsewhere
+            .add(Slot::New, vec![folder.path().join("build.log")])
+            .unwrap();
+        let files = elsewhere.take(Slot::New);
+        let _ = app.update(Message::Failed(comment, files, "No server".into()));
+        assert!(app.attached.has(Slot::Task(14)));
+        assert_eq!(app.problem.as_deref(), Some("No server"));
+        // A task that is deleted takes its box's files with it.
+        app.deleted(14);
+        assert!(!app.attached.has(Slot::Task(14)));
     }
 
     #[test]

@@ -4,13 +4,14 @@
 //! summary stands as its author's message, and a line where the user's comment reopened it.
 
 use iced::alignment::Horizontal;
-use iced::widget::{Column, button, column, container, row, space, text};
-use iced::{Alignment, Element, Length, border};
+use iced::widget::{Column, button, column, container, image, mouse_area, row, space, text};
+use iced::{Alignment, Element, Length, border, mouse};
 use tasket_types::{
     AgentId, Attachment, AttachmentId, Author, Comment, CommentId, CommentKind, Task, TaskKind,
 };
 
 use crate::app::Message as AppMessage;
+use crate::attach;
 use crate::theme::{self, BOLD, MEDIUM, MONO, T};
 use crate::ui::{self, ago, muted};
 
@@ -45,12 +46,19 @@ enum Entry<'a> {
     Mark(&'static str),
 }
 
-/// What the chat asks for: a reply to a comment, and an attachment opened.
+/// What the chat asks for: a reply to a comment, and an attachment opened or saved
+/// somewhere else.
 #[derive(Clone, Copy)]
 pub(crate) struct Asks {
     pub(crate) reply: fn(CommentId) -> AppMessage,
     pub(crate) open: fn(AttachmentId) -> AppMessage,
+    pub(crate) save: fn(AttachmentId) -> AppMessage,
 }
+
+/// The pictures the task's view holds, by their attachment: `None` while one loads.
+pub(crate) type Pictures = [(AttachmentId, Option<image::Handle>)];
+/// A comment's picture is no taller, so that a screenshot does not push the talk away.
+const PICTURE_HEIGHT: f32 = 220.0;
 
 /// The chat of `task`. `opening` is the task itself, shown as its filer's first message
 /// where no page beside the chat shows it. `fresh` comments are marked as new.
@@ -60,6 +68,7 @@ pub(crate) fn view<'a>(
     comments: &'a [Comment],
     fresh: &[CommentId],
     opening: Option<Element<'a, AppMessage>>,
+    pictures: &'a Pictures,
     asks: Asks,
 ) -> Element<'a, AppMessage> {
     let mut entries = Vec::new();
@@ -93,7 +102,7 @@ pub(crate) fn view<'a>(
         entries.push(Entry::Said {
             speaker: Speaker::of(&comment.author),
             asks: comment.kind == CommentKind::Question,
-            words: said(t, comment, fresh.contains(&comment.id), asks),
+            words: said(t, comment, fresh.contains(&comment.id), pictures, asks),
         });
     }
     entries.extend(summary);
@@ -148,7 +157,13 @@ fn result<'a>(t: T, label: &'static str, said: &'a str) -> Element<'a, AppMessag
 }
 
 /// A comment's words over its id, what it is, its age and the way to reply to it.
-fn said<'a>(t: T, comment: &'a Comment, fresh: bool, asks: Asks) -> Element<'a, AppMessage> {
+fn said<'a>(
+    t: T,
+    comment: &'a Comment,
+    fresh: bool,
+    pictures: &'a Pictures,
+    asks: Asks,
+) -> Element<'a, AppMessage> {
     let mut about = row![
         text(format!("c{}", comment.id))
             .size(t.size.small)
@@ -194,36 +209,73 @@ fn said<'a>(t: T, comment: &'a Comment, fresh: bool, asks: Asks) -> Element<'a, 
     if !comment.body.is_empty() {
         words = words.push(text(&comment.body).size(t.size.lead).color(t.ink));
     }
-    if let Some(files) = attached(t, &comment.attachments, asks.open) {
+    // The ones the view holds as pictures are drawn, the others are lines.
+    let drawn = |file: &&Attachment| pictures.iter().any(|(id, _)| *id == file.id);
+    for file in comment.attachments.iter().filter(drawn) {
+        let handle = pictures.iter().find(|(id, _)| *id == file.id);
+        let handle = handle.and_then(|(_, handle)| handle.as_ref());
+        words = words
+            .push(container(picture(t, handle, (asks.open)(file.id))).max_height(PICTURE_HEIGHT));
+    }
+    let others = comment.attachments.iter().filter(|file| !drawn(file));
+    if let Some(files) = attached(t, others, asks) {
         words = words.push(files);
     }
     // In a narrow pane the line breaks before it is squeezed.
     words.push(about.wrap()).into()
 }
 
-/// What is attached, a line each with its name and size: a click opens the file. Showing
-/// the comments' images comes with the app's attachments (Phase 7b, step 4).
+/// A picture of the task or of a comment, which a click opens in the desktop's app.
+pub(crate) fn picture<'a>(
+    t: T,
+    handle: Option<&image::Handle>,
+    on_open: AppMessage,
+) -> Element<'a, AppMessage> {
+    let Some(handle) = handle else {
+        return muted(t, "Loading the picture...").into();
+    };
+    mouse_area(
+        container(
+            image(handle.clone())
+                .width(Length::Shrink)
+                .border_radius(t.panel_radius - 1.0),
+        )
+        .padding(1)
+        .style(move |_| theme::outline(t.soft, t.line, 1.0, t.panel_radius)),
+    )
+    .on_press(on_open)
+    .interaction(mouse::Interaction::Pointer)
+    .into()
+}
+
+/// What is attached and no picture, a line each with its name and size: a click opens
+/// the file, and Save as copies it where the user says.
 pub(crate) fn attached<'a, 'b>(
     t: T,
     attachments: impl IntoIterator<Item = &'b Attachment>,
-    on_open: fn(AttachmentId) -> AppMessage,
+    asks: Asks,
 ) -> Option<Element<'a, AppMessage>> {
     let mut attachments = attachments.into_iter().peekable();
     attachments.peek()?;
     let mut lines = Column::new().spacing(2);
     for attachment in attachments {
-        let size = match attachment.size {
-            bytes if bytes < 1 << 20 => format!("{} KiB", (bytes + 1023) / 1024),
-            bytes => format!("{:.1} MiB", bytes as f64 / f64::from(1 << 20)),
-        };
+        let size = attach::size_text(u64::try_from(attachment.size).unwrap_or_default());
         let line = text(format!("{} · {size}", attachment.label()))
             .size(t.size.small)
             .font(MONO);
         lines = lines.push(
-            button(line)
-                .padding([1.0, 4.0])
-                .style(t.link())
-                .on_press(on_open(attachment.id)),
+            row![
+                button(line)
+                    .padding([1.0, 4.0])
+                    .style(t.link())
+                    .on_press((asks.open)(attachment.id)),
+                button(ui::small_label(t, "Save as").color(t.muted))
+                    .padding([0.0, 4.0])
+                    .style(t.ghost())
+                    .on_press((asks.save)(attachment.id)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         );
     }
     Some(lines.into())
