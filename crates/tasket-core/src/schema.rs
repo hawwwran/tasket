@@ -161,6 +161,12 @@ CREATE TABLE settings (
     value TEXT NOT NULL
 );
 "#,
+    // What a question asks the user to decide, each point with its options, as JSON: a
+    // comment's, or a question task's own.
+    r#"
+ALTER TABLE comments ADD COLUMN points TEXT;
+ALTER TABLE tasks ADD COLUMN points TEXT;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

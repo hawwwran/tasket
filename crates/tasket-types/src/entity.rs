@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, CommentKind, Millis, PairingId,
-    Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
+    Point, Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
 };
 
 /// Who wrote a task or comment.
@@ -69,6 +69,9 @@ pub struct Task {
     /// Agents' comments the user has not seen yet.
     #[serde(default)]
     pub new_comments: u32,
+    /// What a question of its own asks the user to decide, when it lists that.
+    #[serde(default)]
+    pub points: Vec<Point>,
 }
 
 impl Task {
@@ -116,6 +119,9 @@ pub struct Comment {
     pub done: bool,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// What a question asks the user to decide, when it lists that.
+    #[serde(default)]
+    pub points: Vec<Point>,
 }
 
 /// An element of a page that a question is about.
@@ -138,6 +144,9 @@ pub struct Question {
     pub text: String,
     /// The comment that asks it; none for a question of its own.
     pub comment: Option<CommentId>,
+    /// What it asks the user to decide, when it lists that.
+    #[serde(default)]
+    pub points: Vec<Point>,
     pub asked_at: Millis,
     /// The element it is about: the one the question names, else the one its task was
     /// filed on.

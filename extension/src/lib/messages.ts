@@ -5,6 +5,7 @@ import { browser } from "#imports";
 import type { AgentView } from "@/api/AgentView";
 import type { Capture } from "@/api/Capture";
 import type { Inbox } from "@/api/Inbox";
+import type { Pick } from "@/api/Pick";
 import type { Project } from "@/api/Project";
 import type { Task } from "@/api/Task";
 import type { TaskDetail } from "@/api/TaskDetail";
@@ -88,13 +89,19 @@ export type Request =
   /** The questions for the user and the tasks with comments not seen yet. */
   | { type: "inbox" }
   | { type: "task"; id: number }
-  /** With `attachments`, uploads the comment takes, the body may be empty. */
+  /**
+   * With `attachments`, uploads the comment takes, or `picks` on the points of the
+   * question it answers, the body may be empty.
+   */
   | {
       type: "comment";
       task: number;
       body: string;
       replyTo: number | null;
       attachments: number[];
+      picks: Pick[];
+      /** The comment that asks the question the picks are on; none for one of its own. */
+      picksOn: number | null;
     }
   /** The user has the task's discussion in view. */
   | { type: "seen"; task: number }

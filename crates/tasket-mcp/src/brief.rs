@@ -7,7 +7,7 @@ use std::path::Path;
 use tasket_types::{
     AgentView, Anchor, Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Capture, Client,
     CodeLocation, Comment, CommentKind, Element, MAX_TASK_IMAGE_BYTES, MAX_TASK_IMAGES, MORE_SHOWN,
-    News, Size, Task, TaskBrief, TaskDetail, TaskKind, TaskStatus, Turn,
+    News, Size, Task, TaskBrief, TaskDetail, TaskKind, TaskStatus, Turn, points,
 };
 
 /// A task the agent has just claimed: everything it needs to start, and how to finish.
@@ -160,7 +160,7 @@ fn describe(
     if task.body.lines().next().map(str::trim) != Some(task.title.as_str()) {
         let _ = writeln!(text, "Title: {}", task.title);
     }
-    let body = task.body.trim_end();
+    let body = points::with_points(&task.body, &task.points);
     if capture.is_some() {
         // Labelled, as the captured lines that follow are not the user's words.
         let _ = writeln!(
@@ -231,7 +231,12 @@ fn comment_line(comment: &Comment) -> String {
     if let Some(anchor) = &comment.anchor {
         let _ = write!(line, ", about {}", about(anchor));
     }
-    line.push_str(&words(&comment.body));
+    // Under the comment's own line, so that a further line of it, or a point, does not
+    // read as the next comment.
+    line.push_str(&words(&comment.body).replace('\n', "\n  "));
+    for point in points::question_text(&comment.points).lines() {
+        let _ = write!(line, "\n  {point}");
+    }
     line
 }
 
@@ -590,12 +595,15 @@ pub fn holder(task: &Task) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tasket_types::{Agent, Attachment, AutoTake, Comment, Page, Picked, Rect, Source, Turn};
+    use tasket_types::{
+        Agent, Attachment, AutoTake, Choice, Comment, Page, Picked, Point, Rect, Source, Turn,
+    };
 
     use super::*;
 
     fn comment(id: i64, kind: CommentKind, body: &str) -> Comment {
         Comment {
+            points: Vec::new(),
             id,
             task: 14,
             author: Author::Agent {
@@ -619,6 +627,7 @@ mod tests {
     fn detail(body: &str, comments: Vec<Comment>) -> TaskDetail {
         TaskDetail {
             task: Task {
+                points: Vec::new(),
                 id: 14,
                 title: "Fix the header".into(),
                 body: body.into(),
@@ -971,6 +980,7 @@ mod tests {
     #[test]
     fn a_reopened_task_says_it_was_done_and_what_came_since() {
         let comment = Comment {
+            points: Vec::new(),
             id: 3,
             task: 14,
             author: Author::User,
@@ -1035,6 +1045,7 @@ mod tests {
     #[test]
     fn a_returning_task_carries_its_discussion() {
         let question = Comment {
+            points: Vec::new(),
             id: 1,
             task: 14,
             author: Author::Agent {
@@ -1070,6 +1081,26 @@ mod tests {
             "{text}"
         );
 
+        let choice = |text: &str| Choice {
+            text: text.into(),
+            why: None,
+        };
+        let with_points = Comment {
+            points: vec![Point {
+                ask: "Which header".into(),
+                options: vec![choice("The sticky one"), choice("The page's")],
+                recommended: vec![0],
+                many: false,
+            }],
+            body: "One thing first.".into(),
+            ..answer.clone()
+        };
+        assert_eq!(
+            comment_line(&with_points),
+            "c2 user answered to c1: One thing first.\n  1. Which header\n     \
+             a) The sticky one (recommended)\n     b) The page's"
+        );
+
         let about = Comment {
             anchor: Some(Anchor {
                 page: "http://localhost:3000/orders".into(),
@@ -1093,6 +1124,7 @@ mod tests {
             },
             answers_question,
             comment: Comment {
+                points: Vec::new(),
                 id: 31,
                 task: 14,
                 author: Author::User,

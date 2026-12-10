@@ -12,9 +12,9 @@ use tasket_install::{
 };
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Client, CodeLocation, Comment,
-    CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Project, Settings,
-    Source, Task, TaskDetail, TaskStatus, Turn,
+    Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Choice, Client, CodeLocation,
+    Comment, CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Point,
+    Project, Settings, Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Screen, Shortcut};
@@ -23,7 +23,7 @@ use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::{Lane, Snapshot};
 use crate::theme::{self, Layout};
-use crate::{agents, attach, integrations, settings, task};
+use crate::{agents, attach, choices, integrations, settings, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -45,6 +45,7 @@ fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
 
 fn task(id: i64, title: &str, status: TaskStatus, assignee: Option<(i64, &str)>) -> Task {
     Task {
+        points: Vec::new(),
         id,
         title: title.into(),
         body: title.into(),
@@ -136,6 +137,7 @@ pub(crate) fn snapshot() -> Snapshot {
             created_at: 1,
         }],
         questions: vec![Comment {
+            points: Vec::new(),
             id: 9,
             task: 12,
             author: Author::Agent {
@@ -240,6 +242,7 @@ pub(crate) fn detail() -> TaskDetail {
     TaskDetail {
         task,
         comments: vec![Comment {
+            points: Vec::new(),
             id: 1,
             task: 14,
             author: Author::Agent {
@@ -267,6 +270,47 @@ pub(crate) fn detail() -> TaskDetail {
         }],
         files: Vec::new(),
     }
+}
+
+/// The task of `detail`, with a question that lists three points to decide.
+pub(crate) fn detail_with_points() -> TaskDetail {
+    let choice = |text: &str, why: Option<&str>| Choice {
+        text: text.into(),
+        why: why.map(Into::into),
+    };
+    let mut asked = detail();
+    asked.comments[0].body = "Three things before I touch the button.".into();
+    asked.comments[0].points = vec![
+        Point {
+            ask: "Which of the two Save buttons".into(),
+            options: vec![
+                choice(
+                    "The one in the form",
+                    Some("It is the one in your screenshot."),
+                ),
+                choice("The one in the toolbar", None),
+            ],
+            recommended: vec![0],
+            many: false,
+        },
+        Point {
+            ask: "Where else the dots go".into(),
+            options: vec![
+                choice("Checkout", None),
+                choice("Order history", None),
+                choice("Emails", Some("Their templates are in another repository.")),
+            ],
+            recommended: vec![0, 1],
+            many: true,
+        },
+        Point {
+            ask: "The label when saving takes long".into(),
+            options: vec![choice("Saving", None), choice("A spinner alone", None)],
+            recommended: Vec::new(),
+            many: false,
+        },
+    ];
+    asked
 }
 
 /// Writes the screen as `<name>.png` into `$TASKET_APP_SNAPSHOTS`, when that is set.
@@ -298,13 +342,16 @@ fn open_with(app: &mut App, id: i64, detail: TaskDetail) {
 /// Paul asked on #14 after the queue loaded: the events bring the task's new status and
 /// the question.
 fn paul_asks(app: &mut App) {
-    let asked = detail();
+    asks(app, detail());
+}
+
+fn asks(app: &mut App, asked: TaskDetail) {
     for (id, change) in [
         Change::Task {
             task: Box::new(asked.task),
         },
         Change::Comment {
-            comment: asked.comments[0].clone(),
+            comment: Box::new(asked.comments[0].clone()),
         },
     ]
     .into_iter()
@@ -507,6 +554,106 @@ fn roll_call_shows_a_question_where_its_agent_stands_and_takes_the_answer_there(
     let _ = app.update(Message::SendReply(12));
     let mut ui = screen(&app);
     assert!(ui.find("Euro").is_err(), "sent, the field is empty again");
+}
+
+#[test]
+fn a_question_with_points_is_answered_in_a_form() {
+    let form = |message| Message::Task(task::Message::Form(message));
+    for (mut app, name) in [(loaded(), "lanes"), (loaded_in_roll_call(), "roll")] {
+        asks(&mut app, detail_with_points());
+        open_with(&mut app, 14, detail_with_points());
+        let mut ui = screen(&app);
+        for text in [
+            "Three things before I touch the button.",
+            "3 points to decide",
+            "Take the recommended",
+            "Which of the two Save buttons",
+            "It is the one in your screenshot.",
+            "Pick any number",
+            "A spinner alone",
+            "Pick in each point, or answer in words",
+        ] {
+            assert!(ui.find(text).is_ok(), "{text} is not in the form of {name}");
+        }
+        ui.click("The one in the toolbar").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            matches!(
+                messages[..],
+                [Message::Task(task::Message::Form(choices::Message::Pick(
+                    0, 1
+                )))]
+            ),
+            "{messages:?}"
+        );
+        let _ = app.update(form(choices::Message::Pick(0, 1)));
+        // Points left open hold the answer back.
+        assert!(screen(&app).find("2 points left").is_ok());
+        let send = || Message::Task(task::Message::Send);
+        assert_eq!(app.update(send()).units(), 0, "it went with points open");
+
+        let _ = app.update(form(choices::Message::Recommended));
+        let note = "Only while it takes over a second.";
+        let _ = app.update(form(choices::Message::Note(2, note.into())));
+        let mut ui = screen(&app);
+        assert!(ui.find(note).is_ok());
+        assert!(ui.find("Ctrl+Enter sends").is_ok());
+        drop(ui);
+        keep(&app, &format!("{name}-question-form"));
+        assert_eq!(app.update(send()).units(), 1);
+        assert_eq!(app.update(send()).units(), 0, "the picks went twice");
+
+        // Answered, the question lists its points to read, under the answer's words.
+        let mut answered = detail_with_points();
+        answered.task.status = TaskStatus::Queued;
+        let answer = Comment {
+            id: 2,
+            author: Author::User,
+            body: "1. Which of the two Save buttons\n   a) The one in the form".into(),
+            kind: CommentKind::Answer,
+            points: Vec::new(),
+            ..answered.comments[0].clone()
+        };
+        answered.comments.push(answer);
+        let mut app = if name == "lanes" {
+            loaded()
+        } else {
+            loaded_in_roll_call()
+        };
+        open_with(&mut app, 14, answered);
+        let mut ui = screen(&app);
+        assert!(ui.find("3 points to decide").is_err());
+        assert!(ui.find("Where else the dots go").is_ok());
+        drop(ui);
+        keep(&app, &format!("{name}-question-answered"));
+    }
+}
+
+#[test]
+fn roll_call_sends_a_question_with_points_to_its_task() {
+    let mut app = loaded_in_roll_call();
+    let mut asked = detail_with_points().comments.remove(0);
+    (asked.id, asked.task) = (10, 12);
+    let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
+        id: 1,
+        at: now(),
+        change: Change::Comment {
+            comment: Box::new(asked),
+        },
+    }))));
+    let mut ui = screen(&app);
+    assert!(ui.find("Three things before I touch the button.").is_ok());
+    assert!(
+        ui.find("Your answer").is_err(),
+        "points are not answered in a line"
+    );
+    ui.click("Answer 3 points").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Answer(12)]),
+        "{messages:?}"
+    );
+    keep(&app, "roll-question-with-points");
 }
 
 #[test]
@@ -1377,6 +1524,7 @@ fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
     let mut app = loaded();
     let _ = app.update(Message::Open(14));
     let answer = Comment {
+        points: Vec::new(),
         id: 2,
         task: 14,
         author: Author::User,
@@ -1391,7 +1539,9 @@ fn a_comment_that_comes_in_while_the_task_loads_is_kept() {
     let _ = app.update(Message::Stream(Signal::Item(StreamItem::Change(Event {
         id: 1,
         at: now(),
-        change: Change::Comment { comment: answer },
+        change: Change::Comment {
+            comment: Box::new(answer),
+        },
     }))));
     let _ = app.update(Message::Task(task::Message::Detail(
         14,
@@ -1503,6 +1653,7 @@ fn a_task_reopened_by_a_comment_keeps_the_earlier_result_and_shows_where_it_was_
     task.status = TaskStatus::Queued;
     changed(&mut app, 2, of(&task));
     let comment = Comment {
+        points: Vec::new(),
         id: 2,
         task: 14,
         author: Author::User,
@@ -1514,7 +1665,13 @@ fn a_task_reopened_by_a_comment_keeps_the_earlier_result_and_shows_where_it_was_
         done: false,
         attachments: Vec::new(),
     };
-    changed(&mut app, 3, Change::Comment { comment });
+    changed(
+        &mut app,
+        3,
+        Change::Comment {
+            comment: Box::new(comment),
+        },
+    );
     let mut ui = screen(&app);
     for text in [
         "reopened",
@@ -1546,6 +1703,7 @@ fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attach
     };
     open(&mut app, 14);
     let summary = Comment {
+        points: Vec::new(),
         id: 2,
         task: 14,
         author: Author::Agent {
@@ -1570,7 +1728,13 @@ fn a_summary_filed_with_the_completion_is_its_agents_message_with_what_is_attach
             height: None,
         }],
     };
-    changed(&mut app, 1, Change::Comment { comment: summary });
+    changed(
+        &mut app,
+        1,
+        Change::Comment {
+            comment: Box::new(summary),
+        },
+    );
     changed(
         &mut app,
         2,

@@ -495,12 +495,37 @@ fn asked<'a>(frame: Frame<'a>, agent: &'a Agent, task: &'a Task) -> Element<'a, 
         .into(),
         None => muted(t, "Its question is in the task.").into(),
     };
-    let draft = frame.drafts.get(&id).map_or("", String::as_str);
+    let bubble = container(bubble)
+        .padding([10.0, 14.0])
+        .width(Length::Fill)
+        .style(move |_| theme::fill(hue.tint, border::radius(14).top_left(4)));
+    // Points are picked in the task, where there is room for them.
+    let points = frame
+        .model
+        .question(task)
+        .map_or(0, |question| question.points.len());
+    if points > 0 {
+        let label = match points {
+            1 => "Answer 1 point".to_owned(),
+            points => format!("Answer {points} points"),
+        };
+        return column![
+            bubble,
+            button(ui::small_label(t, label))
+                .padding(ui::button_padding(t, true))
+                .style(t.primary())
+                .on_press(Message::Answer(id)),
+        ]
+        .spacing(7)
+        .max_width(720)
+        .into();
+    }
+    let draft = frame
+        .drafts
+        .get(&id)
+        .map_or("", |draft| draft.reply.as_str());
     column![
-        container(bubble)
-            .padding([10.0, 14.0])
-            .width(Length::Fill)
-            .style(move |_| theme::fill(hue.tint, border::radius(14).top_left(4))),
+        bubble,
         container(
             row![
                 text_input("Your answer", draft)

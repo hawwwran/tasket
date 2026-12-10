@@ -93,6 +93,7 @@ impl Target {
             Self::Backlog => (None, None),
         };
         NewTask {
+            points: Vec::new(),
             title: None,
             body,
             done_when: None,

@@ -433,7 +433,7 @@ user's reply, newest last.
 | Table | Fields |
 |---|---|
 | `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps, kind (`task`, or `question` for a question of its own), anchor (JSON: the page and element a question of its own is about), seen_comment and handed_comment (the last comment the user has seen, and the last handed to its agent) |
-| `comments` | id (shown as c31), task, author (user or agent), body, kind (`note`, `question`, `answer`), created, reply_to (an earlier comment of the same task), anchor (JSON: the page and element a question is about, when not the task's own), done (the summary a task was completed with; its kind is `note`) |
+| `comments` | id (shown as c31), task, author (user or agent), body, kind (`note`, `question`, `answer`), created, reply_to (an earlier comment of the same task), anchor (JSON: the page and element a question is about, when not the task's own), done (the summary a task was completed with; its kind is `note`), points (JSON: what a question asks the user to decide, Phase 7c) |
 | `attachments` | id, task (none until a task or a comment of it takes the upload), comment (the comment that took it; none for the task's own), name (as its sender gave it, for showing), mime type (an image's as its bytes say; for any other file the type its sender gave), size, width and height (an image's, in pixels), created; the file is `attachments/<task>/<id>-<name>`, and `attachments/new/<id>-<name>` until it is taken |
 | `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), news_handed (the stops in a row that handed it news), last_seen, created, ended |
 | `processes` | pid, start time, client, current session key: a Claude Code process, so the bridge and `tasket watch` follow `/clear` and `/resume` (Phase 0 results, spike 1) |
@@ -480,6 +480,13 @@ A **question of its own** (Phase 7) belongs to no task: `create` with `question:
 files it as a task of kind `question`, `blocked` from the start, its body being the
 question and its asker the assignee. The user's answer closes it as `done` and reaches the
 agent as news. No agent can close one, and the user can dismiss it unanswered.
+
+A question may list **points** (Phase 7c): what the user is to decide, each with its
+options. They are stored with the question as JSON, a comment's or a question task's own.
+The user's answer then carries **picks**, the options picked and a note per point. The
+server checks them against the points and writes them out as the first words of the
+answer, so the answer stays one text for everyone who reads it; the picks themselves are
+not stored.
 
 ## 8. Interfaces
 
@@ -545,9 +552,9 @@ because every tool costs context in every session.
 | `next` | Claims the next task for the caller, answered questions first; says when there is none or the queue is paused. `user_asked: true` claims despite a pause; `task` claims that one task |
 | `tasks` | Lists tasks (mine, project, status) |
 | `task` | One task with comments and context. Every attachment is listed with the path of its file; images also come as image content, the task's own first and then the comments' newest, up to four and 4 MiB in one answer |
-| `create` | Enqueues a task for itself, another agent by name, or a project. `question: true` asks the user a question of its own, with `page` and `element` when it is about one |
+| `create` | Enqueues a task for itself, another agent by name, or a project. `question: true` asks the user a question of its own, with `page` and `element` when it is about one, and with `points` when it has options to choose from (Phase 7c) |
 | `update` | Title, body, done-when, status (not `blocked`), assignee, position |
-| `comment` | Adds a comment, with `reply_to` when it answers another (`c31`). `question: true` puts the task on hold for the user, with `page` and `element` when it is about an element; `answer: true` records the user's answer and requeues it (section 7). `attachments` adds files by absolute path (Phase 7b) |
+| `comment` | Adds a comment, with `reply_to` when it answers another (`c31`). `question: true` puts the task on hold for the user, with `page` and `element` when it is about an element; `points` lists what the user is to decide, each with its options (Phase 7c); `answer: true` records the user's answer and requeues it (section 7). `attachments` adds files by absolute path (Phase 7b) |
 | `complete` | Marks done with a one-line summary, which is filed as a comment marked `done`; `attachments` adds files that show the result |
 | `agents` | Who is online, with notes |
 
@@ -2023,6 +2030,78 @@ own, or in the release that carries the phase, since a build of this phase does 
 over an installed release (the note that closes Phase 7). A comment that is only an
 attachment, on a done task, reopens it. The agent comments with a screenshot of its
 result, which shows in the chat in the app and the side panel.
+
+### Phase 7c: questions with choices
+
+Asked for by the user on 2026-12-10, with an agent's question that put five rulings in
+one comment, each with options a) and b) and a recommendation, to be answered "1a 2a 3a
+4b 5a" or in words. Such a question is data from here on, so that the user picks in a
+form and still says what the options leave out.
+
+**Asking.** `comment` and `create` with `question: true` take `points`: a list, each
+point with what is asked (`ask`), its `options` (a `text`, and optionally `why`: what
+speaks for it or follows from it; `recommended: true` on the ones the agent would pick)
+and `many: true` where any number of options may be picked. The body stays for what the
+points share. A question without points is prose as before. The MCP instructions and the
+workflow skill say: where you would write "a) ... b) ...", pass points. A question has at
+most 12 points, a point 2 to 8 options; over REST a point names its recommended options
+by their place.
+
+**Answering.** The user's comment takes `picks`: per point the options picked, by place,
+and a note, with `picks_on`, the comment whose question they were made on (none for a
+question of its own). The server refuses a pick of an option the point does not have, two
+options where the point takes one, a point answered twice, picks on a task that waits on
+no points, and picks made on another question than the one the task waits on now: by
+their places they would name that question's options. It writes the picks out as text, which becomes the first words of the answer,
+before what the user typed:
+
+```
+1. Which format
+   b) JSON
+2. Which columns
+   a) Line
+   c) Delay
+   Note: No stop names.
+3. Which separator
+   None of the options.
+   Note: A semicolon.
+```
+
+A point with neither a pick nor a note is left out. The agent gets this text as it gets
+any answer, in the news and from `task`; no tool changes for reading. The `task` tool and
+`tasket show` write a question's points under its words, the options by letter with the
+recommended ones marked.
+
+**The form**, in the app's task view and the extension's side panel, stands under the
+chat while the question is open: a card a point, its options as radio buttons or, where
+any number may be picked, checkboxes, the recommended ones marked and none picked for the
+user, a line for a note under each, and one button, "Take the recommended", which picks
+them wherever there are any. A click on the picked option of a point that takes one takes
+the pick back. The reply box under the form is the comment on the whole. Answer is held
+back while some points have a pick or a note and others have neither, and says how many
+are left; with the form untouched the box sends an answer in words alone, as the user may
+want to talk first. Roll call shows such a question with "Answer N points", which opens
+the task: the line it answers other questions in has no room for the form. Lanes' Answer
+opens the task as before. Once answered, the question lists its points in the chat to
+read, and the answer stands as the user's message, a line per point.
+
+The app keeps what is picked while the task is closed, as it keeps a reply left unsent.
+The side panel keeps it while the task is in view, across the redraws of its chat. While
+an answer with picks is on its way, the form stays as it was sent and the box sends
+nothing more: a comment that overtook it would be taken for the answer.
+
+Decided by the user on 2026-12-10: a pick or a note on each point; the recommended
+options marked, not picked, with the one button; a point may take any number of options;
+Roll call opens the task instead of answering in place; built before the attachments
+release.
+
+Built on 2026-12-10. Covered by store tests (points kept, picks checked and written out),
+the MCP parameters and text, view tests of the form in both layouts, and an e2e test of
+the side panel's form. Not tried by hand in the dev stack with a real agent's question
+yet.
+
+Not built: picks in the page's notes (a note still opens the side panel to answer), and
+`tasket comment` with picks from the terminal.
 
 ### Phase 8: picking in Rust desktop apps
 

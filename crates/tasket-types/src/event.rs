@@ -27,7 +27,7 @@ pub enum Change {
         task: Box<Task>,
     },
     Comment {
-        comment: Comment,
+        comment: Box<Comment>,
     },
     Agent {
         agent: Agent,

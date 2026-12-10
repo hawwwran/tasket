@@ -174,7 +174,7 @@ a svg {
   outline-offset: 1px;
 }
 select,
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 textarea {
   width: 100%;
   padding: 6px 9px;
@@ -183,7 +183,7 @@ textarea {
   background: var(--paper);
 }
 select:focus,
-input:not([type="checkbox"]):focus,
+input:not([type="checkbox"], [type="radio"]):focus,
 textarea:focus {
   border-color: var(--accent);
   outline: 0;

@@ -1,9 +1,9 @@
 use tasket_core::{CoreError, Replay, Store};
 use tasket_types::{
-    AgentPatch, AgentView, AutoTake, Change, Claim, Client, CommentKind, Complete, Event,
-    MAX_AUTODELETE_DAYS, NewComment, NewProject, NewTask, Place, ProcessRef, ProjectPatch,
-    RegisterAgent, SessionSource, SettingsPatch, Source, Task, TaskPatch, TaskQuery, TaskStatus,
-    Turn,
+    AgentPatch, AgentView, AutoTake, Change, Choice, Claim, Client, CommentKind, Complete, Event,
+    MAX_AUTODELETE_DAYS, NewComment, NewProject, NewTask, Pick, Place, Point, ProcessRef,
+    ProjectPatch, RegisterAgent, SessionSource, SettingsPatch, Source, Task, TaskPatch, TaskQuery,
+    TaskStatus, Turn,
 };
 
 fn store() -> Store {
@@ -26,6 +26,7 @@ fn register(store: &mut Store, key: &str, project: Option<&str>) -> AgentView {
 fn add(store: &mut Store, body: &str, to: Option<&str>, project: Option<&str>) -> i64 {
     store
         .create_task(&NewTask {
+            points: Vec::new(),
             title: None,
             body: body.into(),
             done_when: None,
@@ -197,6 +198,9 @@ fn an_answered_question_comes_back_first() {
         .comment(
             unclear,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: "Which button?".into(),
                 by: Some(paul.id),
                 question: true,
@@ -230,6 +234,9 @@ fn an_answered_question_comes_back_first() {
         .comment(
             unclear,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: "The save one".into(),
                 by: None,
                 question: false,
@@ -257,6 +264,9 @@ fn a_question_needs_an_agent() {
         .comment(
             id,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: "?".into(),
                 by: None,
                 question: true,
@@ -562,6 +572,9 @@ fn a_forgotten_agent_stays_the_author_of_its_words() {
         .comment(
             id,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: "noted".into(),
                 by: Some(paul.id),
                 question: false,
@@ -710,6 +723,9 @@ fn unblocking_by_edit_also_moves_the_task_first() {
         .comment(
             asked,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: "?".into(),
                 by: Some(paul.id),
                 question: true,
@@ -753,6 +769,9 @@ fn agents_ask_on_and_complete_only_their_own_tasks() {
     let ada = register(&mut store, "s2", None).agent;
     let id = add(&mut store, "for paul", Some(&paul.name), None);
     let ask = NewComment {
+        picks_on: None,
+        picks: Vec::new(),
+        points: Vec::new(),
         body: "?".into(),
         by: Some(ada.id),
         question: true,
@@ -918,6 +937,9 @@ fn projects_come_from_agents_and_tasks_and_map_pages() {
 
 fn says(body: &str, by: Option<i64>) -> NewComment {
     NewComment {
+        picks_on: None,
+        picks: Vec::new(),
+        points: Vec::new(),
         body: body.into(),
         by,
         question: false,
@@ -932,6 +954,7 @@ fn says(body: &str, by: Option<i64>) -> NewComment {
 fn asks(store: &mut Store, by: i64, body: &str, page: Option<&str>, element: Option<&str>) -> i64 {
     store
         .create_task(&NewTask {
+            points: Vec::new(),
             title: None,
             body: body.into(),
             done_when: None,
@@ -1275,11 +1298,201 @@ fn a_question_of_its_own_waits_from_the_start_and_its_answer_is_news() {
     ));
 }
 
+fn point(ask: &str, options: &[&str], recommended: &[u32], many: bool) -> Point {
+    Point {
+        ask: ask.into(),
+        options: options
+            .iter()
+            .map(|text| Choice {
+                text: (*text).into(),
+                why: None,
+            })
+            .collect(),
+        recommended: recommended.to_vec(),
+        many,
+    }
+}
+
+fn pick(point: u32, options: &[u32], note: &str) -> Pick {
+    Pick {
+        point,
+        options: options.to_vec(),
+        note: note.into(),
+    }
+}
+
+#[test]
+fn a_question_keeps_its_points_and_the_picks_are_the_answers_words() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "Export the trips", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    let points = vec![
+        point("Which format", &["CSV", "JSON"], &[0], false),
+        point("Which columns", &["Line", "Stop", "Delay"], &[0, 1], true),
+    ];
+    let asked = NewComment {
+        question: true,
+        points: points.clone(),
+        ..says("Two things before I start.", Some(paul.id))
+    };
+    let detail = store.comment(task, &asked).unwrap();
+    assert_eq!(detail.comments[0].points, points);
+    assert_eq!(store.inbox(None).unwrap().questions[0].points, points);
+    let question = Some(detail.comments[0].id);
+
+    // Picks that do not fit the points change nothing.
+    for (picks, why) in [
+        (
+            vec![pick(0, &[0, 1], "")],
+            "point 1: the picked options are more than",
+        ),
+        (
+            vec![pick(1, &[3], "")],
+            "point 2: the picked options name one the point",
+        ),
+        (vec![pick(2, &[0], "")], "the question has no point 3"),
+    ] {
+        let answer = NewComment {
+            picks,
+            picks_on: question,
+            ..says("", None)
+        };
+        match store.comment(task, &answer) {
+            Err(CoreError::Invalid(refused)) => assert!(refused.starts_with(why), "{refused}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Picks made on another question would name this one's options by their places.
+    for other in [None, question.map(|id| id + 1)] {
+        let stale = NewComment {
+            picks: vec![pick(0, &[0], "")],
+            picks_on: other,
+            ..says("", None)
+        };
+        assert!(matches!(
+            store.comment(task, &stale),
+            Err(CoreError::Conflict(_))
+        ));
+    }
+    // Picks with nothing in them are no answer.
+    let nothing = NewComment {
+        picks: vec![pick(0, &[], " ")],
+        picks_on: question,
+        ..says("", None)
+    };
+    assert!(matches!(
+        store.comment(task, &nothing),
+        Err(CoreError::Invalid(_))
+    ));
+    assert_eq!(store.task(task).unwrap().task.status, TaskStatus::Blocked);
+
+    let answer = NewComment {
+        picks: vec![pick(1, &[2, 0], "No stop names."), pick(0, &[1], "")],
+        picks_on: question,
+        ..says("Start with one line.", None)
+    };
+    let detail = store.comment(task, &answer).unwrap();
+    assert_eq!(detail.task.status, TaskStatus::Queued);
+    let answered = &detail.comments[1];
+    assert_eq!(answered.kind, CommentKind::Answer);
+    assert_eq!(
+        answered.body,
+        "1. Which format\n   b) JSON\n\
+         2. Which columns\n   a) Line\n   c) Delay\n   Note: No stop names.\n\n\
+         Start with one line."
+    );
+    assert!(answered.points.is_empty());
+    // Answered, the task waits for no picks.
+    let late = NewComment {
+        picks: vec![pick(0, &[0], "")],
+        picks_on: question,
+        ..says("", None)
+    };
+    assert!(matches!(
+        store.comment(task, &late),
+        Err(CoreError::Conflict(_))
+    ));
+}
+
+#[test]
+fn a_question_of_its_own_takes_points_and_only_questions_do() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let points = vec![point("Dark mode too", &["Yes", "No"], &[], false)];
+    let new = |question, points: &[Point]| NewTask {
+        points: points.to_vec(),
+        title: None,
+        body: "Before the theme lands.".into(),
+        done_when: None,
+        assignee: None,
+        project: None,
+        source: Source::Mcp,
+        context: None,
+        attachments: Vec::new(),
+        by: Some(paul.id),
+        question,
+        page: None,
+        element: None,
+    };
+    let question = store.create_task(&new(true, &points)).unwrap();
+    assert_eq!(question.points, points);
+    assert_eq!(store.inbox(None).unwrap().questions[0].points, points);
+    let answer = NewComment {
+        picks: vec![pick(0, &[], "Only in settings.")],
+        ..says("", None)
+    };
+    let detail = store.comment(question.id, &answer).unwrap();
+    assert_eq!(detail.task.status, TaskStatus::Done);
+    assert_eq!(
+        detail.comments[0].body,
+        "1. Dark mode too\n   None of the options.\n   Note: Only in settings."
+    );
+    let news = store.take_news(paul.id).unwrap();
+    assert!(news[0].answers_question);
+
+    assert!(matches!(
+        store.create_task(&new(false, &points)),
+        Err(CoreError::Invalid(_))
+    ));
+    let one_option = vec![point("Dark mode too", &["Yes"], &[], false)];
+    assert!(matches!(
+        store.create_task(&new(true, &one_option)),
+        Err(CoreError::Invalid(_))
+    ));
+    let task = add(&mut store, "Theme", Some(&paul.name), None);
+    let note = NewComment {
+        points,
+        ..says("Not a question.", Some(paul.id))
+    };
+    assert!(matches!(
+        store.comment(task, &note),
+        Err(CoreError::Invalid(_))
+    ));
+    // A question in words takes no picks.
+    store.claim(paul.id, false, None).unwrap();
+    let asked = NewComment {
+        question: true,
+        ..says("Which button?", Some(paul.id))
+    };
+    let asked = store.comment(task, &asked).unwrap();
+    let picks = NewComment {
+        picks: vec![pick(0, &[0], "")],
+        picks_on: Some(asked.comments[0].id),
+        ..says("", None)
+    };
+    assert!(matches!(
+        store.comment(task, &picks),
+        Err(CoreError::Invalid(_))
+    ));
+}
+
 #[test]
 fn only_agents_ask_and_a_question_takes_no_question() {
     let mut store = store();
     let paul = register(&mut store, "s1", None).agent;
     let by_user = NewTask {
+        points: Vec::new(),
         title: None,
         body: "Why?".into(),
         done_when: None,
@@ -1338,6 +1551,7 @@ fn the_inbox_of_a_page_holds_the_questions_about_it() {
     // An element needs its page, and a page is a URL.
     for (page, element) in [(None, Some("button.save")), (Some("/orders"), None)] {
         let without = NewTask {
+            points: Vec::new(),
             title: None,
             body: "Where?".into(),
             done_when: None,
@@ -1521,6 +1735,7 @@ fn a_tasks_own_files_stand_beside_its_images() {
         .unwrap();
     let task = store
         .create_task(&NewTask {
+            points: Vec::new(),
             title: None,
             body: "Build what the spec says".into(),
             done_when: None,
@@ -1652,6 +1867,7 @@ fn a_deleted_task_is_gone_with_its_comments_files_and_events() {
         .unwrap();
     let gone = store
         .create_task(&NewTask {
+            points: Vec::new(),
             title: None,
             body: "Goes".into(),
             done_when: None,

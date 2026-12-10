@@ -6,6 +6,7 @@ mod agents;
 mod app;
 mod attach;
 mod chat;
+mod choices;
 mod desktop;
 mod host;
 mod integrations;

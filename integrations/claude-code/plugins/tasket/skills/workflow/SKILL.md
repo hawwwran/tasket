@@ -48,6 +48,14 @@ Ask on the task, not in the conversation: call `comment` with `question: true`, 
 `next` and go on with your next task in the same turn. The user answers in the Tasket
 app, and the task comes back to you with the answer.
 
+Where the question has options to choose from, or is several decisions at once, pass them
+as `points` instead of writing "a) ... b) ..." in the body: each point with what is asked
+(`ask`), its `options` (a `text`, a `why` where it helps, `recommended: true` on the one
+you would pick) and `many: true` where any number may be picked. The user then picks in a
+form and can add a note to each point. The body keeps what the points share. The answer
+comes back as text, a point each with what was picked and said; a note without a pick
+means none of the options fit.
+
 If the user answers you in the conversation instead, clarify the task with `update`
 (body or done-when) and record the answer with `comment` and `answer: true`.
 

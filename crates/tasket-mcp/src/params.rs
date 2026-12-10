@@ -2,7 +2,53 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
-use tasket_types::{CommentId, TaskId, TaskStatus};
+use tasket_types::{Choice, CommentId, Point, TaskId, TaskStatus};
+
+/// One thing a question asks the user to decide.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct PointParam {
+    /// What is asked, in a line.
+    pub ask: String,
+    /// The options to pick from, 2 to 8.
+    pub options: Vec<OptionParam>,
+    /// The user may pick any number of the options. Otherwise one.
+    #[serde(default)]
+    pub many: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(crate) struct OptionParam {
+    /// The option, in a line.
+    pub text: String,
+    /// What speaks for it, or what follows from it.
+    #[serde(default)]
+    pub why: Option<String>,
+    /// You would pick this one. The user sees it marked.
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+/// The points as the server takes them, which names the recommended options by place.
+pub(crate) fn points(params: Vec<PointParam>) -> Vec<Point> {
+    let point = |param: PointParam| Point {
+        ask: param.ask,
+        recommended: (0u32..)
+            .zip(&param.options)
+            .filter(|(_, option)| option.recommended)
+            .map(|(at, _)| at)
+            .collect(),
+        options: param
+            .options
+            .into_iter()
+            .map(|option| Choice {
+                text: option.text,
+                why: option.why,
+            })
+            .collect(),
+        many: param.many,
+    };
+    params.into_iter().map(point).collect()
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct NoteParams {
@@ -60,6 +106,12 @@ pub(crate) struct CreateParams {
     /// The answer reaches you as news; you neither take nor complete it.
     #[serde(default)]
     pub question: bool,
+    /// With question: true, what the user is to decide, a point each with its options:
+    /// the user then picks from them in a form and may add a note to each, instead of
+    /// answering "1a 2b" in words. The answer reaches you as text, a point each with
+    /// what was picked and said. Keep the facts all points share in the body.
+    #[serde(default)]
+    pub points: Vec<PointParam>,
     /// The URL of the page a question is about, where the user then finds it.
     #[serde(default)]
     pub page: Option<String>,
@@ -108,6 +160,12 @@ pub(crate) struct CommentParams {
     /// back to you first. Call `next` right after asking.
     #[serde(default)]
     pub question: bool,
+    /// With question: true, what the user is to decide, a point each with its options:
+    /// the user then picks from them in a form and may add a note to each, instead of
+    /// answering "1a 2b" in words. The answer reaches you as text, a point each with
+    /// what was picked and said. Keep the facts all points share in the body.
+    #[serde(default)]
+    pub points: Vec<PointParam>,
     /// The user answered your question in the conversation: this records the answer
     /// and puts the task back in your queue.
     #[serde(default)]
@@ -164,6 +222,23 @@ mod tests {
         assert_eq!(params("31").unwrap(), Some(31));
         assert_eq!(params("null").unwrap(), None);
         assert!(params(r#""the last one""#).is_err());
+    }
+
+    #[test]
+    fn points_name_the_recommended_options_by_place() {
+        let json = r#"{"task": 14, "body": "Two things.", "question": true, "points": [
+            {"ask": "Which format", "options": [
+                {"text": "CSV"}, {"text": "JSON", "why": "Nested stops.", "recommended": true}]},
+            {"ask": "Which columns", "many": true, "options": [
+                {"text": "Line", "recommended": true}, {"text": "Stop"},
+                {"text": "Delay", "recommended": true}]}]}"#;
+        let params: CommentParams = serde_json::from_str(json).unwrap();
+        let points = points(params.points);
+        assert_eq!(points[0].recommended, [1]);
+        assert_eq!(points[0].options[1].why.as_deref(), Some("Nested stops."));
+        assert!(!points[0].many);
+        assert_eq!(points[1].recommended, [0, 2]);
+        assert!(points[1].many);
     }
 }
 

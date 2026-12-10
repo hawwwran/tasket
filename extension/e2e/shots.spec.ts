@@ -140,6 +140,33 @@ test("pictures", async () => {
   await panel.locator(".said.mine img.shot").last().waitFor();
   await shot(panel, "side-attached", 400, 760);
 
+  const decide = await api("POST", "/tasks", {
+    body: "Before I add the export to the orders page.",
+    source: "mcp",
+    by: second.id,
+    question: true,
+    points: [
+      {
+        ask: "Which format",
+        options: [{ text: "CSV", why: "Opens in a spreadsheet as it is." }, { text: "JSON" }],
+        recommended: [0],
+      },
+      {
+        ask: "Which columns",
+        many: true,
+        options: [{ text: "Order" }, { text: "Customer" }, { text: "Note" }],
+        recommended: [0, 1],
+      },
+    ],
+  });
+  await panel.goto(`${extension}/sidepanel.html?task=${decide.id}`);
+  await panel.getByRole("button", { name: "Take the recommended" }).click();
+  await panel.getByLabel("A note on point 2").fill("The note only when it is not empty.");
+  await shot(panel, "side-question-form", 400, 760);
+  await panel.getByRole("button", { name: "Answer" }).click();
+  await panel.locator(".chip.done").waitFor();
+  await shot(panel, "side-question-answered", 400, 760);
+
   await popup.bringToFront();
   await popup.getByRole("button", { name: "Pick element" }).click();
   await page.bringToFront();

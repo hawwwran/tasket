@@ -212,6 +212,8 @@ async function answer(
         answer: false,
         ...(request.replyTo === null ? {} : { reply_to: request.replyTo }),
         attachments: request.attachments,
+        picks: request.picks,
+        ...(request.picksOn === null ? {} : { picks_on: request.picksOn }),
       };
       const path = `/tasks/${request.task}/comments`;
       const detail = await call<TaskDetail>(await paired(), "POST", path, comment);

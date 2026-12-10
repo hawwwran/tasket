@@ -2,6 +2,7 @@
 import type { Anchor } from "./Anchor";
 import type { Author } from "./Author";
 import type { Capture } from "./Capture";
+import type { Point } from "./Point";
 import type { Source } from "./Source";
 import type { TaskKind } from "./TaskKind";
 import type { TaskStatus } from "./TaskStatus";
@@ -43,4 +44,8 @@ anchor: Anchor | null,
 /**
  * Agents' comments the user has not seen yet.
  */
-new_comments: number, };
+new_comments: number, 
+/**
+ * What a question of its own asks the user to decide, when it lists that.
+ */
+points: Array<Point>, };

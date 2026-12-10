@@ -132,6 +132,7 @@ mod tests {
 
     fn task(status: TaskStatus, result: Option<&str>) -> Task {
         Task {
+            points: Vec::new(),
             id: 14,
             title: "Remove the ... in the button".into(),
             body: String::new(),
@@ -157,6 +158,7 @@ mod tests {
 
     fn comment(author: Author, body: &str, kind: CommentKind) -> Comment {
         Comment {
+            points: Vec::new(),
             id: 1,
             task: 14,
             author,

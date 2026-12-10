@@ -41,7 +41,7 @@ pub(crate) struct App {
     task: Option<task::State>,
     /// Replies typed on a task and not sent: kept while the user is elsewhere, and typed
     /// where Roll call shows a question.
-    drafts: HashMap<TaskId, String>,
+    drafts: HashMap<TaskId, task::Draft>,
     /// The files that wait under the boxes.
     attached: attach::State,
     connection: Connection,
@@ -99,7 +99,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) settings: &'a settings::State,
     pub(crate) appearance: Appearance,
     pub(crate) task: Option<&'a task::State>,
-    pub(crate) drafts: &'a HashMap<TaskId, String>,
+    pub(crate) drafts: &'a HashMap<TaskId, task::Draft>,
     pub(crate) attached: &'a attach::State,
     /// The last request that failed.
     pub(crate) problem: Option<&'a str>,
@@ -390,15 +390,16 @@ impl App {
                 Task::none()
             }
             Message::Reply(id, reply) => {
-                if reply.is_empty() {
+                let draft = self.drafts.entry(id).or_default();
+                draft.reply = reply;
+                // A space typed first is kept: the field shows what the draft holds.
+                if draft.reply.is_empty() && draft.is_empty() {
                     self.drafts.remove(&id);
-                } else {
-                    self.drafts.insert(id, reply);
                 }
                 Task::none()
             }
             Message::SendReply(id) => {
-                let reply = self.drafts.remove(&id).unwrap_or_default();
+                let reply = self.drafts.remove(&id).unwrap_or_default().reply;
                 // An answer may be its files alone.
                 if reply.trim().is_empty() && !self.attached.has(Slot::Task(id)) {
                     return Task::none();
@@ -541,12 +542,13 @@ impl App {
             Action::Comment(id, comment) => {
                 self.attached.give_back(Slot::Task(id), files);
                 match &mut self.task {
-                    Some(task) if task.id() == id => {
-                        task.give_back(comment.body, comment.reply_to);
-                    }
-                    _ if comment.body.is_empty() => {}
+                    Some(task) if task.id() == id => task.give_back(comment),
                     _ => {
-                        self.drafts.entry(id).or_insert(comment.body);
+                        let draft = self.drafts.entry(id).or_default();
+                        draft.give_back(comment);
+                        if draft.is_empty() {
+                            self.drafts.remove(&id);
+                        }
                     }
                 }
             }
@@ -705,7 +707,8 @@ impl App {
             }
             Signal::Item(StreamItem::Reload(_)) => {
                 self.connection = Connection::Online;
-                self.load()
+                let task = self.task.as_ref().map(|task| task.reload(&self.data));
+                Task::batch([self.load()].into_iter().chain(task))
             }
             Signal::Item(StreamItem::Change(event)) => {
                 let seen = match &mut self.task {
@@ -958,7 +961,7 @@ mod tests {
         let _ = app.update(Message::Back);
         open(&mut app);
         assert!(app.drafts.is_empty());
-        let reply = app.task.take().and_then(task::State::into_draft);
-        assert_eq!(reply, Some((14, "The one in the footer".to_owned())));
+        let (task, draft) = app.task.take().and_then(task::State::into_draft).unwrap();
+        assert_eq!((task, draft.reply.as_str()), (14, "The one in the footer"));
     }
 }

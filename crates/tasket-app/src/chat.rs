@@ -12,6 +12,7 @@ use tasket_types::{
 
 use crate::app::Message as AppMessage;
 use crate::attach;
+use crate::choices;
 use crate::theme::{self, BOLD, MEDIUM, MONO, T};
 use crate::ui::{self, ago, muted};
 
@@ -61,7 +62,9 @@ pub(crate) type Pictures = [(AttachmentId, Option<image::Handle>)];
 const PICTURE_HEIGHT: f32 = 220.0;
 
 /// The chat of `task`. `opening` is the task itself, shown as its filer's first message
-/// where no page beside the chat shows it. `fresh` comments are marked as new.
+/// where no page beside the chat shows it. `fresh` comments are marked as new. The
+/// question `picking` has its points in a form under the chat, so it does not list them.
+#[allow(clippy::too_many_arguments)] // what the chat shows, each from the task's view
 pub(crate) fn view<'a>(
     t: T,
     task: &'a Task,
@@ -69,6 +72,7 @@ pub(crate) fn view<'a>(
     fresh: &[CommentId],
     opening: Option<Element<'a, AppMessage>>,
     pictures: &'a Pictures,
+    picking: Option<CommentId>,
     asks: Asks,
 ) -> Element<'a, AppMessage> {
     let mut entries = Vec::new();
@@ -102,7 +106,14 @@ pub(crate) fn view<'a>(
         entries.push(Entry::Said {
             speaker: Speaker::of(&comment.author),
             asks: comment.kind == CommentKind::Question,
-            words: said(t, comment, fresh.contains(&comment.id), pictures, asks),
+            words: said(
+                t,
+                comment,
+                fresh.contains(&comment.id),
+                pictures,
+                picking != Some(comment.id),
+                asks,
+            ),
         });
     }
     entries.extend(summary);
@@ -156,12 +167,14 @@ fn result<'a>(t: T, label: &'static str, said: &'a str) -> Element<'a, AppMessag
     .into()
 }
 
-/// A comment's words over its id, what it is, its age and the way to reply to it.
+/// A comment's words over its id, what it is, its age and the way to reply to it. A
+/// question's points are `listed` under its words.
 fn said<'a>(
     t: T,
     comment: &'a Comment,
     fresh: bool,
     pictures: &'a Pictures,
+    listed: bool,
     asks: Asks,
 ) -> Element<'a, AppMessage> {
     let mut about = row![
@@ -208,6 +221,9 @@ fn said<'a>(
     // A comment may be its attachments alone.
     if !comment.body.is_empty() {
         words = words.push(text(&comment.body).size(t.size.lead).color(t.ink));
+    }
+    if listed && !comment.points.is_empty() {
+        words = words.push(choices::listed(t, &comment.points));
     }
     // The ones the view holds as pictures are drawn, the others are lines.
     let drawn = |file: &&Attachment| pictures.iter().any(|(id, _)| *id == file.id);

@@ -105,7 +105,10 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     than the first, as when the first would collide with a task you hold. \
     When a task is unclear, ask on it with `comment` and question: true, then call `next` \
     instead of waiting: the answer brings the task back to you. A question that belongs to no \
-    task goes through `create` with question: true. `comment` and `complete` take \
+    task goes through `create` with question: true. Where a question has options to choose \
+    from, or is several decisions at once, pass them as `points` instead of writing \
+    \"a) ... b) ...\" in the body: the user then picks in a form and can add a note to each \
+    point. `comment` and `complete` take \
     `attachments`, files by absolute path, to show the user a screenshot of the result or a \
     log. The user's comments on the task you work \
     on, and the answers to such questions, reach you as news when a turn ends or from `next`. \
@@ -504,6 +507,7 @@ impl<A: TasketApi> TasketTools<A> {
                 attachments: Vec::new(),
                 by: Some(me.agent.id),
                 question: params.question,
+                points: params::points(params.points),
                 page: params.page,
                 element: params.element,
             })
@@ -591,6 +595,7 @@ impl<A: TasketApi> TasketTools<A> {
             .comment(
                 params.task,
                 &NewComment {
+                    picks_on: None,
                     body: params.body,
                     by: Some(me.agent.id),
                     question: params.question,
@@ -599,6 +604,8 @@ impl<A: TasketApi> TasketTools<A> {
                     page: params.page,
                     element: params.element,
                     attachments,
+                    points: params::points(params.points),
+                    picks: Vec::new(),
                 },
             )
             .await?;

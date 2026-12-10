@@ -6,8 +6,8 @@ use std::str::FromStr;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row};
 use tasket_types::{
-    Agent, AgentId, AgentView, Anchor, Attachment, Author, Comment, CommentId, Task, TaskBrief,
-    TaskDetail, TaskId, UnknownValue,
+    Agent, AgentId, AgentView, Anchor, Attachment, Author, Comment, CommentId, Point, Task,
+    TaskBrief, TaskDetail, TaskId, UnknownValue,
 };
 
 use crate::{CoreError, Result};
@@ -17,14 +17,14 @@ pub(crate) const TASK_SELECT: &str = "SELECT t.id, t.title, t.body, t.done_when,
      t.source, t.context, t.result, t.created_at, t.claimed_at, t.finished_at, t.updated_at, \
      t.kind, t.anchor, \
      (SELECT COUNT(*) FROM comments c WHERE c.task = t.id AND c.id > t.seen_comment \
-      AND c.author_name IS NOT NULL AND c.done = 0) \
+      AND c.author_name IS NOT NULL AND c.done = 0), t.points \
      FROM tasks t LEFT JOIN agents a ON a.id = t.assignee";
 
 pub(crate) const AGENT_SELECT: &str = "SELECT id, name, client, session_key, cwd, project, \
      note, auto_take, paused, turn, last_seen, created_at, ended_at FROM agents";
 
 pub(crate) const COMMENT_COLUMNS: &str = "c.id, c.task, c.author_agent, c.author_name, c.body, \
-     c.kind, c.created_at, c.reply_to, c.anchor, c.done";
+     c.kind, c.created_at, c.reply_to, c.anchor, c.done, c.points";
 
 fn text_enum<T: FromStr<Err = UnknownValue>>(row: &Row, index: usize) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
@@ -67,6 +67,7 @@ pub(crate) fn task(row: &Row) -> rusqlite::Result<Task> {
         kind: text_enum(row, 18)?,
         anchor: anchor(row, 19)?,
         new_comments: row.get(20)?,
+        points: points(row, 21)?,
     })
 }
 
@@ -101,7 +102,17 @@ pub(crate) fn comment(row: &Row) -> rusqlite::Result<Comment> {
         anchor: anchor(row, 8)?,
         done: row.get(9)?,
         attachments: Vec::new(),
+        points: points(row, 10)?,
     })
+}
+
+/// A question's points. What does not read as them reads as none, so that the question
+/// still shows as its words.
+fn points(row: &Row, index: usize) -> rusqlite::Result<Vec<Point>> {
+    let text: Option<String> = row.get(index)?;
+    Ok(text
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
 }
 
 pub(crate) fn with_attachments(conn: &Connection, comment: &mut Comment) -> Result<()> {

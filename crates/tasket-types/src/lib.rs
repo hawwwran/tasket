@@ -13,6 +13,7 @@ mod event;
 mod image;
 #[cfg(feature = "paths")]
 pub mod paths;
+pub mod points;
 #[cfg(test)]
 mod typescript;
 
@@ -23,6 +24,7 @@ pub use entity::*;
 pub use enums::*;
 pub use event::*;
 pub use image::*;
+pub use points::{Choice, Pick, Point};
 
 pub type TaskId = i64;
 pub type AgentId = i64;

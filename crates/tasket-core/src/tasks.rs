@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
     Agent, AgentId, Anchor, Attachment, AutoTake, Change, Claim, CommentId, CommentKind, Complete,
-    Event, Millis, NewComment, NewTask, Place, StopOutcome, Task, TaskDetail, TaskId, TaskKind,
-    TaskPatch, TaskQuery, TaskStatus, Turn, Wake,
+    Event, Millis, NewComment, NewTask, Place, Point, StopOutcome, Task, TaskDetail, TaskId,
+    TaskKind, TaskPatch, TaskQuery, TaskStatus, Turn, Wake, points,
 };
 
 use crate::rows::{self, TASK_SELECT};
@@ -58,15 +58,16 @@ impl Store {
         } else {
             (TaskStatus::Queued, TaskKind::Task)
         };
+        let points = points_json(&req.points, req.question)?;
         let at = now();
         tx.execute(
             // Its number is the next after every task there is or was (`task_numbers`).
             "INSERT INTO tasks (id, title, body, done_when, status, assignee, project, position, \
              created_by_agent, created_by_name, source, context, page, created_at, updated_at, \
-             kind, anchor) \
+             kind, anchor, points) \
              VALUES ((SELECT MAX(COALESCE((SELECT MAX(id) FROM tasks), 0), \
              (SELECT last FROM task_numbers)) + 1), \
-             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15)",
+             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, ?15, ?16)",
             params![
                 title,
                 body,
@@ -83,6 +84,7 @@ impl Store {
                 at,
                 kind.as_str(),
                 anchor.as_ref().map(to_json),
+                points,
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -232,11 +234,7 @@ impl Store {
     /// instead. Anything the user writes on a done task reopens it, at the front too. With
     /// attachments it may be without words.
     pub fn comment(&mut self, task_id: TaskId, req: &NewComment) -> Result<TaskDetail> {
-        let body = if req.attachments.is_empty() {
-            required(&req.body, "comment")?
-        } else {
-            req.body.trim()
-        };
+        let typed = req.body.trim();
         if req.question && req.answer {
             return Err(CoreError::Invalid(
                 "a comment is a question or an answer, not both".into(),
@@ -247,12 +245,25 @@ impl Store {
                 "questions come from agents; the user's comment answers them".into(),
             ));
         }
-        if req.question && body.is_empty() {
+        if req.question && typed.is_empty() {
             return Err(CoreError::Invalid("a question needs its words".into()));
         }
+        let points = points_json(&req.points, req.question)?;
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
         let task = rows::get_task(&tx, task_id)?;
+        // The user's picks stand before what they typed, as the answer's words.
+        let picked = picked(&tx, &task, req)?;
+        let body = match (picked.as_str(), typed) {
+            ("", _) => typed.to_owned(),
+            (_, "") => picked,
+            _ => format!("{picked}\n\n{typed}"),
+        };
+        let body = if req.attachments.is_empty() {
+            required(&body, "comment")?
+        } else {
+            body.as_str()
+        };
         let (author_id, author_name) = author(&tx, req.by)?;
         if let Some(reply_to) = req.reply_to {
             check_reply(&tx, task_id, reply_to)?;
@@ -319,7 +330,7 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO comments (task, author_agent, author_name, body, kind, created_at, \
-             reply_to, anchor) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             reply_to, anchor, points) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 task_id,
                 author_id,
@@ -329,6 +340,7 @@ impl Store {
                 at,
                 req.reply_to,
                 about.as_ref().map(to_json),
+                points,
             ],
         )?;
         let comment_id = tx.last_insert_rowid();
@@ -342,6 +354,7 @@ impl Store {
             // Writing under a discussion, the user has read it.
             news::seen_in(&tx, task_id)?;
         }
+        let comment = Box::new(comment);
         record(&tx, tasket_types::Change::Comment { comment }, &mut out)?;
         let task = rows::get_task(&tx, task_id)?;
         record(&tx, task_change(&task), &mut out)?;
@@ -458,6 +471,7 @@ impl Store {
         let comment_id = tx.last_insert_rowid();
         attachments::claim(&tx, task_id, Some(comment_id), &req.attachments)?;
         let comment = rows::get_comment(&tx, comment_id)?;
+        let comment = Box::new(comment);
         record(&tx, Change::Comment { comment }, &mut out)?;
         let task = rows::get_task(&tx, task_id)?;
         record(&tx, task_change(&task), &mut out)?;
@@ -864,6 +878,65 @@ fn anchor(
 
 fn to_json(anchor: &Anchor) -> String {
     serde_json::to_string(anchor).expect("anchors serialize")
+}
+
+/// A question's points as the column holds them: none when it lists none.
+fn points_json(points: &[Point], question: bool) -> Result<Option<String>> {
+    if points.is_empty() {
+        return Ok(None);
+    }
+    if !question {
+        return Err(CoreError::Invalid(
+            "only a question lists points to decide".into(),
+        ));
+    }
+    points::check(points).map_err(CoreError::Invalid)?;
+    Ok(Some(
+        serde_json::to_string(points).expect("points serialize"),
+    ))
+}
+
+/// The user's picks on the points of the question `task` waits on, as words.
+fn picked(tx: &Transaction, task: &Task, req: &NewComment) -> Result<String> {
+    if req.picks.is_empty() {
+        return Ok(String::new());
+    }
+    if req.by.is_some() || task.status != TaskStatus::Blocked {
+        return Err(CoreError::Conflict(format!(
+            "#{} waits for no answer of the user's to pick options in",
+            task.id
+        )));
+    }
+    let (asked, points) = if task.kind == TaskKind::Question {
+        (None, task.points.clone())
+    } else {
+        let asked: Option<(CommentId, Option<String>)> = tx
+            .query_row(
+                "SELECT id, points FROM comments WHERE task = ?1 AND kind = 'question' \
+                 ORDER BY id DESC LIMIT 1",
+                [task.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (id, points) = asked.unzip();
+        let points = points
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        (id, points)
+    };
+    if req.picks_on != asked {
+        return Err(CoreError::Conflict(format!(
+            "#{} waits on another question now than the one these options were picked in",
+            task.id
+        )));
+    }
+    if points.is_empty() {
+        return Err(CoreError::Invalid(
+            "the question lists no points to pick options in".into(),
+        ));
+    }
+    points::answer_text(&points, &req.picks).map_err(CoreError::Invalid)
 }
 
 fn check_reply(tx: &Transaction, task: TaskId, reply_to: CommentId) -> Result<()> {

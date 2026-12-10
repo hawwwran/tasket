@@ -14,6 +14,7 @@ import type { TaskDetail } from "@/api/TaskDetail";
 import { sizeText, Tray } from "@/lib/attach";
 import { h, show } from "@/lib/dom";
 import { icon } from "@/lib/icons";
+import { listed, PointsForm } from "@/lib/points";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
 import { ask, errorText, Missing, type AllTasks } from "@/lib/messages";
 import { onShownTask, setShownTask, shownTask } from "@/lib/settings";
@@ -241,7 +242,12 @@ function unpaired(): HTMLElement {
 }
 
 class TaskView implements View {
-  private readonly about = h("div", { className: "scroll" });
+  /** The task and its chat, drawn again whenever they change. */
+  private readonly talk = h("div", {});
+  private readonly hint = h("span", { className: "muted small grow" });
+  /** Under the chat and outside what is drawn again, so that it keeps what is picked. */
+  private readonly form = new PointsForm(() => this.ready());
+  private readonly about = h("div", { className: "scroll" }, this.talk, this.form.element);
   private readonly problem = h("p", { className: "error small", hidden: true });
   /** The problem shown is a failed refresh, which the next one that works takes down. */
   private stale = false;
@@ -259,6 +265,8 @@ class TaskView implements View {
   private images = new Map<number, string>();
   private shown = "";
   private busy = false;
+  /** An answer is on its way: the box and the form stay as they were sent. */
+  private held = false;
 
   constructor(readonly id: number) {
     const back = h("button", { className: "ghost line", title: "All tasks, questions and news" });
@@ -288,13 +296,30 @@ class TaskView implements View {
             "div",
             { className: "line" },
             this.tray.clip,
-            h("span", { className: "muted small grow" }, h("kbd", {}, "Ctrl+Enter"), " sends"),
+            this.hint,
             this.send,
           ),
         ),
       ),
     );
-    show(this.about, h("p", { className: "section muted" }, "Loading..."));
+    show(this.talk, h("p", { className: "section muted" }, "Loading..."));
+    this.ready();
+  }
+
+  /**
+   * Whether the box can send, and what its hint says: points left open hold the answer
+   * back, unless it is in words alone.
+   */
+  private ready(): void {
+    const left = this.form.untouched ? 0 : this.form.left;
+    this.send.disabled = this.held || left > 0;
+    if (left > 0) {
+      show(this.hint, left === 1 ? "1 point left" : `${left} points left`);
+    } else if (this.form.picking && this.form.untouched) {
+      show(this.hint, "Pick in each point, or answer in words");
+    } else {
+      show(this.hint, h("kbd", {}, "Ctrl+Enter"), " sends");
+    }
   }
 
   /** A drag over the panel, or its drop: files go to the box. */
@@ -318,7 +343,7 @@ class TaskView implements View {
         return;
       }
       if (this.shown === "") {
-        show(this.about, failed(error));
+        show(this.talk, failed(error));
       } else {
         // What is drawn may be out of date: say so until the task is read again.
         this.stale = true;
@@ -352,9 +377,18 @@ class TaskView implements View {
     const whom = task.assignee_name ?? "the agent";
     // The user's comment on a done task gives it back to its agent (plan section 7).
     const reopens = task.status === "done" && task.kind === "task";
-    this.words.placeholder = asked
-      ? "Your answer"
-      : `A comment for ${whom}${reopens ? " reopens the task" : ""}`;
+    // The question the task waits on: its own, or the last one asked on it.
+    const question = asked ? comments.findLast((comment) => comment.kind === "question") : null;
+    const own = asked && task.kind === "question";
+    const points = (own ? task.points : question?.points) ?? [];
+    const picking = points.length > 0;
+    this.form.fit(picking ? (own ? "own" : question!.id) : null, points);
+    this.ready();
+    this.words.placeholder = picking
+      ? "A comment on the whole, if you have one"
+      : asked
+        ? "Your answer"
+        : `A comment for ${whom}${reopens ? " reopens the task" : ""}`;
     this.send.textContent = asked ? "Answer" : "Comment";
 
     const stamp = JSON.stringify(detail) + Math.floor(Date.now() / 60_000);
@@ -363,7 +397,9 @@ class TaskView implements View {
     this.shown = stamp;
     const kept = this.about.scrollTop;
     const atEnd = this.about.scrollHeight - kept - this.about.clientHeight < 40;
-    show(this.about, this.story(task), this.chat(detail));
+    // The form shows the open question's points: the question does not list them too.
+    const inForm = picking && !own ? question!.id : null;
+    show(this.talk, this.story(task), this.chat(detail, inForm, picking && own));
     // A new comment comes into view unless the user reads further up.
     this.about.scrollTop = first || atEnd ? this.about.scrollHeight : kept;
   }
@@ -390,8 +426,11 @@ class TaskView implements View {
     );
   }
 
-  /** What the user wrote and picked: the task as its filer's first message. */
-  private opening(detail: TaskDetail): HTMLElement | null {
+  /**
+   * What the user wrote and picked: the task as its filer's first message. A question of
+   * its own lists its points there, unless they are `inForm`.
+   */
+  private opening(detail: TaskDetail, inForm: boolean): HTMLElement | null {
     const { task } = detail;
     // A server from before files sends none. An image too large for an agent to be shown
     // inline stands with the files, and is a picture here all the same.
@@ -403,6 +442,8 @@ class TaskView implements View {
     if (own || task.body.trim() !== task.title) {
       said.append(h("p", { className: "words lead" }, task.body.trim()));
     }
+    // A server from before points sends none.
+    if (!inForm && task.points?.length) said.append(listed(task.points));
     if (task.done_when) said.append(fact("Done when", task.done_when));
     const anchor = task.anchor;
     const capture = task.context;
@@ -452,7 +493,7 @@ class TaskView implements View {
    * the task was completed with is its author's message, and a line stands where a comment
    * reopened it.
    */
-  private chat(detail: TaskDetail): HTMLElement {
+  private chat(detail: TaskDetail, inForm: number | null, ownInForm: boolean): HTMLElement {
     const { task, comments } = detail;
     const list = h("section", { className: "section chat" });
     let last: string | null = null;
@@ -461,7 +502,7 @@ class TaskView implements View {
       list.append(turn(author, who !== last, said));
       last = who;
     };
-    const opening = this.opening(detail);
+    const opening = this.opening(detail, ownInForm);
     if (opening) {
       if (task.kind === "question") opening.classList.add("asks");
       say(task.created_by, opening);
@@ -489,7 +530,7 @@ class TaskView implements View {
           reopens = false;
         }
       }
-      say(comment.author, this.said(comment, ids));
+      say(comment.author, this.said(comment, ids, comment.id !== inForm));
     }
     result();
     if (list.childElementCount === 0) {
@@ -498,8 +539,11 @@ class TaskView implements View {
     return list;
   }
 
-  /** A comment's words over its id, what it is, its age and the way to reply to it. */
-  private said(comment: Comment, ids: Set<number>): HTMLElement {
+  /**
+   * A comment's words over its id, what it is, its age and the way to reply to it. A
+   * question's points are `listed` under its words.
+   */
+  private said(comment: Comment, ids: Set<number>, lists: boolean): HTMLElement {
     const reply = h("button", { className: "ghost small reply", textContent: "Reply" });
     reply.addEventListener("click", () => this.answer(comment.id));
     // A server from before replies sends none.
@@ -515,6 +559,7 @@ class TaskView implements View {
       comment.done && h("div", { className: "muted small" }, "Done"),
       // A comment may be its attachments alone.
       body && h("div", { className: "words lead" }, ...mentions(body, ids)),
+      lists && comment.points?.length > 0 && listed(comment.points),
       ...files.filter(isPicture).map((file) => this.picture(file, nameOf(file))),
       attached(files.filter((file) => !isPicture(file))),
       h(
@@ -546,14 +591,27 @@ class TaskView implements View {
 
   private async comment(): Promise<void> {
     const body = this.words.value.trim();
-    if ((!body && this.tray.empty) || this.send.disabled) return;
+    if (this.send.disabled) return;
+    const picks = this.form.picking ? this.form.picks() : [];
+    // Read with the picks: while the files upload, the form may be fitted to a newer
+    // question.
+    const picksOn = picks.length > 0 ? this.form.question : null;
+    if (!body && this.tray.empty && picks.length === 0) return;
     this.sending(true);
     this.problem.hidden = true;
     this.stale = false;
     try {
       const attachments = await this.tray.upload();
       const replyTo = this.replyTo;
-      const detail = await ask({ type: "comment", task: this.id, body, replyTo, attachments });
+      const detail = await ask({
+        type: "comment",
+        task: this.id,
+        body,
+        replyTo,
+        attachments,
+        picks,
+        picksOn,
+      });
       this.words.value = "";
       this.tray.clear();
       this.answer(null);
@@ -569,9 +627,11 @@ class TaskView implements View {
 
   /** The box stays as it was sent while its files upload, which may take a while. */
   private sending(on: boolean): void {
-    this.send.disabled = on;
+    this.held = on;
     this.words.readOnly = on;
     this.tray.busy = on;
+    this.form.busy = on;
+    this.ready();
   }
 }
 

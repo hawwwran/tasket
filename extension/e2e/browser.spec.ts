@@ -221,6 +221,84 @@ test("a question of its own and a new comment wait in the panels until seen", as
   await expect(panel.locator(".title")).toHaveText(`#${second.id} ${agent.name} asks`);
 });
 
+test("a question's points are picked in a form and written out as the answer", async () => {
+  const extension = await harness.paired();
+  const agent = await agentOf("e2e-points");
+  const task = await api("POST", "/tasks", {
+    body: "Export the trips",
+    source: "app",
+    assignee: agent.name,
+  });
+  await api("POST", "/tasks/next", { agent: agent.id, task: task.id });
+  await api("POST", `/tasks/${task.id}/comments`, {
+    body: "Three things before I start.",
+    by: agent.id,
+    question: true,
+    points: [
+      {
+        ask: "Which format",
+        options: [{ text: "CSV", why: "Opens in a spreadsheet." }, { text: "JSON" }],
+        recommended: [0],
+      },
+      {
+        ask: "Which columns",
+        many: true,
+        options: [{ text: "Line" }, { text: "Stop" }, { text: "Delay" }],
+        recommended: [0, 2],
+      },
+      { ask: "Which separator", options: [{ text: "Comma" }, { text: "Tab" }] },
+    ],
+  });
+
+  const panel = await harness.context.newPage();
+  await panel.goto(`${extension}/sidepanel.html?task=${task.id}`);
+  const form = panel.locator("section.points");
+  await expect(form).toContainText("3 points to decide");
+  // The form shows the open question's points: the chat does not list them too.
+  await expect(panel.locator(".points.listed")).toHaveCount(0);
+  const box = panel.locator("footer");
+  const answer = panel.getByRole("button", { name: "Answer" });
+  await expect(box).toContainText("Pick in each point, or answer in words");
+
+  // Points left open hold the answer back; a click on the picked option takes it back.
+  await form.getByLabel("JSON").check();
+  await expect(box).toContainText("2 points left");
+  await expect(answer).toBeDisabled();
+  await form.getByLabel("JSON").click();
+  await expect(form.getByLabel("JSON")).not.toBeChecked();
+  await expect(answer).toBeEnabled();
+
+  await form.getByRole("button", { name: "Take the recommended" }).click();
+  for (const picked of ["CSV", "Line", "Delay"]) await expect(form.getByLabel(picked)).toBeChecked();
+  await expect(form.getByLabel("Stop")).not.toBeChecked();
+  await expect(box).toContainText("1 point left");
+  await form.getByLabel("A note on point 3").fill("A semicolon.");
+  await panel.getByPlaceholder("A comment on the whole, if you have one").fill("Start with one line.");
+  await answer.click();
+
+  await expect(form).toBeHidden();
+  const mine = panel.locator(".said.mine:not(.opening)");
+  await expect(mine).toContainText("None of the options.");
+  // Answered, the question lists its points to read.
+  await expect(panel.locator(".said.asks .points.listed")).toContainText("Which separator");
+  const detail = await api("GET", `/tasks/${task.id}`);
+  expect(detail.task.status).toBe("queued");
+  expect(detail.comments.at(-1).body).toBe(
+    [
+      "1. Which format",
+      "   a) CSV",
+      "2. Which columns",
+      "   a) Line",
+      "   c) Delay",
+      "3. Which separator",
+      "   None of the options.",
+      "   Note: A semicolon.",
+      "",
+      "Start with one line.",
+    ].join("\n"),
+  );
+});
+
 test("the toolbar panel lists the page's open tasks and the side panel every task", async () => {
   const extension = await harness.paired();
   const agent = await agentOf("e2e-lists");

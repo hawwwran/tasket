@@ -11,6 +11,7 @@ use tasket_types::{
     AgentPatch, AgentQuery, AgentView, Attachment, AttachmentId, AutoTake, CommentKind, InboxQuery,
     MAX_FILE, MAX_TASK_ATTACHMENTS, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
     ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn, UNKNOWN_TYPE,
+    points,
 };
 
 use crate::output::{self, say};
@@ -71,6 +72,7 @@ pub(crate) async fn add(client: &Client, add: Add) -> anyhow::Result<()> {
     let attachments = attach(client, &add.attach).await?;
     let task = client
         .create_task(&NewTask {
+            points: Vec::new(),
             title: add.title,
             body,
             done_when: add.done_when,
@@ -194,7 +196,7 @@ pub(crate) async fn show(client: &Client, id: TaskId, files: &Path) -> anyhow::R
         task.source,
         ago(task.created_at)
     );
-    say!("\n{}", task.body.trim_end());
+    say!("\n{}", points::with_points(&task.body, &task.points));
     if let Some(done_when) = &task.done_when {
         say!("\nDone when: {done_when}");
     }
@@ -261,7 +263,8 @@ pub(crate) async fn show(client: &Client, id: TaskId, files: &Path) -> anyhow::R
         );
         // A comment may be its attachments alone.
         if !comment.body.trim().is_empty() {
-            say!("{}", indent(&comment.body));
+            let said = points::with_points(&comment.body, &comment.points);
+            say!("{}", indent(&said));
         }
         for attachment in &comment.attachments {
             say!("{}", attachment_line(attachment, files));
@@ -288,6 +291,9 @@ pub(crate) async fn comment(
         .comment(
             id,
             &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
                 body: text.to_owned(),
                 by: None,
                 question: false,
@@ -358,7 +364,7 @@ pub(crate) async fn questions(client: &Client) -> anyhow::Result<()> {
             "#{} {who} asks{on}, {}:\n{}",
             task.id,
             ago(question.asked_at),
-            indent(&question.text)
+            indent(&points::with_points(&question.text, &question.points))
         );
     }
     say!("\nAnswer with: tasket comment <number> <text>");

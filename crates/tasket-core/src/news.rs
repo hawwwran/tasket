@@ -102,11 +102,11 @@ pub(crate) fn waiting(conn: &Connection, agent: AgentId) -> Result<Vec<News>> {
     let mut news: Vec<News> = stmt
         .query_map([agent], |row| {
             let comment = rows::comment(row)?;
-            let kind: String = row.get(11)?;
+            let kind: String = row.get(12)?;
             Ok(News {
                 task: TaskBrief {
                     id: comment.task,
-                    title: row.get(10)?,
+                    title: row.get(11)?,
                 },
                 answers_question: kind == TaskKind::Question.as_str()
                     && comment.kind == CommentKind::Answer,
@@ -208,6 +208,7 @@ fn question(conn: &Connection, task: Task) -> Result<Question> {
         return Ok(Question {
             text: task.body.clone(),
             comment: None,
+            points: task.points.clone(),
             asked_at: task.created_at,
             anchor: task.anchor.clone(),
             task,
@@ -228,6 +229,7 @@ fn question(conn: &Connection, task: Task) -> Result<Question> {
         Some(asked) => Question {
             text: asked.body,
             comment: Some(asked.id),
+            points: asked.points,
             asked_at: asked.created_at,
             anchor: asked.anchor.or(filed_on),
             task,
@@ -236,6 +238,7 @@ fn question(conn: &Connection, task: Task) -> Result<Question> {
         None => Question {
             text: task.title.clone(),
             comment: None,
+            points: Vec::new(),
             asked_at: task.updated_at,
             anchor: filed_on,
             task,

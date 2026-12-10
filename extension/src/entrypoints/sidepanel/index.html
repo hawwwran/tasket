@@ -36,6 +36,23 @@
         border: 1px solid var(--line); border-radius: 4px; }
       .tray .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; color: var(--muted); font-size: 12px; }
+      .points .count { color: var(--ask); font-weight: 500; }
+      .points .card { min-width: 0; padding: 10px 12px; border: 1px solid var(--line);
+        border-radius: var(--panel-radius); }
+      .points .asked { font-weight: 500; overflow-wrap: anywhere; }
+      .points .asked .any { display: block; font-weight: 400; }
+      .points .option { display: flex; align-items: baseline; gap: 8px; min-width: 0;
+        overflow-wrap: anywhere; }
+      .points .option .chip { margin-left: 6px; }
+      .points label.option { padding: 5px 8px; border: 1px solid transparent;
+        border-radius: var(--radius); cursor: pointer; }
+      .points label.option:hover { background: var(--soft); }
+      .points label.option:has(input:checked) { background: var(--accent-tint);
+        border-color: var(--accent-line); }
+      .points label.option input { flex: none; margin: 0; accent-color: var(--accent);
+        transform: translateY(2px); }
+      .points input[type="text"] { width: 100%; }
+      .points.listed { margin-top: 6px; }
       .empty { padding: 28px 14px; text-align: center; }
     </style>
   </head>

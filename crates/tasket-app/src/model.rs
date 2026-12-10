@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tasket_types::{
-    Agent, AgentId, AgentView, Change, Comment, CommentKind, Millis, Project, Task, TaskId,
+    Agent, AgentId, AgentView, Change, Comment, CommentKind, Millis, Point, Project, Task, TaskId,
     TaskKind, TaskStatus, Turn,
 };
 
@@ -42,6 +42,8 @@ pub(crate) type Load = u64;
 pub(crate) struct Asked<'a> {
     pub(crate) who: &'a str,
     pub(crate) text: &'a str,
+    /// What it asks the user to decide, when it lists that.
+    pub(crate) points: &'a [Point],
     pub(crate) at: Millis,
     /// A question of its own: the task is the question, with no title besides.
     pub(crate) own: bool,
@@ -202,7 +204,7 @@ impl Model {
             // only what a task waits on.
             Change::Comment { comment } => {
                 if comment.kind == CommentKind::Question {
-                    self.questions.insert(comment.task, comment);
+                    self.questions.insert(comment.task, *comment);
                 }
             }
         }
@@ -283,6 +285,7 @@ impl Model {
             return Some(Asked {
                 who: task.created_by.name(),
                 text: &task.body,
+                points: &task.points,
                 at: task.created_at,
                 own: true,
             });
@@ -290,6 +293,7 @@ impl Model {
         self.questions.get(&task.id).map(|question| Asked {
             who: question.author.name(),
             text: &question.body,
+            points: &question.points,
             at: question.created_at,
             own: false,
         })
@@ -445,6 +449,7 @@ mod tests {
 
     fn task(id: TaskId, status: TaskStatus, assignee: Option<AgentId>, position: f64) -> Task {
         Task {
+            points: Vec::new(),
             id,
             title: format!("task {id}"),
             body: String::new(),
@@ -632,6 +637,7 @@ mod tests {
     fn a_task_shows_its_question_only_while_it_waits_on_it() {
         let mut model = loaded(vec![task(4, TaskStatus::Blocked, Some(1), 3.0)], Vec::new());
         let question = Comment {
+            points: Vec::new(),
             id: 1,
             task: 4,
             author: Author::Agent {
@@ -646,7 +652,9 @@ mod tests {
             done: false,
             attachments: Vec::new(),
         };
-        model.apply(Change::Comment { comment: question });
+        model.apply(Change::Comment {
+            comment: Box::new(question),
+        });
         let asked = model.task(4).unwrap();
         assert_eq!(model.question(asked).unwrap().text, "Which one?");
         model.apply(Change::Task {

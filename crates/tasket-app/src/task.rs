@@ -14,13 +14,15 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, ImageType,
-    MORE_SHOWN, NewComment, Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskStatus, task_folder,
+    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, CommentKind,
+    ImageType, MORE_SHOWN, NewComment, Pick, Point, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
+    TaskStatus, task_folder,
 };
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
 use crate::attach::{self, Slot};
 use crate::chat;
+use crate::choices;
 use crate::desktop;
 use crate::link;
 use crate::model::Model;
@@ -44,6 +46,8 @@ pub(crate) struct State {
     reply: text_editor::Content,
     /// The comment the reply answers.
     reply_to: Option<CommentId>,
+    /// The user's picks on the points of the question the task waits on.
+    form: choices::Form,
     /// The comments that were new when the task opened: marked while it stays open.
     fresh: Vec<CommentId>,
     /// The user opened the task to answer it: the reply box takes the keyboard once the
@@ -57,6 +61,31 @@ pub(crate) struct State {
     early: Vec<Change>,
 }
 
+/// What the user left unsent on a task, kept while the task is closed.
+#[derive(Debug, Default)]
+pub(crate) struct Draft {
+    pub(crate) reply: String,
+    form: choices::Form,
+}
+
+impl Draft {
+    /// What the user typed for the comment that failed while its task was closed,
+    /// unless they have typed something there since. Picks that went with it are to be
+    /// sent again.
+    pub(crate) fn give_back(&mut self, failed: NewComment) {
+        if !failed.picks.is_empty() {
+            self.form.set_sent(false);
+        }
+        if self.reply.trim().is_empty() {
+            self.reply = failed.body;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.reply.trim().is_empty() && self.form.is_untouched()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     /// Each answer names its task: the user may have opened another by the time it
@@ -66,6 +95,7 @@ pub(crate) enum Message {
     Edit(text_editor::Action),
     /// Reply to this comment, or to none after all.
     ReplyTo(Option<CommentId>),
+    Form(choices::Message),
     Send,
     Status(TaskStatus),
     Assign(Target),
@@ -88,18 +118,18 @@ impl State {
     pub(crate) fn open(
         data: &DataDir,
         id: TaskId,
-        draft: Option<String>,
+        draft: Option<Draft>,
         answering: bool,
     ) -> (Self, Command<AppMessage>) {
+        let draft = draft.unwrap_or_default();
         let state = Self {
             id,
             detail: None,
             body: markdown::Content::new(),
             images: Vec::new(),
-            reply: draft.map_or_else(text_editor::Content::new, |draft| {
-                text_editor::Content::with_text(&draft)
-            }),
+            reply: text_editor::Content::with_text(&draft.reply),
             reply_to: None,
+            form: draft.form,
             fresh: Vec::new(),
             answering,
             error: None,
@@ -147,6 +177,7 @@ impl State {
                     follow.push(act(Action::Seen(self.id)));
                 }
                 self.detail = Some(*detail);
+                self.fit_form();
                 for change in std::mem::take(&mut self.early) {
                     follow.push(self.on_change(&change, data));
                 }
@@ -173,15 +204,15 @@ impl State {
                     return iced::widget::operation::focus(REPLY);
                 }
             }
-            Message::Send => {
-                let body = self.reply.text().trim().to_owned();
-                // A comment may be its files alone.
-                if body.is_empty() && !attached.has(Slot::Task(self.id)) {
-                    return Command::none();
+            Message::Form(message) => {
+                if let Some((_, points)) = self.detail.as_ref().and_then(asked_points) {
+                    self.form.update(message, points);
                 }
-                self.reply = text_editor::Content::new();
-                let reply_to = self.reply_to.take();
-                return act(Action::Comment(self.id, comment(body, reply_to)));
+            }
+            Message::Send => {
+                if let Some(comment) = self.outgoing(attached.has(Slot::Task(self.id))) {
+                    return act(Action::Comment(self.id, comment));
+                }
             }
             Message::Status(status) => {
                 return act(Action::Patch(
@@ -262,6 +293,12 @@ impl State {
         self.id
     }
 
+    /// Reads the task again, after events of it may have been missed: what it waits on
+    /// decides whether the reply box sends.
+    pub(crate) fn reload(&self, data: &DataDir) -> Command<AppMessage> {
+        load(data, self.id)
+    }
+
     /// The reply box takes the keyboard, now or once the task is there.
     pub(crate) fn answer(&mut self) -> Command<AppMessage> {
         if self.detail.is_some() {
@@ -272,19 +309,88 @@ impl State {
         }
     }
 
-    /// What the user typed for a comment that failed, back in the box unless they have
-    /// started another.
-    pub(crate) fn give_back(&mut self, reply: String, reply_to: Option<CommentId>) {
+    /// What the user typed for the comment that failed, back in the box unless they
+    /// have started another. Picks that went with it never left the form: they are to be
+    /// sent again.
+    pub(crate) fn give_back(&mut self, failed: NewComment) {
+        if !failed.picks.is_empty() {
+            self.form.set_sent(false);
+        }
         if self.reply.text().trim().is_empty() {
-            self.reply = text_editor::Content::with_text(&reply);
-            self.reply_to = reply_to;
+            self.reply = text_editor::Content::with_text(&failed.body);
+            self.reply_to = failed.reply_to;
         }
     }
 
-    /// The reply typed and not sent, to keep while the task is closed.
-    pub(crate) fn into_draft(self) -> Option<(TaskId, String)> {
-        let draft = self.reply.text();
-        (!draft.trim().is_empty()).then_some((self.id, draft))
+    /// An answer with picks is on its way. The box sends nothing more until it shows or
+    /// fails: a comment that overtook it would be taken for the answer, and the picks
+    /// refused.
+    fn is_answering(&self) -> bool {
+        self.form.is_sent() && self.detail.as_ref().and_then(asked_points).is_some()
+    }
+
+    /// The picks the reply box sends with the next answer: none where the task waits on
+    /// no points or the user answers in words alone. `Err` is how many points are open
+    /// still, which holds the answer back.
+    fn picks(&self) -> Result<Vec<Pick>, usize> {
+        let asked = self.detail.as_ref().and_then(asked_points).is_some();
+        if !asked || self.form.is_untouched() {
+            return Ok(Vec::new());
+        }
+        match self.form.left() {
+            0 => Ok(self.form.picks()),
+            left => Err(left),
+        }
+    }
+
+    /// The comment the reply box sends now, when there is one: words, picks, or with
+    /// `files` waiting under the box those alone. The words leave the box; the picks
+    /// stay in the form to look at until the answer shows.
+    fn outgoing(&mut self, files: bool) -> Option<NewComment> {
+        if self.is_answering() {
+            return None;
+        }
+        let body = self.reply.text().trim().to_owned();
+        let picks = self.picks().ok()?;
+        if body.is_empty() && picks.is_empty() && !files {
+            return None;
+        }
+        let mut comment = comment(body, self.reply_to.take());
+        if !picks.is_empty() {
+            self.form.set_sent(true);
+            comment.picks_on = self.form.asked();
+            comment.picks = picks;
+        }
+        self.reply = text_editor::Content::new();
+        Some(comment)
+    }
+
+    /// The reply typed and the options picked and not sent, to keep while the task is
+    /// closed.
+    pub(crate) fn into_draft(self) -> Option<(TaskId, Draft)> {
+        // Picks on a question answered since are over. Closed before its detail came, the
+        // task still has the form it was opened with. Picks that were sent stay too: the
+        // answer may yet fail, and then they are to be sent again.
+        let over = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| asked_points(detail).is_none());
+        let draft = Draft {
+            reply: self.reply.text(),
+            form: if over {
+                choices::Form::default()
+            } else {
+                self.form
+            },
+        };
+        (!draft.is_empty()).then_some((self.id, draft))
+    }
+
+    /// Makes the form the one for the question the task waits on now.
+    fn fit_form(&mut self) {
+        if let Some((asked, points)) = self.detail.as_ref().and_then(asked_points) {
+            self.form.fit(asked, points);
+        }
     }
 
     /// Keeps the open task and its discussion current. An agent's comment that comes in
@@ -310,12 +416,13 @@ impl State {
                     self.body = markdown::Content::parse(&task.body);
                 }
                 detail.task = (**task).clone();
+                self.fit_form();
             }
             Change::Comment { comment }
                 if comment.task == self.id
                     && !detail.comments.iter().any(|known| known.id == comment.id) =>
             {
-                detail.comments.push(comment.clone());
+                detail.comments.push((**comment).clone());
                 let mut follow = Vec::new();
                 for picture in said_pictures(comment) {
                     self.images.push((picture.id, None));
@@ -324,6 +431,7 @@ impl State {
                 if !comment.author.is_user() {
                     follow.push(act(Action::Seen(self.id)));
                 }
+                self.fit_form();
                 return Command::batch(follow);
             }
             _ => {}
@@ -393,6 +501,7 @@ impl State {
 
         // The task opens its chat, as what its filer said first.
         let mut opening = Column::new().spacing(10).push(self.words(t));
+        opening = opening.push(self.own_points(t, detail));
         if let Some(done_when) = &task.done_when {
             opening = opening.push(fact(t, "Done when", done_when));
         }
@@ -463,6 +572,7 @@ impl State {
         story = story
             .push(space().height(4))
             .push(self.words(t))
+            .push(self.own_points(t, detail))
             .push(space().height(4));
         if let Some(done_when) = &task.done_when {
             story = story.push(fact(t, "Done when", done_when));
@@ -604,7 +714,25 @@ impl State {
         opening: Option<Element<'a, AppMessage>>,
     ) -> Element<'a, AppMessage> {
         let (said, fresh) = (&detail.comments, &self.fresh);
-        chat::view(t, task, said, fresh, opening, &self.images, ASKS)
+        let asked = asked_points(detail);
+        // The form shows the open question's points: its comment does not list them too.
+        let open = asked.and_then(|(comment, _)| comment);
+        let talk = chat::view(t, task, said, fresh, opening, &self.images, open, ASKS);
+        match asked {
+            Some((_, points)) => {
+                let form = self.form.view(t, points, |message| {
+                    AppMessage::Task(Message::Form(message))
+                });
+                column![talk, form].spacing(12).into()
+            }
+            None => talk,
+        }
+    }
+
+    /// The points of a question of its own that is answered, to read under its words.
+    fn own_points<'a>(&self, t: T, detail: &'a TaskDetail) -> Option<Element<'a, AppMessage>> {
+        let points = &detail.task.points;
+        (!points.is_empty() && asked_points(detail).is_none()).then(|| choices::listed(t, points))
     }
 
     fn reply_box<'a>(
@@ -615,11 +743,15 @@ impl State {
     ) -> Element<'a, AppMessage> {
         let slot = Slot::Task(self.id);
         let asked = task.status == TaskStatus::Blocked;
+        let picking = self.detail.as_ref().and_then(asked_points).is_some();
+        let left = self.picks().err().unwrap_or(0);
         // The user's comment on a done task gives it back to its agent (plan section 7).
         let reopens = task.status == TaskStatus::Done && task.kind == TaskKind::Task;
         let editor = text_editor(&self.reply)
             .id(REPLY)
-            .placeholder(if asked {
+            .placeholder(if picking {
+                "A comment on the whole, if you have one"
+            } else if asked {
                 "Your answer to the question"
             } else if reopens {
                 "A comment for the agent reopens the task"
@@ -641,8 +773,21 @@ impl State {
         let send = button(ui::small_label(t, if asked { "Answer" } else { "Comment" }))
             .padding(ui::button_padding(t, true))
             .style(t.primary())
-            .on_press(AppMessage::Task(Message::Send));
-        let hint = muted(t, "Ctrl+Enter sends");
+            .on_press_maybe(
+                (left == 0 && !self.is_answering()).then_some(AppMessage::Task(Message::Send)),
+            );
+        let hint = muted(
+            t,
+            match left {
+                0 if self.is_answering() => "Sending your answer".to_owned(),
+                0 if picking && self.form.is_untouched() => {
+                    "Pick in each point, or answer in words".to_owned()
+                }
+                0 => "Ctrl+Enter sends".to_owned(),
+                1 => "1 point left".to_owned(),
+                left => format!("{left} points left"),
+            },
+        );
         let (edge, width, corners) = match t.layout {
             Layout::Lanes => (t.line, 1.0, border::radius(t.panel_radius)),
             // Squared where the user's own bubble would point.
@@ -693,9 +838,30 @@ fn drawn(file: &Attachment) -> bool {
     file.picture() && matches!(file.image(), Some(ImageType::Png | ImageType::Jpeg))
 }
 
+/// The points of the question the task waits on, with the comment that asks them: none
+/// for a question of its own.
+fn asked_points(detail: &TaskDetail) -> Option<(Option<CommentId>, &[Point])> {
+    let task = &detail.task;
+    if task.status != TaskStatus::Blocked {
+        return None;
+    }
+    let (asked, points) = match task.kind {
+        TaskKind::Question => (None, task.points.as_slice()),
+        TaskKind::Task => {
+            let mut said = detail.comments.iter().rev();
+            let question = said.find(|comment| comment.kind == CommentKind::Question)?;
+            (Some(question.id), question.points.as_slice())
+        }
+    };
+    (!points.is_empty()).then_some((asked, points))
+}
+
 fn comment(body: String, reply_to: Option<CommentId>) -> NewComment {
     // On a task with a question, the server takes the user's comment as the answer.
     NewComment {
+        picks: Vec::new(),
+        picks_on: None,
+        points: Vec::new(),
         body,
         by: None,
         question: false,
@@ -1026,4 +1192,96 @@ fn confirm_delete<'a>(t: T, task: &Task) -> Element<'a, AppMessage> {
     .width(Length::Fill)
     .style(move |_| theme::fill(t.soft, t.panel_radius))
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view_tests::detail_with_points;
+
+    fn opened(draft: Option<Draft>) -> State {
+        let data = DataDir::at("/nonexistent/tasket");
+        let (mut state, _) = State::open(&data, 14, draft, false);
+        let detail = Message::Detail(14, Ok(Box::new(detail_with_points())));
+        let _ = state.update(detail, &data, &attach::State::default());
+        state
+    }
+
+    fn pick(state: &mut State, message: choices::Message) {
+        let data = DataDir::at("/nonexistent/tasket");
+        let _ = state.update(Message::Form(message), &data, &attach::State::default());
+    }
+
+    #[test]
+    fn the_reply_box_sends_the_picks_once_no_point_is_open() {
+        let mut state = opened(None);
+        // In words alone, the form is left out of it.
+        state.reply = text_editor::Content::with_text("Let us talk first.");
+        let words = state.outgoing(false).unwrap();
+        assert_eq!(words.body, "Let us talk first.");
+        assert!(words.picks.is_empty());
+
+        pick(&mut state, choices::Message::Pick(0, 1));
+        assert_eq!(state.picks(), Err(2));
+        state.reply = text_editor::Content::with_text("Only on the cart page.");
+        assert!(state.outgoing(false).is_none());
+        assert_eq!(state.reply.text().trim(), "Only on the cart page.");
+
+        pick(&mut state, choices::Message::Recommended);
+        pick(&mut state, choices::Message::Note(2, "Neither.".into()));
+        let answer = state.outgoing(false).unwrap();
+        assert_eq!(answer.body, "Only on the cart page.");
+        let picked: Vec<_> = answer
+            .picks
+            .iter()
+            .map(|pick| (pick.point, pick.options.as_slice(), pick.note.as_str()))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                (0, &[0][..], ""),
+                (1, &[0, 1][..], ""),
+                (2, &[][..], "Neither.")
+            ]
+        );
+        assert_eq!(answer.picks_on, Some(1));
+        // On its way, the picks are not changed and the box sends nothing that could
+        // overtake them.
+        pick(&mut state, choices::Message::Pick(0, 1));
+        state.reply = text_editor::Content::with_text("And the footer?");
+        assert!(state.outgoing(false).is_none());
+        // Another comment's failure does not send them again.
+        state.give_back(comment(String::new(), None));
+        assert!(state.outgoing(false).is_none());
+        // The task closed with the answer under way: its failure finds the picks there.
+        let (_, mut draft) = state.into_draft().unwrap();
+        draft.give_back(answer.clone());
+        let mut state = opened(Some(draft));
+        let again = state.outgoing(false).unwrap();
+        assert_eq!(again.body, "And the footer?");
+        assert_eq!(again.picks[0].options, [0]);
+        // Failed with the task open, they go again as well.
+        state.give_back(again);
+        assert_eq!(state.outgoing(false).unwrap().picks.len(), 3);
+    }
+
+    #[test]
+    fn picks_left_unsent_are_kept_for_when_the_task_opens_again() {
+        let mut state = opened(None);
+        pick(&mut state, choices::Message::Pick(1, 2));
+        let (task, draft) = state.into_draft().unwrap();
+        assert_eq!(task, 14);
+        assert!(draft.reply.is_empty());
+        let mut state = opened(Some(draft));
+        assert_eq!(state.picks(), Err(2));
+        pick(&mut state, choices::Message::Pick(0, 0));
+        pick(&mut state, choices::Message::Pick(2, 1));
+        assert_eq!(state.picks().unwrap()[1].options, [2]);
+        // Closed again before its detail came, the task keeps them all the same.
+        let (_, draft) = state.into_draft().unwrap();
+        let data = DataDir::at("/nonexistent/tasket");
+        let (unloaded, _) = State::open(&data, 14, Some(draft), false);
+        let (_, draft) = unloaded.into_draft().unwrap();
+        assert_eq!(opened(Some(draft)).picks().unwrap().len(), 3);
+    }
 }

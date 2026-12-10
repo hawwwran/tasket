@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, News, SessionSource, Source,
-    TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, News, Pick, Point, SessionSource,
+    Source, TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -110,6 +110,10 @@ pub struct NewTask {
     /// waits for the user's answer from the start and is never queued.
     #[serde(default)]
     pub question: bool,
+    /// What a question asks the user to decide, each point with its options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub points: Vec<Point>,
     /// The page a question is about, with `element`.
     #[serde(default)]
     pub page: Option<String>,
@@ -176,6 +180,20 @@ pub struct NewComment {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional = nullable))]
     pub attachments: Vec<AttachmentId>,
+    /// What a question asks the user to decide, each point with its options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub points: Vec<Point>,
+    /// The user's picks on the points of the question this answers. The server writes
+    /// them out as the answer's words, before `body`; with any, the body may be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub picks: Vec<Pick>,
+    /// The question the picks were made on: the comment that asks it, none for a
+    /// question of its own. Picks made on another question than the one the task waits
+    /// on now are refused, as their places would name its options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks_on: Option<CommentId>,
 }
 
 /// Body of `POST /tasks/{id}/complete`. The summary is filed as a comment marked `done`.

@@ -3,6 +3,7 @@ import type { Anchor } from "./Anchor";
 import type { Attachment } from "./Attachment";
 import type { Author } from "./Author";
 import type { CommentKind } from "./CommentKind";
+import type { Point } from "./Point";
 
 export type Comment = { 
 /**
@@ -21,4 +22,8 @@ anchor: Anchor | null,
  * The summary its author completed the task with. Its kind is `note`, so that a
  * client from before summaries were comments reads it as one.
  */
-done: boolean, attachments: Array<Attachment>, };
+done: boolean, attachments: Array<Attachment>, 
+/**
+ * What a question asks the user to decide, when it lists that.
+ */
+points: Array<Point>, };
