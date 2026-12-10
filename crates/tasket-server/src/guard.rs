@@ -12,8 +12,9 @@ use crate::pairing;
 use crate::secret::same;
 use crate::state::{AppState, Failure};
 
-/// Answers without a token, so a client can tell whether Tasket runs on the port.
-const OPEN_PATH: &str = "/health";
+/// Answer without a token: `/health`, so a client can tell whether Tasket runs on the
+/// port, and `/`, the page that tells the same to a person with a browser.
+const OPEN_PATHS: [&str; 2] = ["/health", "/"];
 /// Where the extension trades a code for the token, which it does not have yet.
 const PAIR_PATH: &str = "/pair";
 /// Only the data dir's token manages pairings: an extension that could pair itself
@@ -24,7 +25,7 @@ const USER_ONLY: [&str; 4] = ["/pair/codes", "/pairings", "/app/", "/settings"];
 /// Who sent a request, as the guard found out. Routes behind it read it as an extension.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Caller {
-    /// A route that needs no token: `/health` and `/pair`.
+    /// A route that needs no token: `/health`, `/` and `/pair`.
     Open,
     /// The data dir's token.
     User,
@@ -78,7 +79,7 @@ fn check(state: &AppState, headers: &HeaderMap, path: &str) -> Result<Caller, Fa
             "Tasket answers no web page, and no extension that is not paired",
         ));
     }
-    if path == OPEN_PATH {
+    if OPEN_PATHS.contains(&path) {
         return Ok(Caller::Open);
     }
     let presented = headers

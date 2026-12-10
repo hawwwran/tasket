@@ -9,7 +9,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
-use axum::http::header::ORIGIN;
+use axum::http::header::{CONTENT_SECURITY_POLICY, ORIGIN};
+use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, patch, post};
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health, Inbox,
@@ -32,6 +33,7 @@ type Reply<T> = Result<Json<T>, Failure>;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/", get(home))
         .route("/health", get(health))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/next", post(next_task))
@@ -93,6 +95,15 @@ async fn app_focus(State(state): State<AppState>) -> Json<AppFocus> {
     Json(AppFocus {
         running: state.app_focus.send(()).is_ok(),
     })
+}
+
+/// What a browser shows at the server's address: that this is Tasket's server, and no
+/// more. The page loads nothing and runs nothing.
+async fn home() -> impl IntoResponse {
+    let page = include_str!("home.html").replace("{version}", env!("CARGO_PKG_VERSION"));
+    let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; \
+                  frame-ancestors 'none'";
+    ([(CONTENT_SECURITY_POLICY, policy)], Html(page))
 }
 
 async fn health() -> Json<Health> {

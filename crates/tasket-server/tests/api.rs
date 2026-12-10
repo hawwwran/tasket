@@ -61,6 +61,33 @@ async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+async fn a_browser_at_the_address_is_told_what_answers_there() {
+    let app = app();
+    let home = |host: &str| {
+        Request::get("/")
+            .header("host", host)
+            .body(Body::empty())
+            .unwrap()
+    };
+    // No token: the page says no more than `/health` does.
+    let response = app.clone().oneshot(home(HOST)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    assert!(response.headers().contains_key("content-security-policy"));
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let page = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(page.contains("<h1>Tasket server</h1>"), "{page}");
+    assert!(page.contains(env!("CARGO_PKG_VERSION")), "{page}");
+
+    let (status, body) = call(&app, home("evil.example:7787")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "forbidden_host");
+}
+
+#[tokio::test]
 async fn the_guard_turns_away_foreign_requests() {
     let app = app();
     let health = |host: &str| {

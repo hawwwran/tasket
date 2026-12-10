@@ -217,7 +217,9 @@ The API listens on localhost, and any web page the user opens can send requests 
 Measures:
 
 - **Bind to 127.0.0.1 only.**
-- **Bearer token on every request** (`Authorization: Bearer <token>`).
+- **Bearer token on every request** (`Authorization: Bearer <token>`), but for
+  `/health` and the page at `/`, which say only that Tasket answers here and its
+  version, and `POST /pair` (below).
   - Generated on first start and stored in a file only the user can read. The CLI, bridge,
     hooks and app read it from there.
   - A custom header makes browsers ask the server before any cross-origin request.
@@ -230,8 +232,8 @@ Measures:
 - **The later `/mcp` endpoint.** rmcp's streamable HTTP server defaults `allowed_hosts` to
   loopback, but leaves origin checking off until `allowed_origins` is set.
 - **Extension pairing.** `tasket pair` (or the app) shows the port and a code. The
-  extension's options page sends the code to `POST /pair` on that port, the one route that
-  needs no token. It accepts only a `chrome-extension://` or `moz-extension://` Origin, and
+  extension's options page sends the code to `POST /pair` on that port, which needs no
+  token. It accepts only a `chrome-extension://` or `moz-extension://` Origin, and
   a code valid once, for two minutes, with a few attempts, so a page cannot guess one. It
   answers with a token of the extension's own and records its origin for the Origin check.
   `tasket pair --remove` revokes the token, and the origin with the last pairing that has
@@ -483,6 +485,10 @@ agent as news. No agent can close one, and the user can dismiss it unanswered.
 ### REST (JSON, bearer token)
 
 - `GET /health`
+- `GET /` is no part of the API: a page for a person who opens the server's address in a
+  browser, which says that this is Tasket's server and its version (the user,
+  2026-12-10: "simple nice info, that it's tasket server"). Like `/health` it needs no
+  token; it loads and runs nothing.
 - `GET, POST /tasks` (`?page=` gives the tasks filed from a page, its query aside, and its
   fragment unless that is a hash route like `#/orders`; `?status=done,cancelled&latest=20`
   the last 20 to close, the latest first); `GET, PATCH, DELETE /tasks/{id}` (DELETE

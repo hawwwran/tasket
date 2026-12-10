@@ -2,8 +2,8 @@
 //!
 //! It listens on 127.0.0.1 only, checks the `Host` header against DNS rebinding,
 //! refuses requests from any `Origin` but a paired extension's, and wants a bearer
-//! token (the data dir's, or a paired extension's own) on everything but `/health`
-//! and `/pair`.
+//! token (the data dir's, or a paired extension's own) on everything but `/health`,
+//! the page at `/` and `/pair`.
 
 mod attachments;
 mod extract;
