@@ -763,9 +763,14 @@ and follows `/events` in a subscription, so every view updates live.
     alone. So is a `settings.json` whose mode allows no write, as one a configuration
     manager keeps: Install and Uninstall then name the rule to add or take out where the
     file is made. The docs do not say whether the rule holds outside the working
-    directories and for pictures and PDFs; if the trial finds it does not, the folder goes
-    under `permissions.additionalDirectories` instead, which also covers a session with
-    `blockReadsOutsideWorkingDirectories`.
+    directories and for pictures and PDFs. A trial on 2026-12-10 with `claude -p`
+    (Claude Code 2.1.341) on the dev config dir, where nobody answers a prompt, showed
+    that it does: without the rule a text file, a PNG and a PDF in the folder were each
+    refused, with it each was read, and a file outside the folder stayed refused. Through
+    a linked path the file was refused with either rule alone and read with both. By the
+    docs, a session with `blockReadsOutsideWorkingDirectories` needs the folder under
+    `permissions.additionalDirectories` instead: that was not tried, and Install does not
+    write it.
   - **Binaries.** The `tasket` the written files call: the CLI's own path. The app installs
     through the host `tasket` in `~/.local/share/tasket/bin` (Phase 3b), so that is the
     path, never one inside the Flatpak. A path that does not last (inside an AppImage
@@ -1934,8 +1939,9 @@ So:
    comments; the brief, the `task` tool and the news with the paths; `comment` and
    `complete` with `attachments` for agents; the CLI's `--attach`. Built on 2026-12-09,
    and so is the rule Install writes for Claude Code to read the attachments folder
-   without asking. Whether a session then opens a text file, a picture and a PDF there
-   unasked is still to be tried, with `claude -p` on the dev config dir. Until steps 3 and
+   without asking. In a trial on 2026-12-10 a `claude -p` session read a text file, a
+   picture and a PDF there with the rule and was refused each without it (section 10,
+   Attachments). Until steps 3 and
    4 the chat names a message's attachments, a line each, and shows the task's own images
    as before. Opening them was taken ahead of those steps (the user, 2026-12-09: "the
    attachments should be openable"): in the app a click on a line or a picture opens the
