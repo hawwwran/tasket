@@ -757,8 +757,12 @@ and follows `/events` in a subscription, so every view updates live.
     there, Uninstall takes them out again, and with them a list or a `permissions` they
     were alone in. Uninstall knows the rules of the data dir it runs for, not those an
     install for another data dir wrote. Tasket counts as set up without the rules, since
-    Claude Code then only asks. They are written last, so all else is done before a write
-    of theirs can fail; such a failure still ends Install with an error. Adding a rule
+    Claude Code then only asks. They are written last, and a write of theirs that fails
+    ends nothing: Install makes its other changes, warns on standard error (`tasket:
+    warning: ...`) and exits with 0, and the next Install plans the rule again. While a
+    rule Install can add is missing, the Integrations view says beside *set up* that
+    Claude Code still asks, with *Allow reading* to add it, and it shows an install's
+    warning with *Try again*. A rule Uninstall cannot take out is an error. Adding a rule
     writes the `allow` list anew, an entry a line. `permissions` of another shape are left
     alone. So is a `settings.json` whose mode allows no write, as one a configuration
     manager keeps: Install and Uninstall then name the rule to add or take out where the

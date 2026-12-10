@@ -226,14 +226,32 @@ impl Drop for Group {
     }
 }
 
-/// What a `tasket` that failed said, without its `tasket: ` prefix.
+/// What a `tasket` puts before a warning: something it could not do and went on without.
+const WARNING: &str = "tasket: warning: ";
+
+/// What a `tasket` that failed said, without its `tasket: ` prefix and without what it
+/// warned of before it failed.
 pub(crate) fn complaint(output: &Output) -> String {
     let said = String::from_utf8_lossy(&output.stderr);
+    let said: Vec<&str> = said
+        .lines()
+        .filter(|line| !line.starts_with(WARNING))
+        .collect();
+    let said = said.join("\n");
     let said = said.trim();
     match said.strip_prefix("tasket: ").unwrap_or(said) {
         "" => format!("tasket failed ({})", output.status),
         said => said.to_owned(),
     }
+}
+
+/// What a `tasket` warned of, a line each on standard error.
+pub(crate) fn warnings(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter_map(|line| line.strip_prefix(WARNING))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(all(test, unix))]
@@ -272,6 +290,26 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ran.stdout, b"hi\n");
+        assert_eq!(complaint(&ran), "oops");
+        assert!(warnings(&ran).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_that_went_through_tells_what_it_warned_of() {
+        let ran = run(
+            shell(),
+            vec![
+                "-c",
+                "echo Done.; echo 'tasket: warning: no rule' >&2; echo 'tasket: oops' >&2; \
+                 echo 'tasket: warning: try again' >&2",
+            ],
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert!(ran.status.success());
+        assert_eq!(warnings(&ran), ["no rule", "try again"]);
+        // Had it failed, the error would stand without them.
         assert_eq!(complaint(&ran), "oops");
     }
 

@@ -43,8 +43,8 @@ pub use codex::{
 };
 pub use config_dirs::{ConfigDir, detect_config_dirs};
 pub use plan::{
-    ApplyError, Change, InstallOptions, Integration, Plan, Skip, codex_plan, codex_removal, plan,
-    removal,
+    ApplyError, Change, InstallOptions, Integration, Plan, Skip, Unmade, codex_plan, codex_removal,
+    plan, removal,
 };
 pub use plugin::{FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
 pub use read_rule::ReadRuleState;

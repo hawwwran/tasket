@@ -31,6 +31,11 @@ pub struct ClientSummary {
     pub outdated: bool,
     /// What is set up where, as `tasket install --check` prints it.
     pub lines: Vec<String>,
+    /// Claude Code asks before it reads an attachment, and Install can add the rule that
+    /// stops it. Tasket counts as set up without. Missing from a `tasket` older than the
+    /// rule.
+    #[serde(default)]
+    pub lacks_read_rule: bool,
 }
 
 /// What Install, Uninstall or the service's install would do.
@@ -152,17 +157,21 @@ impl Report {
                 set_up,
                 outdated: fits && !set_up && outdated,
                 lines,
+                lacks_read_rule: false,
             }
         };
         let (cc, codex) = (&self.claude_code, &self.codex);
         CheckSummary {
             version: self.version.clone(),
-            claude_code: client(
-                cc.is_present(),
-                cc.is_set_up(&self.version),
-                cc.is_outdated(&self.version),
-                self.claude_code_lines(),
-            ),
+            claude_code: ClientSummary {
+                lacks_read_rule: cc.lacks_read_rule(),
+                ..client(
+                    cc.is_present(),
+                    cc.is_set_up(&self.version),
+                    cc.is_outdated(&self.version),
+                    self.claude_code_lines(),
+                )
+            },
             codex: client(
                 codex.is_present(),
                 codex.is_set_up(),

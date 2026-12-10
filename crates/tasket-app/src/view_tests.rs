@@ -576,6 +576,7 @@ fn not_set_up() -> CheckSummary {
                 "  marketplace: not added".into(),
                 "  plugin: not installed".into(),
             ],
+            lacks_read_rule: false,
         },
         codex: ClientSummary::default(),
     }
@@ -724,6 +725,78 @@ fn a_band_closed_in_the_banner_stays_on_the_integrations_view() {
 }
 
 #[test]
+fn claude_code_that_asks_before_reading_attachments_is_offered_the_rule() {
+    let mut app = loaded();
+    let mut clients = not_set_up();
+    clients.claude_code.set_up = true;
+    clients.claude_code.lacks_read_rule = true;
+    checked(&mut app, service_set_up(), clients);
+    let mut ui = screen(&app);
+    assert!(
+        ui.find("Allow reading").is_err(),
+        "Tasket is set up without the rule: the banner has no band for it"
+    );
+    drop(ui);
+    let _ = app.update(Message::Show(Screen::Integrations));
+    let mut ui = screen(&app);
+    for text in [
+        "asks to read",
+        "Tasket is set up for Claude Code. Claude Code still asks before an agent reads an \
+         attachment.",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    keep(&app, "integrations-read-rule-offer");
+    ui.click("Allow reading").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::SetUp(
+                Part::ClaudeCode
+            ))]
+        ),
+        "{messages:?}"
+    );
+
+    // The install went through, but could not write the rule: it warns, and the user
+    // can have it tried again.
+    let _ = app.update(integrations(integrations::Message::Applied(
+        Part::ClaudeCode,
+        Ok(integrations::Said {
+            last: "Nothing changed.".into(),
+            warnings: vec![
+                "the rule for reading attachments was not added, so Claude Code asks before \
+                 it reads one: /home/user/.claude/settings.json: Permission denied (os error \
+                 13)"
+                .into(),
+                "install again to try once more".into(),
+            ],
+        }),
+    )));
+    let mut ui = screen(&app);
+    for text in [
+        "The rule for reading attachments was not added, so Claude Code asks before it reads \
+         one: /home/user/.claude/settings.json: Permission denied (os error 13).",
+        "Install again to try once more.",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the view");
+    }
+    keep(&app, "integrations-read-rule-warning");
+    ui.click("Try again").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::Integrations(integrations::Message::SetUp(
+                Part::ClaudeCode
+            ))]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
 fn codex_is_offered_from_the_same_check_as_claude_code() {
     let mut app = loaded();
     let mut clients = not_set_up();
@@ -737,6 +810,7 @@ fn codex_is_offered_from_the_same_check_as_claude_code() {
             "~/.codex/config.toml:".into(),
             "  MCP server tasket: not added".into(),
         ],
+        lacks_read_rule: false,
     };
     checked(&mut app, service_set_up(), clients);
     let mut ui = screen(&app);

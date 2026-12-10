@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use clap::{ArgGroup, Args, ValueEnum};
 use tasket_install::{
     CODEX_HOME_ENV, Change, ClaudeCli, ConfigDir, InstallOptions, Integration, Plan, PlanSummary,
-    Report, Setup, Skip, SystemClaude, TasketBinary, check, codex_plan, codex_removal,
+    Report, Setup, Skip, SystemClaude, TasketBinary, Unmade, check, codex_plan, codex_removal,
     detect_config_dirs, plan, removal,
 };
 use tasket_types::paths::DataDir;
@@ -158,17 +158,17 @@ impl Machine {
     }
 
     /// Makes the changes, or says how far they got. `before` were made already, of
-    /// `total` in all, as the user saw them numbered.
-    fn apply(&self, planned: &Plan, before: usize, total: usize) -> anyhow::Result<()> {
-        if let Err(failed) = planned.apply(self.claude()) {
+    /// `total` in all, as the user saw them numbered. Returned are the ones that failed
+    /// and that Tasket is set up without.
+    fn apply(&self, planned: &Plan, before: usize, total: usize) -> anyhow::Result<Vec<Unmade>> {
+        planned.apply(self.claude()).or_else(|failed| {
             let done = before + failed.done;
             bail!(
                 "made {done} of {total} changes; change {} failed: {}",
                 done + 1,
                 failed.error
             );
-        }
-        Ok(())
+        })
     }
 }
 
@@ -271,9 +271,16 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         data.create()
             .with_context(|| format!("creating {}", data.path().display()))?;
     }
-    machine.apply(&planned, 0, planned.changes.len())?;
+    let unmade = machine.apply(&planned, 0, planned.changes.len())?;
+    let made = planned.changes.len() - unmade.len();
+    for unmade in &unmade {
+        output::warn(&unmade.to_string());
+    }
+    if !unmade.is_empty() {
+        output::warn("install again to try once more");
+    }
     if let Some(why) = shortfall {
-        bail!("made the {} changes, but {why}", planned.changes.len());
+        bail!("made the {made} changes, but {why}");
     }
     // The plan leaves alone what reinstalling does not mend, as for an empty plan above.
     let after = check(&setup);
@@ -283,9 +290,13 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
     };
     if !set_up {
         bail!(
-            "made the {} changes, but Tasket is still not set up; see tasket install --check",
-            planned.changes.len()
+            "made the {made} changes, but Tasket is still not set up; see tasket install --check"
         );
+    }
+    if made == 0 {
+        // One line, as below. The warnings said what was not done.
+        say!("Nothing changed.");
+        return Ok(ExitCode::SUCCESS);
     }
     match target {
         Target::ClaudeCode => say!(
@@ -457,6 +468,7 @@ impl ClientRemoval {
         let total = self.plans.iter().map(|plan| plan.changes.len()).sum();
         let mut before = 0;
         for plan in &self.plans {
+            // Nothing comes back unmade: a removal has no change it goes on without.
             self.machine.apply(plan, before, total)?;
             before += plan.changes.len();
         }

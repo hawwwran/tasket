@@ -137,6 +137,9 @@ pub(crate) struct Status {
     service: Option<Service>,
     /// A browser's profiles that hold the extension.
     profiles: Vec<String>,
+    /// Claude Code asks before it reads an attachment, and Install can add the rule that
+    /// stops it.
+    lacks_read_rule: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +278,17 @@ impl Status {
         if let Some(service) = &self.service {
             return service.told();
         }
+        if self.set_up && self.lacks_read_rule {
+            return Told {
+                pills: vec![self.set_up_pill(part), ("asks to read", Chip::Ask)],
+                says: format!(
+                    "{} Claude Code still asks before an agent reads an attachment.",
+                    self.set_up_text(part)
+                ),
+                warns: None,
+                offer: Some("Allow reading"),
+            };
+        }
         let (pill, says, offer) = match (self.set_up, self.outdated) {
             (true, _) => (self.set_up_pill(part), self.set_up_text(part), None),
             // Codex's entries carry no version: only how they are written differs.
@@ -360,7 +374,19 @@ enum Setup {
     Applying,
     /// What the install said last.
     Done(String),
+    /// Done but for what Tasket is set up without, which the install warned of.
+    Warned {
+        said: String,
+        warnings: Vec<String>,
+    },
     Failed(String),
+}
+
+/// What an install that went through said last, and what it warned of.
+#[derive(Debug, Clone)]
+pub(crate) struct Said {
+    pub(crate) last: String,
+    pub(crate) warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -377,7 +403,7 @@ pub(crate) enum Message {
     Planned(Part, Run, Result<PlanSummary, String>),
     ReplaceStatusLine(bool),
     Apply(Part),
-    Applied(Part, Result<String, String>),
+    Applied(Part, Result<Said, String>),
     Close(Part),
     /// Takes the part's band out of the banner.
     Hide(Part),
@@ -535,7 +561,7 @@ impl From<ServiceSummary> for Status {
                 state,
                 blocked: service.blocked,
             }),
-            profiles: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -559,6 +585,7 @@ impl From<ClientSummary> for Status {
             set_up: client.set_up,
             outdated: client.outdated,
             lines: client.lines,
+            lacks_read_rule: client.lacks_read_rule,
             ..Self::default()
         }
     }
@@ -775,7 +802,11 @@ impl State {
             Message::Apply(part) => return self.apply(part),
             Message::Applied(part, outcome) => {
                 self.section_mut(part).setup = match outcome {
-                    Ok(said) => Setup::Done(said),
+                    Ok(said) if said.warnings.is_empty() => Setup::Done(said.last),
+                    Ok(said) => Setup::Warned {
+                        said: said.last,
+                        warnings: said.warnings,
+                    },
                     Err(err) => Setup::Failed(err),
                 };
                 // A restart this install held back goes now. The server may answer only
@@ -981,7 +1012,7 @@ impl State {
         self.section_mut(part).setup = Setup::Applying;
         let args = part.install_args(&["--yes"], self.replace_status_line);
         Task::perform(host::run(host, args, APPLY_LIMIT), move |outcome| {
-            AppMessage::Integrations(Message::Applied(part, last_word(outcome)))
+            AppMessage::Integrations(Message::Applied(part, said(outcome)))
         })
     }
 
@@ -1005,7 +1036,7 @@ impl State {
         self.service.setup = Setup::Applying;
         let args = Part::Service.install_args(&["--yes"], false);
         Task::perform(host::run(host, args, APPLY_LIMIT), |outcome| {
-            AppMessage::Integrations(Message::Applied(Part::Service, last_word(outcome)))
+            AppMessage::Integrations(Message::Applied(Part::Service, said(outcome)))
         })
     }
 
@@ -1169,8 +1200,8 @@ impl State {
                 },
             ));
         match &self.removal {
-            // Once done, removed_view takes the window's place.
-            Setup::Done(_) => {}
+            // Once done, removed_view takes the window's place. A removal warns of nothing.
+            Setup::Done(_) | Setup::Warned { .. } => {}
             Setup::Closed => {
                 column = column.push(action(
                     t,
@@ -1392,6 +1423,15 @@ impl State {
                 panel = panel
                     .push(ui::alert(t, said.as_str(), t.done))
                     .push(close("Close"));
+            }
+            // The next plan holds what was not done again.
+            Setup::Warned { said, warnings } => {
+                let again = action(t, "Try again", Weight::Quiet, Some(Message::SetUp(part)));
+                panel = panel.push(ui::body(t, said.as_str()));
+                for warning in warnings {
+                    panel = panel.push(ui::alert(t, sentence(warning), t.ask));
+                }
+                panel = panel.push(row![again, close("Close")].spacing(SPACING));
             }
             Setup::Failed(err) => {
                 let again = action(t, "Try again", Weight::Quiet, Some(Message::SetUp(part)));
@@ -1636,6 +1676,11 @@ fn last_word(outcome: Result<Output, String>) -> Result<String, String> {
             Err(host::complaint(&output))
         }
     })
+}
+
+fn said(outcome: Result<Output, String>) -> Result<Said, String> {
+    let warnings = outcome.as_ref().map(host::warnings).unwrap_or_default();
+    last_word(outcome).map(|last| Said { last, warnings })
 }
 
 /// A clause of the CLI's, which starts in lower case after its `tasket: `, as a sentence.

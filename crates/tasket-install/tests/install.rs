@@ -780,6 +780,46 @@ fn permissions_of_another_shape_are_left_alone_and_hold_nothing_else_up() {
 }
 
 #[test]
+fn a_rule_that_cannot_be_written_holds_nothing_up_and_is_planned_again() {
+    let machine = machine("{}");
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(report.claude_code.lacks_read_rule());
+    let planned = plan(&report, InstallOptions::default());
+    // Since the check, the file's permissions took a shape the rule does not join.
+    let settings = machine.home.join(".claude/settings.json");
+    fs::write(&settings, "{\"permissions\": {\"allow\": \"everything\"}}").unwrap();
+
+    let unmade = planned.apply(Some(&claude)).unwrap();
+
+    assert_eq!(unmade.len(), 1);
+    assert_eq!(unmade[0].at, planned.changes.len() - 1);
+    let said = unmade[0].to_string();
+    assert!(
+        said.starts_with(
+            "the rule for reading attachments was not added, so Claude Code asks before it \
+             reads one: "
+        ) && said.ends_with("settings.json: `permissions.allow` is not a list"),
+        "{said}"
+    );
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION));
+
+    // Once the file takes the rule, the next install adds it and has nothing else to do.
+    let mut mended: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    mended.as_object_mut().unwrap().remove("permissions");
+    fs::write(&settings, mended.to_string()).unwrap();
+    let report = run_check(&machine, &claude, VERSION);
+    assert!(report.claude_code.lacks_read_rule());
+    let again = plan(&report, InstallOptions::default());
+    assert!(matches!(&again.changes[..], [Change::AllowReading { .. }]));
+    assert!(again.apply(Some(&claude)).unwrap().is_empty());
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(!after.claude_code.lacks_read_rule());
+    assert_eq!(after.claude_code.read_rules[0].state, ReadRuleState::SetUp);
+}
+
+#[test]
 fn read_only_settings_are_told_of_the_rule_and_not_written() {
     // As a configuration manager keeps them, with Tasket's status line in them.
     let machine = machine("{}");
@@ -814,6 +854,7 @@ fn read_only_settings_are_told_of_the_rule_and_not_written() {
         )
     );
     assert!(!planned.skipped[0].is_blocking());
+    assert!(!report.claude_code.lacks_read_rule());
     planned.apply(Some(&claude)).unwrap();
     assert_eq!(fs::read_to_string(&settings).unwrap(), kept);
     let after = run_check(&machine, &claude, VERSION);

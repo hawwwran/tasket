@@ -46,6 +46,14 @@ fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
+/// A warning on standard error, for what a command could not do and went on without. The
+/// app tells it by its prefix (`host::warning` there) and shows it with what the command
+/// said last.
+pub(crate) fn warn(message: &str) {
+    // Not `eprintln!`: standard error may be gone, and that would panic.
+    let _ = writeln!(io::stderr(), "tasket: warning: {message}");
+}
+
 pub(crate) fn unwritable(err: io::Error) -> ! {
     if err.kind() == io::ErrorKind::BrokenPipe {
         std::process::exit(BROKEN_PIPE);

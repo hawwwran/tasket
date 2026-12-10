@@ -128,12 +128,18 @@ pub struct ReadRuleReport {
 }
 
 impl ReadRuleReport {
+    /// The rules that are not there and can be added: none when all are, or when no rule
+    /// can name the folder, or the file's `permissions` cannot be read.
+    pub fn missing(&self) -> Vec<String> {
+        match &self.state {
+            ReadRuleState::Missing => self.rules.clone(),
+            ReadRuleState::Partly { missing, .. } => vec![missing.clone()],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn describe(&self) -> String {
-        let asks = matches!(
-            self.state,
-            ReadRuleState::Missing | ReadRuleState::Partly { .. }
-        );
-        if asks && self.read_only {
+        if !self.missing().is_empty() && self.read_only {
             format!("{}, and settings.json is read-only", self.state.describe())
         } else {
             self.state.describe()
@@ -219,6 +225,14 @@ impl ClaudeCodeReport {
     /// Whether the client is on this machine, so the app's banner covers it.
     pub fn is_present(&self) -> bool {
         self.claude.is_some()
+    }
+
+    /// Claude Code asks before it reads an attachment, and Install can add the rule that
+    /// stops it: to a `settings.json` it writes to.
+    pub fn lacks_read_rule(&self) -> bool {
+        self.read_rules
+            .iter()
+            .any(|rule| !rule.read_only && !rule.missing().is_empty())
     }
 
     /// The plugin files are this `tasket`'s, there is a config dir and every dir's plugin

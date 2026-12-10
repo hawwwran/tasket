@@ -179,6 +179,18 @@ pub struct ApplyError {
     pub error: InstallError,
 }
 
+/// A change that failed and that Tasket is set up without: the plan's other changes were
+/// made all the same, and the next plan holds it again.
+#[derive(Debug, thiserror::Error)]
+#[error("{what}: {error}")]
+pub struct Unmade {
+    /// Its place in [`Plan::changes`].
+    pub at: usize,
+    /// What was not done, and what that leaves.
+    pub what: &'static str,
+    pub error: InstallError,
+}
+
 pub fn plan(report: &Report, options: InstallOptions) -> Plan {
     let mut plan = Plan::default();
     let Some(tasket) = report.tasket.path() else {
@@ -233,21 +245,18 @@ pub fn plan(report: &Report, options: InstallOptions) -> Plan {
     // After the status lines: Tasket works without the rules, so all else is done
     // before a write of theirs can fail.
     for rule in &cc.read_rules {
-        let missing = match &rule.state {
-            ReadRuleState::Missing => rule.rules.clone(),
-            ReadRuleState::Partly { missing, .. } => vec![missing.clone()],
-            ReadRuleState::Malformed { reason } => {
-                plan.skipped.push(Skip::ReadRuleLeft {
-                    settings: rule.settings.clone(),
-                    reason: reason.clone(),
-                });
-                continue;
-            }
-            // A file that cannot be read is listed above, for its status line.
-            ReadRuleState::SetUp | ReadRuleState::Unnamed | ReadRuleState::Unreadable { .. } => {
-                continue;
-            }
-        };
+        if let ReadRuleState::Malformed { reason } = &rule.state {
+            plan.skipped.push(Skip::ReadRuleLeft {
+                settings: rule.settings.clone(),
+                reason: reason.clone(),
+            });
+            continue;
+        }
+        // None also for a file that cannot be read: it is listed above, for its status line.
+        let missing = rule.missing();
+        if missing.is_empty() {
+            continue;
+        }
         if rule.read_only {
             // A write would fail at every install, with all else set up.
             plan.skipped.push(Skip::ReadRuleLeft {
@@ -528,7 +537,12 @@ impl Plan {
         };
         if blocked {
             Some("Tasket is not set up for what is left alone")
-        } else if self.changes.iter().all(Change::is_optional) && !set_up {
+        } else if self
+            .changes
+            .iter()
+            .all(|change| change.optional().is_some())
+            && !set_up
+        {
             // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
             Some("Tasket is not set up in a way Install does not mend; see tasket install --check")
         } else {
@@ -536,14 +550,28 @@ impl Plan {
         }
     }
 
-    /// Applies the changes in order and stops at the first that fails.
-    pub fn apply(&self, claude: Option<&dyn ClaudeCli>) -> std::result::Result<(), ApplyError> {
-        for (done, change) in self.changes.iter().enumerate() {
-            change
-                .apply(claude)
-                .map_err(|error| ApplyError { done, error })?;
+    /// Applies the changes in order and stops at the first that fails, unless Tasket is
+    /// set up without it: that one is returned as unmade, and the rest goes on.
+    pub fn apply(
+        &self,
+        claude: Option<&dyn ClaudeCli>,
+    ) -> std::result::Result<Vec<Unmade>, ApplyError> {
+        let mut unmade = Vec::new();
+        for (at, change) in self.changes.iter().enumerate() {
+            let Err(error) = change.apply(claude) else {
+                continue;
+            };
+            match change.optional() {
+                Some(what) => unmade.push(Unmade { at, what, error }),
+                None => {
+                    return Err(ApplyError {
+                        done: at - unmade.len(),
+                        error,
+                    });
+                }
+            }
         }
-        Ok(())
+        Ok(unmade)
     }
 }
 
@@ -739,9 +767,16 @@ impl Change {
         }
     }
 
-    /// Tasket is set up without it, so a plan of nothing else mends nothing.
-    fn is_optional(&self) -> bool {
-        matches!(self, Self::AllowReading { .. })
+    /// For a change Tasket is set up without: what is not done when it fails. A plan of
+    /// nothing else mends nothing, and its failure does not end an install.
+    fn optional(&self) -> Option<&'static str> {
+        match self {
+            Self::AllowReading { .. } => Some(
+                "the rule for reading attachments was not added, so Claude Code asks before \
+                 it reads one",
+            ),
+            _ => None,
+        }
     }
 
     /// The `claude` commands this change runs, without the program name. All target
