@@ -44,9 +44,9 @@ pub(crate) struct App {
     drafts: HashMap<TaskId, task::Draft>,
     /// The files that wait under the boxes.
     attached: attach::State,
-    /// A box sent while its paste was still read from the clipboard: it goes once what
-    /// was pasted is in it.
-    held_send: Option<(Slot, Message)>,
+    /// The boxes sent while their paste was still read from the clipboard: each goes once
+    /// what was pasted is in it.
+    held_send: HashMap<Slot, Message>,
     connection: Connection,
     /// The last request that failed, until one succeeds.
     problem: Option<String>,
@@ -247,7 +247,7 @@ impl App {
             connection: Connection::Connecting,
             drafts: HashMap::new(),
             attached: attach::State::default(),
-            held_send: None,
+            held_send: HashMap::new(),
             problem: None,
             pending: 0,
             closing: false,
@@ -327,10 +327,16 @@ impl App {
         if matches!(message, Message::WindowClosed) {
             self.attached.hover_ended();
         }
+        let held = matches!(message, Message::Pasted(..)) || self.sent_from(&message).is_some();
         let task = self.handle(message);
         // What happens while files are over the window may move where a drop puts them:
         // a task that is deleted, a list that arrives.
         self.attached.retarget(self.landing());
+        // A window closed while a send waited for its paste: the send may be let go, or
+        // find nothing in its box, and then no request ends what the app waits for.
+        if held && self.closing && self.is_idle() && task.units() == 0 {
+            return iced::exit();
+        }
         task
     }
 
@@ -338,7 +344,7 @@ impl App {
         if let Some(slot) = self.sent_from(&message)
             && self.attached.is_pasting(slot)
         {
-            self.held_send = Some((slot, message));
+            self.held_send.insert(slot, message);
             return Task::none();
         }
         match message {
@@ -490,7 +496,7 @@ impl App {
             Message::Pasted(slot, pasted, before, held) => {
                 let files = matches!(held, Ok(clip::Held::Files(_)));
                 let words = self.attached.pasted(slot, held);
-                let send = self.held_send.take_if(|(held_for, _)| *held_for == slot);
+                let send = self.held_send.remove(&slot);
                 // Deleted while the clipboard was read: nothing is left to attach to.
                 if let Slot::Task(id) = slot
                     && self.model.task(id).is_none()
@@ -521,7 +527,7 @@ impl App {
                 match send {
                     // Not after a paste that failed, which the user is to read of first,
                     // and not once another task's box stands in this one's place.
-                    Some((_, send)) if !failed && self.sent_from(&send) == Some(slot) => {
+                    Some(send) if !failed && self.sent_from(&send) == Some(slot) => {
                         pasted.chain(Task::done(send))
                     }
                     _ => pasted,
@@ -628,6 +634,7 @@ impl App {
 
     fn is_idle(&self) -> bool {
         self.pending == 0
+            && self.held_send.is_empty()
             && !self.integrations.is_applying()
             && !self.update.is_busy()
             && !self.settings.is_saving()
@@ -1090,7 +1097,7 @@ mod tests {
         // The read itself is a task this test does not run: no clipboard is asked.
         let _ = app.update(Message::Paste(slot, Pasted::Editor));
         assert_eq!(app.update(send()).units(), 0);
-        assert!(app.held_send.is_some());
+        assert!(!app.held_send.is_empty());
         let picture = clip::Picture {
             name: "pasted.png".into(),
             png: vec![1, 2, 3],
@@ -1099,7 +1106,7 @@ mod tests {
         let pasted = Message::Pasted(slot, Pasted::Editor, String::new(), held);
         // The send that was held follows the paste.
         assert_eq!(app.update(pasted).units(), 1);
-        assert!(app.held_send.is_none());
+        assert!(app.held_send.is_empty());
         assert!(app.attached.has(slot));
         // The picture alone is a comment.
         assert_eq!(app.update(send()).units(), 1);
@@ -1110,8 +1117,24 @@ mod tests {
         let failed = Err("The pasted picture: bad".to_owned());
         let pasted = Message::Pasted(slot, Pasted::Editor, String::new(), failed);
         assert_eq!(app.update(pasted).units(), 0);
-        assert!(app.held_send.is_none());
+        assert!(app.held_send.is_empty());
         assert_eq!(app.problem.as_deref(), Some("The pasted picture: bad"));
+    }
+
+    #[test]
+    fn a_window_closed_while_a_send_waits_for_its_paste_stays_until_the_send_is_settled() {
+        let mut app = loaded();
+        open(&mut app);
+        let slot = Slot::Task(14);
+        let _ = app.update(Message::Paste(slot, Pasted::Editor));
+        let _ = app.update(Message::Task(task::Message::Send));
+        assert_eq!(app.update(Message::WindowClosed).units(), 0);
+        assert!(app.closing && !app.is_idle());
+        // The paste failed and the send is let go: nothing is left to wait for.
+        let failed = Err("The pasted picture: bad".to_owned());
+        let pasted = Message::Pasted(slot, Pasted::Editor, String::new(), failed);
+        assert_eq!(app.update(pasted).units(), 1);
+        assert!(app.is_idle());
     }
 
     #[test]
