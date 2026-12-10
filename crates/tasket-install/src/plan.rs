@@ -18,13 +18,6 @@ use crate::report::{DirReport, MarketplaceState, PluginState, Report};
 use crate::status_line::{self, StatusLineState};
 use crate::{InstallError, Result, json_edit, tilde};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InstallOptions {
-    /// Replace another tool's status line. Without it that status line stays, and the
-    /// plan lists it as [`Skip::StatusLineTaken`].
-    pub replace_taken_status_line: bool,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
     /// In the order they are applied.
@@ -70,21 +63,14 @@ pub enum Change {
     EnablePlugin {
         config_dir: ConfigDir,
     },
-    /// Sets the `statusLine` entry of a `settings.json`; `old` is the entry the check
-    /// saw, so a change made since then is not overwritten.
-    SetStatusLine {
-        settings: PathBuf,
-        dirs: Vec<PathBuf>,
-        old: Option<Value>,
-        new: Value,
-    },
     UninstallPlugin {
         config_dir: ConfigDir,
     },
     RemoveMarketplace {
         config_dir: ConfigDir,
     },
-    /// Removes Tasket's `statusLine` entry, the one the check saw.
+    /// Removes Tasket's `statusLine` entry of a `settings.json`: `old` is the entry the
+    /// check saw, so one changed since then stays.
     RemoveStatusLine {
         settings: PathBuf,
         dirs: Vec<PathBuf>,
@@ -141,9 +127,10 @@ pub enum Skip {
         config_dir: ConfigDir,
         source: String,
     },
-    StatusLineTaken {
+    /// The status line entry of an earlier install, in a `settings.json` that is
+    /// read-only.
+    StatusLineLeft {
         settings: PathBuf,
-        command: String,
     },
     SettingsUnreadable {
         settings: PathBuf,
@@ -191,7 +178,7 @@ pub struct Unmade {
     pub error: InstallError,
 }
 
-pub fn plan(report: &Report, options: InstallOptions) -> Plan {
+pub fn plan(report: &Report) -> Plan {
     let mut plan = Plan::default();
     let Some(tasket) = report.tasket.path() else {
         plan.skipped.push(Skip::NoTasket(report.tasket.clone()));
@@ -214,32 +201,49 @@ pub fn plan(report: &Report, options: InstallOptions) -> Plan {
             plugin_changes(dir, report, tasket, &mut plan);
         }
     }
+    // The plugin's module draws the line, so the entry an earlier install wrote goes:
+    // only from a file whose config dirs all get the plugin, those outside this report
+    // included, as without it nothing else would draw the line there.
+    let plugin_goes_in = cc.claude.is_some() && !cc.dirs.is_empty();
+    let skipped = plan.skipped.iter().filter_map(|skip| match skip {
+        Skip::Unknown { config_dir, .. } | Skip::MarketplaceElsewhere { config_dir, .. } => {
+            Some(config_dir.path().to_path_buf())
+        }
+        _ => None,
+    });
+    // A plugin whose entry cannot be read is one Install does not mend.
+    let unreadable = cc.dirs.iter().filter_map(|dir| match &dir.plugin {
+        PluginState::Installed(plugin) if plugin.tasket.is_none() => {
+            Some(dir.dir.path().to_path_buf())
+        }
+        _ => None,
+    });
+    let left_out: Vec<PathBuf> = skipped.chain(unreadable).collect();
     for line in &cc.status_lines {
-        match &line.state {
-            StatusLineState::Unreadable { reason } => {
+        let plugin_goes_in = plugin_goes_in
+            && line.outside.is_empty()
+            && !line.dirs.iter().any(|dir| left_out.contains(dir));
+        match (&line.state, &line.entry) {
+            (StatusLineState::Unreadable { reason }, _) => {
                 plan.skipped.push(Skip::SettingsUnreadable {
                     settings: line.settings.clone(),
                     reason: reason.clone(),
                 });
-                continue;
             }
-            StatusLineState::Taken { command } if !options.replace_taken_status_line => {
-                plan.skipped.push(Skip::StatusLineTaken {
+            // The plugin leaves the entry's row out, so nothing is amiss while it stays.
+            (StatusLineState::Old { .. }, Some(_)) if plugin_goes_in && line.read_only => {
+                plan.skipped.push(Skip::StatusLineLeft {
                     settings: line.settings.clone(),
-                    command: command.clone(),
                 });
-                continue;
+            }
+            (StatusLineState::Old { .. }, Some(entry)) if plugin_goes_in => {
+                plan.changes.push(Change::RemoveStatusLine {
+                    settings: line.settings.clone(),
+                    dirs: line.dirs.clone(),
+                    old: entry.clone(),
+                });
             }
             _ => {}
-        }
-        let new = status_line::desired(line.entry.as_ref(), tasket);
-        if line.entry.as_ref() != Some(&new) {
-            plan.changes.push(Change::SetStatusLine {
-                settings: line.settings.clone(),
-                dirs: line.dirs.clone(),
-                old: line.entry.clone(),
-                new,
-            });
         }
     }
     // After the status lines: Tasket works without the rules, so all else is done
@@ -323,7 +327,7 @@ pub fn removal(report: &Report) -> Plan {
     }
     for line in &cc.status_lines {
         match (&line.state, &line.entry) {
-            (StatusLineState::SetUp { .. } | StatusLineState::Broken { .. }, Some(entry)) => {
+            (state, Some(entry)) if state.is_tasket() => {
                 plan.changes.push(Change::RemoveStatusLine {
                     settings: line.settings.clone(),
                     dirs: line.dirs.clone(),
@@ -527,7 +531,10 @@ impl Plan {
     /// a part it leaves alone, or nothing to change while `report` finds it not set up.
     /// For a removal: why part of Tasket stays.
     pub fn shortfall(&self, report: &Report) -> Option<&'static str> {
-        let blocked = self.skipped.iter().any(Skip::is_blocking);
+        let blocked = self
+            .skipped
+            .iter()
+            .any(|skip| skip.is_blocking(self.removes));
         if self.removes {
             return blocked.then_some("Tasket is not removed from what is left alone");
         }
@@ -540,13 +547,26 @@ impl Plan {
         } else if self
             .changes
             .iter()
-            .all(|change| change.optional().is_some())
+            .all(|change| self.optional(change).is_some())
             && !set_up
         {
             // Such as a plugin whose MCP entry cannot be read: reinstalling does not mend it.
             Some("Tasket is not set up in a way Install does not mend; see tasket install --check")
         } else {
             None
+        }
+    }
+
+    /// What a change of this plan leaves when it fails, if Tasket is set up without it.
+    /// An earlier install's status line that stays while Tasket goes in is such a one:
+    /// the plugin's module leaves its row out.
+    fn optional(&self, change: &Change) -> Option<&'static str> {
+        match change {
+            Change::RemoveStatusLine { .. } if !self.removes => Some(
+                "the status line entry of an earlier install was not removed; the plugin \
+                 draws the line and leaves that entry's row out",
+            ),
+            _ => change.optional(),
         }
     }
 
@@ -561,7 +581,7 @@ impl Plan {
             let Err(error) = change.apply(claude) else {
                 continue;
             };
-            match change.optional() {
+            match self.optional(change) {
                 Some(what) => unmade.push(Unmade { at, what, error }),
                 None => {
                     return Err(ApplyError {
@@ -630,31 +650,6 @@ impl Change {
                 tilde(config_dir.path(), home),
                 commands(config_dir)
             ),
-            Self::SetStatusLine {
-                settings,
-                dirs,
-                old,
-                new,
-            } => {
-                let dirs: Vec<String> = dirs.iter().map(|dir| tilde(dir, home)).collect();
-                let command = |entry: &Value| {
-                    entry
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                };
-                let mut line = format!(
-                    "{} ({}): set the status line to `{}`",
-                    tilde(settings, home),
-                    dirs.join(", "),
-                    command(new).unwrap_or_default()
-                );
-                if let Some(old) = old.as_ref().filter(|old| !old.is_null()) {
-                    let old = command(old).unwrap_or_else(|| old.to_string());
-                    line.push_str(&format!(", replacing `{old}`"));
-                }
-                line
-            }
             Self::UninstallPlugin { config_dir } => format!(
                 "{}: uninstall the plugin: {}",
                 tilde(config_dir.path(), home),
@@ -731,12 +726,7 @@ impl Change {
                 tasket,
                 version,
             } => plugin::write(dir, &plugin::render(tasket, version)),
-            Self::SetStatusLine {
-                settings, old, new, ..
-            } => edit_status_line(settings, old.as_ref(), Some(new)),
-            Self::RemoveStatusLine { settings, old, .. } => {
-                edit_status_line(settings, Some(old), None)
-            }
+            Self::RemoveStatusLine { settings, old, .. } => remove_status_line(settings, old),
             Self::AllowReading {
                 settings, rules, ..
             } => rewrite(settings, |text| read_rule::add(text, rules)),
@@ -808,7 +798,6 @@ impl Change {
                 vec![args(&["plugin", "marketplace", "remove", MARKETPLACE_NAME])]
             }
             Self::WritePluginFiles { .. }
-            | Self::SetStatusLine { .. }
             | Self::RemoveStatusLine { .. }
             | Self::AllowReading { .. }
             | Self::RemoveReadRule { .. }
@@ -820,14 +809,17 @@ impl Change {
 }
 
 impl Skip {
-    /// Whether it leaves part of Tasket not set up. A status line kept as another tool's
-    /// is the user's choice, and Tasket works without the rule for the attachments, as in
-    /// [`crate::ClaudeCodeReport::is_set_up`].
-    pub fn is_blocking(&self) -> bool {
-        !matches!(
-            self,
-            Self::StatusLineTaken { .. } | Self::ReadRuleLeft { .. }
-        )
+    /// Whether it leaves part of Tasket not set up, or with `removes`, not taken out.
+    /// Tasket works without the rule for the attachments and beside the status line entry
+    /// of an earlier install, as in [`crate::ClaudeCodeReport::is_set_up`]; a
+    /// `settings.json` that cannot be read holds only those two for an install, while a
+    /// removal cannot tell what of Tasket's stays in it.
+    pub fn is_blocking(&self, removes: bool) -> bool {
+        match self {
+            Self::StatusLineLeft { .. } | Self::ReadRuleLeft { .. } => false,
+            Self::SettingsUnreadable { .. } => removes,
+            _ => true,
+        }
     }
 
     pub fn describe(&self, home: &Path) -> String {
@@ -850,14 +842,14 @@ impl Skip {
                     &["plugin", "marketplace", "remove", MARKETPLACE_NAME]
                 )
             ),
-            Self::StatusLineTaken { settings, command } => format!(
-                "{}: status line left alone: another tool's (`{command}`)",
+            Self::StatusLineLeft { settings } => format!(
+                "{}: status line of an earlier install left alone: the file is read-only; \
+                 take `statusLine` out where it is made",
                 tilde(settings, home)
             ),
-            Self::SettingsUnreadable { settings, reason } => format!(
-                "{}: status line left alone: {reason}",
-                tilde(settings, home)
-            ),
+            Self::SettingsUnreadable { settings, reason } => {
+                format!("{}: left alone: {reason}", tilde(settings, home))
+            }
             Self::ReadRuleLeft { settings, reason } => format!(
                 "{}: rule for reading attachments left alone: {reason}",
                 tilde(settings, home)
@@ -878,16 +870,13 @@ impl Skip {
     }
 }
 
-/// Sets the entry to `new`, or removes it, if it is still `old`.
-fn edit_status_line(settings: &Path, old: Option<&Value>, new: Option<&Value>) -> Result<()> {
+/// Removes the entry, if it is still `old`.
+fn remove_status_line(settings: &Path, old: &Value) -> Result<()> {
     rewrite(settings, |text| {
-        if json_edit::member(text, status_line::KEY)?.as_ref() != old {
+        if json_edit::member(text, status_line::KEY)?.as_ref() != Some(old) {
             return Err("the status line changed since the check; check again".into());
         }
-        match new {
-            Some(new) => json_edit::set_member(text, status_line::KEY, new),
-            None => json_edit::remove_member(text, status_line::KEY),
-        }
+        json_edit::remove_member(text, status_line::KEY)
     })
 }
 

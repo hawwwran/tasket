@@ -10,6 +10,9 @@ import type { Line } from '../types'
 // hence the double quotes.
 const TASKET = "{{TASKET}}"
 const POLL_MS = 5000
+// The session-start hook registers the agent a moment after the module starts:
+// asked again soon, the name does not wait for the first full interval.
+const SOON_MS = [1000, 2500]
 
 const line = atom({ plugin: 'tasket', key: 'line' } as const, null)
 
@@ -82,9 +85,27 @@ const ask = async ($: EngineInterface): Promise<Line> => {
   }
 }
 
+// Polls overlap just after the start. Each is numbered, so that a slow answer is
+// dropped once a newer one is written.
+let asked = 0
+let written = 0
+
 const refresh = async ($: EngineInterface) => {
+  asked += 1
+  const turn = asked
   const fresh = await ask($)
+
+  if (turn < written) {
+    return
+  }
+
+  written = turn
   const shown = await read($, line)
+
+  // A newer answer arrived while the line was read: that one decides.
+  if (turn !== written) {
+    return
+  }
 
   // A write redraws every reader, so an unchanged line is not written.
   if (shown?.name !== fresh.name || shown.detail !== fresh.detail) {
@@ -105,6 +126,9 @@ const poll = ($: EngineInterface) => {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     poll($)
+    for (const soon of SOON_MS) {
+      $.clock.after(soon, () => poll($))
+    }
     $.clock.every(POLL_MS, () => poll($))
 
     return next(e)

@@ -237,3 +237,93 @@ test('a line that changes is drawn anew at the next poll', async ($, on) => {
   )
   await cell.unmount()
 })
+
+test('a slow answer does not replace a newer one', async ($, on) => {
+  type Ran = {
+    exitCode: number
+    stdout: string
+    stderr: string
+    isStdoutTruncated: boolean
+    isStderrTruncated: boolean
+  }
+  const waiting: Array<(ran: { value: Ran }) => void> = []
+  const answer = (stdout: string) => {
+    waiting.shift()?.({
+      value: {
+        exitCode: 0,
+        stdout,
+        stderr: '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    })
+  }
+  const clock = mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'abc' }))
+  on(
+    'process.run',
+    () =>
+      new Promise<{ value: Ran }>(resolve => {
+        waiting.push(resolve)
+      }),
+  )
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(1000)
+  expect(waiting.length).toBe(2)
+
+  // The second poll's answer comes first; the first poll's, from before the
+  // server was up, comes after it.
+  const slow = waiting.shift()
+  answer(AGENT)
+  await clock.settle()
+  slow?.({
+    value: {
+      exitCode: 0,
+      stdout: OFFLINE,
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  })
+  await clock.settle()
+
+  const cell = await $.ui.mount(CELL)
+  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
+  await cell.unmount()
+})
+
+test('an agent registered a moment after the start is named within a second', async ($, on) => {
+  let stdout = JSON.stringify({ name: null, detail: '' })
+  const clock = mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('session.surfaces', () => ({ value: ['desktop'] as const }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'abc' }))
+  on('process.run', () => ({
+    value: {
+      exitCode: 0,
+      stdout,
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  const cell = await $.ui.mount(CELL)
+  expect((await cell.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
+    'Tasket',
+  )
+
+  stdout = AGENT
+  await clock.advance(1000)
+  await clock.settle()
+  await cell.redraw()
+
+  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
+  await cell.unmount()
+})

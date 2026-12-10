@@ -56,7 +56,6 @@ impl Removal {
         let blocking = |text: String| SkippedSummary {
             text,
             blocking: true,
-            status_line_taken: false,
         };
         // A browser keeps an extension whose file could not be checked; it calls a server
         // that is gone, and nothing else depends on it.
@@ -118,7 +117,6 @@ impl Removal {
                     shown(&data_path)
                 ),
                 blocking: false,
-                status_line_taken: false,
             });
             None
         } else if let Some(why) = stays_for {

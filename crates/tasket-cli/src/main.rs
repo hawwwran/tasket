@@ -102,19 +102,24 @@ enum Command {
         #[arg(long, value_enum, default_value_t = hooks::HookClient::ClaudeCode)]
         client: hooks::HookClient,
     },
-    /// Claude Code's status line, with its JSON on standard input.
+    /// The agent's line, with Claude Code's JSON on standard input: for the plugin's
+    /// module, or as the statusLine command where Claude Code has no hooks modules.
     Statusline {
         /// Print the name and what follows it as JSON, for the plugin's module.
         #[arg(long)]
         json: bool,
+        /// Changes nothing here: it marks a statusLine entry as set by hand, which
+        /// tasket install leaves alone.
+        #[arg(long)]
+        keep: bool,
     },
     /// Claude Code's plugin monitor: prints a line when the session's agent sits idle
     /// with a task to take.
     Watch,
-    /// Set up Tasket in Claude Code (the plugin and the status line), or check what is
+    /// Set up Tasket in Claude Code (the plugin), or check what is
     /// set up where.
     Install(install::Install),
-    /// Take Tasket out of Claude Code (the plugin and the status line), or with
+    /// Take Tasket out of Claude Code (the plugin and a status line that runs tasket), or with
     /// `everything` off this computer.
     Uninstall(install::Uninstall),
     /// Start the server at login, with a systemd user unit.
@@ -156,7 +161,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Statusline { json } => {
+        Command::Statusline { json, keep: _ } => {
             let seen = DataDir::locate()
                 .zip(runtime().ok())
                 .map_or(statusline::Seen::Offline, |(data, runtime)| {

@@ -2,8 +2,9 @@
 //!
 //! For Claude Code that is the `tasket` plugin, a one-plugin marketplace written to
 //! the data dir from the files embedded from `integrations/claude-code`, and in each
-//! config dir's `settings.json` the `statusLine` entry and the rule that lets an agent
-//! read attachments. The CLI
+//! config dir's `settings.json` the rule that lets an agent read attachments. The
+//! plugin's hooks module draws the agent's line, so the `statusLine` entry an earlier
+//! install wrote there is taken out. The CLI
 //! (`tasket install claude-code`, `tasket install --check`) and the desktop app share
 //! this code:
 //!
@@ -43,8 +44,7 @@ pub use codex::{
 };
 pub use config_dirs::{ConfigDir, detect_config_dirs};
 pub use plan::{
-    ApplyError, Change, InstallOptions, Integration, Plan, Skip, Unmade, codex_plan, codex_removal,
-    plan, removal,
+    ApplyError, Change, Integration, Plan, Skip, Unmade, codex_plan, codex_removal, plan, removal,
 };
 pub use plugin::{FilesState, MARKETPLACE_NAME, PLUGIN_ID, plugin_dir};
 pub use read_rule::ReadRuleState;

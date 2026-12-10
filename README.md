@@ -2,8 +2,8 @@
 
 A local task queue between you and coding agents: Claude Code, Codex, any MCP client. You
 file tasks from the desktop app, the browser extension or the CLI. Agents register over
-MCP, show their Tasket name in their status line, and take tasks as they finish what they
-are doing, so filing work never waits for an agent to be free.
+MCP, show their Tasket name by the prompt, and take tasks as they finish what they are
+doing, so filing work never waits for an agent to be free.
 
 The design and the roadmap are in
 [documents/plans/01-architecture-and-roadmap.md](documents/plans/01-architecture-and-roadmap.md).
@@ -99,6 +99,9 @@ The browser extension and the Vite plugin have their own READMEs:
 [extension](extension/README.md), [integrations/vite-plugin](integrations/vite-plugin/README.md).
 
 Rust code passes `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+The Claude Code plugin's hooks module, which draws the agent's line, has its tests:
+`claude plugin test integrations/claude-code/plugins/tasket`, and
+`claude plugin validate` takes the same folder.
 
 ## License
 

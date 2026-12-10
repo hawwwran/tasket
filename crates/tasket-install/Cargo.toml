@@ -1,6 +1,6 @@
 [package]
 name = "tasket-install"
-description = "Checks and installs Tasket's integrations with coding agents (the Claude Code plugin and status line, Codex's MCP server and hooks)"
+description = "Checks and installs Tasket's integrations with coding agents (the Claude Code plugin, Codex's MCP server and hooks)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

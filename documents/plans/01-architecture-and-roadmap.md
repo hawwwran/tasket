@@ -19,7 +19,7 @@ Codex and the libraries were checked against their docs and registries on 2026-1
 
 Tasket is a local task queue between the user and coding agents (Claude Code, Codex, any
 MCP client). The user files tasks from a desktop app, a browser extension or the CLI.
-Agents register over MCP, show their Tasket name in their status line, and take tasks as
+Agents register over MCP, show their Tasket name by the prompt, and take tasks as
 they finish what they are doing. Filing work no longer waits for an agent to be free, and
 each task goes to the agent that already has the right project in context.
 
@@ -43,6 +43,7 @@ Made by the user on 2026-12-07:
 | Name: **Tasket** | Reads as "task it". The working name TasQ collided with [version-1/tasq](https://github.com/version-1/tasq), a task orchestrator for coding agents. `tasket` is free on crates.io and npm; on GitHub it is only a user account. Identifiers: crates `tasket-*`, binaries `tasket` and `tasket-app`, app id `com.hawwwran.tasket`. |
 | Desktop app: **Iced** | A native Rust GUI. Tauri was dropped (section 3). |
 | Status line: Tasket owns it | The caveman status line and marketplace were removed from both Claude config dirs. Their `settings.json` is one file (`~/.claude-personal/settings.json` is a symlink to `~/.claude/settings.json`), so one status-line entry serves both accounts. |
+| Status line: the plugin draws it | Decided on 2026-12-10 (task #49). A hooks module of the plugin draws the agent's line on every surface, so install writes no `statusLine` entry any more and takes out the one an earlier install wrote. The slot is free for another tool's status line. |
 | Codex 0.174.0 stays | Released 2026-12-04, younger than the 14-day rule allows; kept by the user's decision. It has the experimental MCP status-line provider (section 5). |
 | Auto-take on for named tasks | When an agent finishes its current task, it takes the next task assigned to it by name without being asked. Project-pool tasks are not taken automatically by default (section 6). |
 | Each agent's queue can be paused | Paused and resumed by the agent, when the user tells it ("stop after the task you are on"), or by the user in the desktop app. A pause lets the current task finish and stops new ones. Chaining otherwise goes on after every turn, also in plain conversation with the user, except a turn that ends with a question to the user (section 6). |
@@ -66,7 +67,7 @@ and the desktop app. TypeScript only in the browser extension.
 |---|---|---|
 | Server | axum, tokio, rusqlite with bundled SQLite | One binary per OS, no runtime to install. SQLite in WAL mode in the user's data dir. |
 | MCP | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) (official Rust SDK): stdio bridge first, streamable HTTP on the server later | Same binary as the rest. |
-| CLI, hooks, status line | Subcommands of the `tasket` binary | The status line runs after every assistant message and on a timer: a native binary starts in milliseconds, and hooks need no bash, so Windows works. |
+| CLI, hooks, status line | Subcommands of the `tasket` binary | The plugin's module asks for the agent's line every few seconds, and the hooks run at every turn: a native binary starts in milliseconds, and hooks need no bash, so Windows works. |
 | Desktop app | [Iced](https://github.com/iced-rs/iced) 0.14, separate `tasket-app` binary | Rust end to end: the app uses the server's types and HTTP client crate directly. Native window on Linux (Wayland and X11), macOS and Windows. Software rendering through tiny-skia: a sixth of wgpu's memory at the same start time (spike 5); wgpu can come back if drawing gets slow. |
 | HTTP client | reqwest, in a `tasket-client` crate | Shared by the CLI, the MCP bridge and the app. |
 | Desktop notifications | notify-rust, sent by the server | They arrive with the app window closed. |
@@ -269,7 +270,7 @@ own HTTP endpoint: only a process Claude Code spawns sees the session id.
 - For Claude Code and Codex a SessionStart hook (`tasket hook session-start`) also registers
   the session and injects context ("You are Tasket agent Paul; tasks reach you ..."). The
   model does not have to remember to register. Claude Code fires it when the session
-  opens, so the name is in the status line from the first frame; Codex fires it with the
+  opens, so the name is by the prompt within a second or so; Codex fires it with the
   first prompt (spike 4), so a new Codex session shows no name until then.
 - The note starts as "working on <repo>" (the git root of `cwd`), and the agent refines it
   with `set_note`.
@@ -304,10 +305,10 @@ Tasket  Paul · working on shop-web · 2 queued · #14 in progress
 - Rows and ANSI colours are supported. `refreshInterval` (a few seconds) keeps the queue
   count current while the session is idle.
 - When the server is down it prints a dim "Tasket offline" within ~150 ms and never fails.
-- Plugins cannot ship a status line (not documented), so `tasket install claude-code` sets
-  the `statusLine` entry in the `settings.json` of every Claude Code config dir it finds
-  (section 10), after showing the change; given a config dir, it sets up only that one. On
-  the user's Linux machine both accounts share one file through a symlink.
+- Until 2026-12-10 `tasket install claude-code` set this command as the `statusLine`
+  entry in the `settings.json` of every Claude Code config dir. The plugin's module below
+  draws the line now, and the command stays for it and for a Claude Code without hooks
+  modules.
 
 **Claude Code, the plugin's hooks module** (task #49, built on 2026-12-10). Claude Code
 runs the `statusLine` command in the terminal alone: the desktop app, VS Code and the
@@ -337,21 +338,54 @@ every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
   its row already.
 - `tasket install` writes the path of `tasket` into the module, as into the command hooks.
   `scripts/dev-check` reads it there too.
+- The SessionStart hook registers the agent a moment after the module starts, so the
+  module asks again 1 s and 2.5 s after the start: the name does not wait for the first
+  full interval. Measured in a dev session before that: the bare word at 0.6 s, the name
+  at 5.5 s. These polls overlap, so each is numbered and a slow answer is dropped once a
+  newer one is written.
+- **Install and the `statusLine` entry** (the user's decision on the task: stop at once,
+  and take an earlier install's entry out). Install writes no entry. An entry whose
+  command runs `tasket statusline` is an earlier install's: install removes it, after the
+  plugin's own changes and only from a `settings.json` whose config dirs all get the
+  plugin, as without it nothing else draws the line there. That counts the dirs found
+  on the computer that read the file through a link while `--config-dir` named another,
+  and a dir whose plugin has an MCP entry that cannot be read, which install does not
+  mend: the entry then stays until an install covers them all. The removal holds nothing
+  else up: when it fails, such as on an entry
+  changed since the check, the rest is done and the next plan holds it again; in a
+  read-only `settings.json` it is not tried, and the plan says where to take the entry
+  out. Another tool's entry is not Tasket's and is neither changed nor reported; the
+  option to replace it (`--replace-status-line`, and its tick in the app) is gone. A
+  `settings.json` that cannot be read no longer fails an install, which needs it only
+  for this and for the rule for the attachments; it still keeps a removal from being
+  done, as what of Tasket's it holds cannot be told.
+- **Without hooks modules** (an older Claude Code, or an organization's policy) no line
+  shows. `tasket install --check` names the command to set by hand as the `statusLine`
+  command: `<tasket> statusline --keep`, with a `refreshInterval` to keep it current
+  between turns. The flag changes nothing in what is printed; it marks the entry as set
+  by hand, which install leaves alone, and the check then says no more of it. Where modules do run, the
+  module leaves that entry's row out, so the line shows once. `tasket uninstall` takes
+  out every entry that runs `tasket statusline`, kept or not.
 - The module's tests are `tests/line.test.tsx`, run with
   `claude plugin test integrations/claude-code/plugins/tasket`; `claude plugin validate`
   takes the same folder. The tests, `tsconfig.json` and `.claude-plugin/types` (the
   engine's declarations, which Claude Code lays into a plugin folder it hot-reloads and
   git ignores) are for working on the module and are not written by `tasket install`.
 - Tried on 2026-12-10 with Claude Code 2.1.341: a dev session in a terminal, whose
-  `settings.json` still had the `statusLine` entry, drew one row, the module's. The
-  desktop layout was seen by the user in the prototype this was ported from; VS Code and
-  the mobile apps are covered by the tests alone.
+  `settings.json` still had the `statusLine` entry, drew one row, the module's. The dev
+  install then took the entry out as its one change, and the next session drew the row
+  all the same, in one run with the name in it from the first row drawn, 0.6 s after the
+  start. The desktop layout was seen by the user in the prototype this was ported from;
+  VS Code and the mobile apps are covered by the tests alone.
 - Not checked: a session shown in the desktop app and on a phone at once has the text
   pinned for both, and the phone may then show it beside the row above its prompt.
 - Not checked: a Claude Code that knows no hooks modules. The plugin has only run on
   2.1.336 to 2.1.341, which all have them; `claude plugin validate` of 2.1.336 passes the
   plugin. An older one may ignore `modules` in `hooks.json` and `types` in `plugin.json`,
   or refuse the plugin over them.
+- Not covered: sessions open during an upgrade run the earlier plugin, which has no
+  module, and lose the line with the entry until they restart or `/reload-plugins`, as
+  install says when it is done.
 - Not checked: a fullscreen terminal with another tool's status line of several rows,
   where Claude Code may cut the rows at its limit and Tasket's, drawn last, with them.
 
@@ -623,7 +657,7 @@ needs field X" for the agent in the backend repo.
   `tasket uninstall claude-code|codex`, which takes out what install put in, from every
   config dir at once (they share the plugin's files, and may share a `settings.json`
   through a symlink), and leaves another tool's status line and a marketplace from
-  elsewhere alone. `tasket uninstall everything [--delete-data]` takes Tasket off the
+  elsewhere alone. `tasket statusline [--json] [--keep]` is section 5's. `tasket uninstall everything [--delete-data]` takes Tasket off the
   computer, for the app's *Remove Tasket from this computer*.
 
 ## 9. Browser extension
@@ -778,7 +812,7 @@ and follows `/events` in a subscription, so every view updates live.
   the user comes to it, saves on Save only, and says before that how many tasks the
   number typed would delete.
 - **Integrations.** The app checks whether Tasket is set up in each Claude Code config dir
-  (the plugin and the status line) and in Codex (the MCP entry with its tools approved, and
+  (the plugin) and in Codex (the MCP entry with its tools approved, and
   the hooks, in `$CODEX_HOME/config.toml`, by default `~/.codex/config.toml`, each table
   Install adds marked with a comment). When a part is missing, broken or written by an older
   `tasket`, a banner says so and offers to install it. Each band of the banner can be
@@ -794,8 +828,8 @@ and follows `/events` in a subscription, so every view updates live.
   `tasket service status --json` and `tasket service install --dry-run --json`.
   - **Config dirs:** `~/.claude`, every `~/.claude-*` dir with a `.credentials.json` or
     `.claude.json` in it, and any dir the user adds. Dirs whose `settings.json` resolve to
-    one file count as one for the status line, and writes go through symlinks to the file
-    they point at.
+    one file count as one for what Install writes there, and writes go through symlinks
+    to the file they point at.
   - **Plugin:** `integrations/claude-code` is a one-plugin marketplace named `tasket`,
     written to `integrations/claude-code` in the data dir and rewritten there on update.
     Install runs `claude plugin marketplace add` on that dir and
@@ -806,9 +840,10 @@ and follows `/events` in a subscription, so every view updates live.
     on), and checks that the `tasket` path the plugin calls exists. Each command runs with
     `CLAUDE_CONFIG_DIR` set to the dir, and without it for `~/.claude`, whose state lives
     in `~/.claude.json`.
-  - **Status line:** set up when its command runs `tasket statusline` from a path that
-    exists. Other changes the user made to that entry are kept. A status line of another
-    tool shows as taken, and Install asks before replacing it.
+  - **Status line:** the plugin's module draws it (section 5), so it is no part of being
+    set up. Install takes out the `statusLine` entry an earlier install wrote, leaves one
+    marked `--keep` and another tool's alone, and the check says of the first two what
+    they are.
   - **Attachments:** Install adds `Read(//<data dir>/attachments/**)` to the
     `permissions.allow` of the same `settings.json`, among the user's own rules, so an
     agent opens an attachment without being asked: a plugin cannot ship permission rules,
@@ -890,7 +925,8 @@ tasket/
                               from tasket-types (a tasket-types test checks they are current)
   integrations/
     claude-code/              one-plugin marketplace: .claude-plugin/marketplace.json, and the
-                              plugin: plugin.json, .mcp.json, hooks, skill, monitor
+                              plugin: plugin.json, .mcp.json, hooks, the hooks module that
+                              draws the agent's line (with its tests), skill, monitor
     vite-plugin/              dev-only data-tasket-src and data-tasket-call (Phase 5)
   data/                       the launcher entry, icon and AppStream metainfo
                               (com.hawwwran.tasket.*), and install-local.sh, which puts
@@ -1304,7 +1340,7 @@ process namespace hides, and every status line refresh would start a sandbox.
 - The server sends the notifications from the host. Their desktop-entry hint matches the
   `com.hawwwran.tasket.desktop` the Flatpak exports.
 - *Remove Tasket from this computer* in the app stops and removes the service, the host
-  binary, the Claude Code plugin and status line, and the extension's file, since removing
+  binary, the Claude Code plugin with a status line entry that runs `tasket`, and the extension's file, since removing
   a Flatpak runs no clean-up of its own. It offers to delete the data dir as well. It runs
   `tasket uninstall everything` on the host: Claude Code first, so no hook or bridge
   starts the server again, then the service and a server a client started, the host's

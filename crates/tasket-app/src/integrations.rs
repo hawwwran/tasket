@@ -53,7 +53,6 @@ pub(crate) struct State {
     paired: Option<Result<Vec<PairedExtension>, String>>,
     /// One read of them at a time, so that an older answer never replaces a newer one.
     reading_paired: bool,
-    replace_status_line: bool,
     /// The service's server of another version was restarted by the app, which it does
     /// once, so a restart that fails is not tried again and again.
     restarted_outdated: bool,
@@ -401,7 +400,6 @@ pub(crate) enum Message {
     /// Works out the changes and shows them, which Apply then makes.
     SetUp(Part),
     Planned(Part, Run, Result<PlanSummary, String>),
-    ReplaceStatusLine(bool),
     Apply(Part),
     Applied(Part, Result<Said, String>),
     Close(Part),
@@ -515,7 +513,7 @@ impl Part {
         }
     }
 
-    fn install_args(self, extra: &[&'static str], replace_status_line: bool) -> Vec<&'static str> {
+    fn install_args(self, extra: &[&'static str]) -> Vec<&'static str> {
         let mut args = match self {
             Self::Service => vec!["service", "install"],
             Self::ClaudeCode => vec!["install", "claude-code"],
@@ -524,9 +522,6 @@ impl Part {
             Self::Brave => vec!["extension", "install", "brave"],
         };
         args.extend_from_slice(extra);
-        if self == Self::ClaudeCode && replace_status_line {
-            args.push("--replace-status-line");
-        }
         args
     }
 
@@ -648,7 +643,6 @@ impl State {
             pairing: Pairing::None,
             paired: None,
             reading_paired: false,
-            replace_status_line: false,
             restarted_outdated: false,
             removal: Setup::Closed,
             delete_data: false,
@@ -788,15 +782,6 @@ impl State {
                         Ok(plan) => Setup::Planned(plan),
                         Err(err) => Setup::Failed(err),
                     };
-                }
-            }
-            Message::ReplaceStatusLine(replace) => {
-                self.replace_status_line = replace;
-                if matches!(
-                    self.claude_code.setup,
-                    Setup::Planning(_) | Setup::Planned(_)
-                ) {
-                    return self.plan(Part::ClaudeCode);
                 }
             }
             Message::Apply(part) => return self.apply(part),
@@ -993,7 +978,7 @@ impl State {
         };
         let run = self.next_run();
         self.section_mut(part).setup = Setup::Planning(run);
-        let args = part.install_args(&["--dry-run", "--json"], self.replace_status_line);
+        let args = part.install_args(&["--dry-run", "--json"]);
         Task::perform(host::run(host, args, READ_LIMIT), move |outcome| {
             let planned = read(outcome, |json| serde_json::from_slice(json));
             AppMessage::Integrations(Message::Planned(part, run, planned))
@@ -1010,7 +995,7 @@ impl State {
             return Task::none();
         }
         self.section_mut(part).setup = Setup::Applying;
-        let args = part.install_args(&["--yes"], self.replace_status_line);
+        let args = part.install_args(&["--yes"]);
         Task::perform(host::run(host, args, APPLY_LIMIT), move |outcome| {
             AppMessage::Integrations(Message::Applied(part, said(outcome)))
         })
@@ -1034,7 +1019,7 @@ impl State {
         }
         self.restarted_outdated = true;
         self.service.setup = Setup::Applying;
-        let args = Part::Service.install_args(&["--yes"], false);
+        let args = Part::Service.install_args(&["--yes"]);
         Task::perform(host::run(host, args, APPLY_LIMIT), |outcome| {
             AppMessage::Integrations(Message::Applied(Part::Service, said(outcome)))
         })
@@ -1393,21 +1378,6 @@ impl State {
             Setup::Planning(_) => panel = panel.push(muted(t, "Working out the changes...")),
             Setup::Planned(plan) => {
                 panel = panel.push(plan_view(t, plan));
-                // Also once ticked, when the plan lists the status line as a change.
-                if part == Part::ClaudeCode
-                    && (self.replace_status_line
-                        || plan.skipped.iter().any(|skip| skip.status_line_taken))
-                {
-                    panel = panel.push(
-                        checkbox(self.replace_status_line)
-                            .icon(ui::tick())
-                            .label("Replace the other tool's status line with Tasket's")
-                            .text_size(t.size.body)
-                            .on_toggle(|on| {
-                                AppMessage::Integrations(Message::ReplaceStatusLine(on))
-                            }),
-                    );
-                }
                 // One change at a time, the removal included.
                 let apply = action(
                     t,

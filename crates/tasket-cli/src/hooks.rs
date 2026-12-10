@@ -74,7 +74,7 @@ pub(crate) async fn run(
     let kind = from.kind();
     match event {
         Event::SessionStart => {
-            // Started here at the latest, so the status line has a name from the first frame.
+            // Started here at the latest, so the agent's line has a name at its first polls.
             let client = Client::connect_or_start(data, exe).await?;
             let agent = session_start(&client, &input, from).await?;
             print(&context("SessionStart", &start_context(&agent)));

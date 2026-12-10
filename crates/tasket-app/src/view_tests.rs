@@ -1472,9 +1472,8 @@ fn setting_up_shows_the_changes_before_making_them() {
             "~/.claude: claude plugin install tasket@tasket".into(),
         ],
         skipped: vec![SkippedSummary {
-            text: "~/.claude/settings.json: the status line runs another tool".into(),
+            text: "~/.claude/settings.json: rule for reading attachments left alone".into(),
             blocking: false,
-            status_line_taken: true,
         }],
         shortfall: None,
     };
@@ -1492,8 +1491,7 @@ fn setting_up_shows_the_changes_before_making_them() {
         "Tasket is not set up for Claude Code yet.",
         "Changes:",
         "2. ~/.claude: claude plugin install tasket@tasket",
-        "- ~/.claude/settings.json: the status line runs another tool",
-        "Replace the other tool's status line with Tasket's",
+        "- ~/.claude/settings.json: rule for reading attachments left alone",
     ] {
         assert!(
             ui.find(text).is_ok(),
@@ -1534,7 +1532,6 @@ fn removing_tasket_shows_the_changes_then_only_a_way_out() {
         skipped: vec![SkippedSummary {
             text: "~/.local/share/tasket stays, with every task, comment and attachment".into(),
             blocking: false,
-            status_line_taken: false,
         }],
         shortfall: None,
     };

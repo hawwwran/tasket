@@ -163,7 +163,7 @@ pub(crate) fn shell_program_path(
     }
 }
 
-/// The first `name` on `PATH`, for a bare command name in a status line.
+/// The first `name` on `PATH`.
 pub(crate) fn find_on_path(
     name: &str,
     path_var: Option<&OsStr>,

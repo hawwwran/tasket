@@ -22,7 +22,8 @@ Why the parts stand apart:
   would take it for a lasting `tasket` and could set up the Claude Code config dirs you
   work in with it, from its Integrations view.
 - Tasket takes every ~/.claude-* holding an account for one of yours, so the dev Claude
-  Code config dir is elsewhere, with a settings.json of its own for the dev status line.
+  Code config dir is elsewhere, with a settings.json of its own for what the dev install
+  writes there.
 - The dev extension has an id of its own. In the browser profile of the released one,
   both would act on every page.
 
@@ -383,8 +384,8 @@ def check_claude_dir(r, a):
     settings = a.claude / "settings.json"
     if settings.is_symlink():
         r.fail(
-            f"{shown(settings)} links to {shown(canon(settings))}: the dev status line "
-            "would be written there"
+            f"{shown(settings)} links to {shown(canon(settings))}: what the dev install "
+            "writes to its settings would land there"
         )
     if not (a.claude / ".credentials.json").exists():
         r.warn(f"not logged in to {shown(a.claude)} yet: scripts/dev claude, then /login, and quit")
@@ -415,11 +416,13 @@ def check_dev_plugin(r, a):
     enabled = claude_settings(a.claude).get("enabledPlugins")
     if not (isinstance(enabled, dict) and enabled.get("tasket@tasket")):
         r.warn("the plugin is not enabled in the dev config dir: scripts/dev plugin")
+    # The plugin's module draws the line: an entry is one an earlier install left, or one
+    # set by hand.
     status = status_line(a.claude)
-    if status and tasket in status:
+    if status and tasket not in status:
+        r.warn(f"the dev status line runs {status}, not the dev tasket")
+    elif status:
         r.ok("the dev status line runs the dev tasket")
-    else:
-        r.warn(f"the dev status line runs {status or 'nothing'}, not the dev tasket")
 
 
 def check_installed(r, a):
@@ -462,7 +465,7 @@ def check_config_dir(r, a, config_dir):
     if traces:
         r.fail(f"{shown(config_dir)}: " + "; ".join(traces))
     elif source:
-        r.ok(f"{shown(config_dir)}: plugin and status line of the installed Tasket")
+        r.ok(f"{shown(config_dir)}: plugin of the installed Tasket, and no trace of dev")
     else:
         r.note(f"{shown(config_dir)}: no Tasket plugin")
 

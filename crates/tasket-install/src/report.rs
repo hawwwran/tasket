@@ -106,9 +106,15 @@ pub struct StatusLineReport {
     pub settings: PathBuf,
     /// The config dirs that read it.
     pub dirs: Vec<PathBuf>,
+    /// Config dirs found on the computer that read it too and are not in this report,
+    /// as when the user gave one dir: nothing is known of their plugin.
+    pub outside: Vec<PathBuf>,
     pub state: StatusLineState,
-    /// The entry as found. Install keeps its other keys.
+    /// The entry as found: a removal takes it out only while it still reads so.
     pub entry: Option<Value>,
+    /// The file is made elsewhere, such as by a configuration manager: Install does not
+    /// write to it.
+    pub read_only: bool,
 }
 
 /// Whether a `settings.json` lets Claude Code read attachments without asking.
@@ -210,12 +216,6 @@ impl ClaudeCodeReport {
                 dir.marketplace == MarketplaceState::Added
                     && installed(dir).is_some_and(|plugin| plugin.enabled && plugin.tasket_exists)
             })
-            && self.status_lines.iter().all(|line| {
-                matches!(
-                    line.state,
-                    StatusLineState::SetUp { .. } | StatusLineState::Taken { .. }
-                )
-            })
             && self
                 .dirs
                 .iter()
@@ -236,23 +236,17 @@ impl ClaudeCodeReport {
     }
 
     /// The plugin files are this `tasket`'s, there is a config dir and every dir's plugin
-    /// carries its version, is enabled and calls a `tasket` that exists, and every status
-    /// line runs one that exists or is another tool's, which the user may keep: what
-    /// `--check` and the app's banner go by. Install may still have work then, such as
-    /// pointing a working status line at this `tasket`, or the rule for the attachments:
-    /// without it Claude Code asks before it reads one, and Tasket works.
+    /// carries its version, is enabled and calls a `tasket` that exists: what `--check`
+    /// and the app's banner go by. Install may still have work then: the status line
+    /// entry of an earlier install, whose row the plugin leaves out while it draws the
+    /// line itself, or the rule for the attachments, without which Claude Code asks
+    /// before it reads one.
     pub fn is_set_up(&self, version: &str) -> bool {
         self.plugin_files == Some(FilesState::Current)
             && !self.dirs.is_empty()
             && self.dirs.iter().all(|dir| {
                 dir.marketplace == MarketplaceState::Added
                     && matches!(&dir.plugin, PluginState::Installed(plugin) if plugin.is_current(version))
-            })
-            && self.status_lines.iter().all(|line| {
-                matches!(
-                    line.state,
-                    StatusLineState::SetUp { .. } | StatusLineState::Taken { .. }
-                )
             })
     }
 }
@@ -290,12 +284,27 @@ impl Report {
             lines.push(format!("  {}", dir.plugin.describe(&self.version)));
         }
         for line in &cc.status_lines {
+            let Some(found) = line.state.describe() else {
+                continue;
+            };
             let dirs: Vec<String> = line.dirs.iter().map(|dir| tilde(dir, home)).collect();
             lines.push(format!(
-                "{} ({}): {}",
+                "{} ({}): {found}",
                 tilde(&line.settings, home),
-                dirs.join(", "),
-                line.state.describe()
+                dirs.join(", ")
+            ));
+        }
+        let is_kept = cc
+            .status_lines
+            .iter()
+            .any(|line| matches!(line.state, StatusLineState::Kept { .. }));
+        if let (Some(_), Some(tasket), false) = (&cc.claude, self.tasket.path(), is_kept) {
+            lines.push(format!(
+                "the plugin draws the agent's line; where Claude Code has no hooks modules \
+                 (an older one, or an organization's policy), set `{}` as the statusLine \
+                 command by hand, with a `refreshInterval` to keep it current: install \
+                 leaves it alone",
+                status_line::by_hand(tasket)
             ));
         }
         // A file that cannot be read is said so above, for its status line.
@@ -330,8 +339,8 @@ pub fn check(setup: &Setup) -> Report {
             plugin: plugin_state(setup.claude, config_dir, &is_file),
         })
         .collect();
-    let settings = settings_files(setup.dirs);
-    let status_lines = status_lines(&settings, setup, &is_file);
+    let settings = settings_files(setup.dirs, setup.home);
+    let status_lines = status_lines(&settings);
     let read_rules = read_rules(&settings, setup.attachments);
     Report {
         home: setup.home.to_path_buf(),
@@ -425,6 +434,9 @@ struct SettingsFile {
     /// The file a write lands in, symlinks followed.
     path: PathBuf,
     dirs: Vec<PathBuf>,
+    /// Config dirs found on the computer that read it too and are not among `dirs`,
+    /// as when the user gave one dir.
+    outside: Vec<PathBuf>,
     /// Empty when the file does not exist.
     text: Result<String, String>,
     /// The file's mode allows no write, as with one in a Nix store.
@@ -432,7 +444,7 @@ struct SettingsFile {
 }
 
 /// One per `settings.json`: dirs whose files are one file through symlinks share it.
-fn settings_files(dirs: &[ConfigDir]) -> Vec<SettingsFile> {
+fn settings_files(dirs: &[ConfigDir], home: &Path) -> Vec<SettingsFile> {
     let mut files: Vec<(PathBuf, SettingsFile)> = Vec::new();
     for config_dir in dirs {
         let file = config_dir.settings_file();
@@ -453,10 +465,22 @@ fn settings_files(dirs: &[ConfigDir]) -> Vec<SettingsFile> {
             SettingsFile {
                 path,
                 dirs: vec![config_dir.path().to_path_buf()],
+                outside: Vec::new(),
                 text,
                 read_only,
             },
         ));
+    }
+    for found in crate::detect_config_dirs(home).unwrap_or_default() {
+        // By identity: a dir may be given through a link or by another spelling.
+        let dir = identity(found.path());
+        if dirs.iter().any(|given| identity(given.path()) == dir) {
+            continue;
+        }
+        let key = identity(&found.settings_file());
+        if let Some((_, known)) = files.iter_mut().find(|(seen, _)| *seen == key) {
+            known.outside.push(found.path().to_path_buf());
+        }
     }
     files.into_iter().map(|(_, file)| file).collect()
 }
@@ -467,26 +491,21 @@ impl SettingsFile {
     }
 }
 
-fn status_lines(
-    settings: &[SettingsFile],
-    setup: &Setup,
-    is_file: &dyn Fn(&Path) -> bool,
-) -> Vec<StatusLineReport> {
+fn status_lines(settings: &[SettingsFile]) -> Vec<StatusLineReport> {
     settings
         .iter()
         .map(|file| {
             let (state, entry) = match file.member(status_line::KEY) {
-                Ok(entry) => (
-                    status_line::state(entry.as_ref(), setup.home, setup.path_var, is_file),
-                    entry,
-                ),
+                Ok(entry) => (status_line::state(entry.as_ref()), entry),
                 Err(reason) => (StatusLineState::Unreadable { reason }, None),
             };
             StatusLineReport {
                 settings: file.path.clone(),
                 dirs: file.dirs.clone(),
+                outside: file.outside.clone(),
                 state,
                 entry,
+                read_only: file.read_only,
             }
         })
         .collect()

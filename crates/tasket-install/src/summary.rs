@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Plan, Report, Skip};
+use crate::{Plan, Report};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckSummary {
@@ -55,8 +55,6 @@ pub struct SkippedSummary {
     pub text: String,
     /// Tasket is not set up while this is left alone.
     pub blocking: bool,
-    /// Another tool's status line, which `--replace-status-line` replaces.
-    pub status_line_taken: bool,
 }
 
 /// Whether Chrome and Brave are told to install the released extension: `tasket extension
@@ -209,8 +207,7 @@ impl Plan {
                 .iter()
                 .map(|skip| SkippedSummary {
                     text: skip.describe(home),
-                    blocking: skip.is_blocking(),
-                    status_line_taken: matches!(skip, Skip::StatusLineTaken { .. }),
+                    blocking: skip.is_blocking(self.removes),
                 })
                 .collect(),
             shortfall: self.shortfall(report).map(str::to_owned),

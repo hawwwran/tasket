@@ -1,33 +1,31 @@
 //! The `statusLine` entry of a Claude Code `settings.json` (plan section 5).
 //!
-//! Claude Code runs its `command` through a shell, so the `tasket` path is quoted
-//! where it needs it. The quoting is POSIX, right for Linux, macOS and Git Bash on
-//! Windows; Windows without Git Bash runs the command in PowerShell, which waits for
-//! Phase 6.
+//! Install wrote it until the plugin got a hooks module that draws the line on every
+//! surface, the terminal's status row included. It now takes out what an earlier install
+//! wrote and writes none. An entry with `--keep` is one the user set by hand, for a
+//! Claude Code without hooks modules, and stays until Tasket is taken out.
 
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use crate::binaries::{is_tasket, shell_program_path};
+use crate::binaries::is_tasket;
 use crate::shell;
 
 pub(crate) const KEY: &str = "statusLine";
-/// Seconds between runs while the session is idle, so the queue count stays current;
-/// without it the command runs only on events such as a new assistant message.
-const REFRESH_SECONDS: u64 = 5;
+/// After `tasket statusline`, it marks an entry as set by hand.
+const KEEP: &str = "--keep";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusLineState {
     Missing,
-    /// Runs `tasket statusline` from a path that exists.
-    SetUp {
-        tasket: PathBuf,
+    /// Runs `tasket statusline`: what an install before the plugin's module wrote.
+    Old {
+        command: String,
     },
-    /// Runs `tasket statusline` from a path that no longer exists.
-    Broken {
-        tasket: PathBuf,
+    /// Runs `tasket statusline --keep`: set by hand.
+    Kept {
+        command: String,
     },
     /// Another tool's status line.
     Taken {
@@ -40,35 +38,34 @@ pub enum StatusLineState {
 }
 
 impl StatusLineState {
-    pub fn is_set_up(&self) -> bool {
-        matches!(self, Self::SetUp { .. })
+    /// Tasket's, which taking Tasket out removes.
+    pub fn is_tasket(&self) -> bool {
+        matches!(self, Self::Old { .. } | Self::Kept { .. })
     }
 
-    pub fn describe(&self) -> String {
+    /// What a check says of it; nothing of an entry that is not Tasket's.
+    pub fn describe(&self) -> Option<String> {
         match self {
-            Self::Missing => "status line: not set".to_owned(),
-            Self::SetUp { tasket } => format!("status line: set up ({})", tasket.display()),
-            Self::Broken { tasket } => format!(
-                "status line: calls {}, which no longer exists",
-                tasket.display()
-            ),
-            Self::Taken { command } => format!("status line: another tool's (`{command}`)"),
-            Self::Unreadable { reason } => format!("status line: settings.json: {reason}"),
+            Self::Missing | Self::Taken { .. } => None,
+            Self::Old { command } => Some(format!(
+                "status line: `{command}`, from an earlier install; the plugin draws the \
+                 line now, and install removes the entry once every config dir that reads \
+                 the file gets the plugin"
+            )),
+            Self::Kept { command } => Some(format!(
+                "status line: `{command}`, set by hand and left alone"
+            )),
+            Self::Unreadable { reason } => Some(format!("settings.json: {reason}")),
         }
     }
 }
 
 /// What the entry found in `settings.json` amounts to.
-pub(crate) fn state(
-    entry: Option<&Value>,
-    home: &Path,
-    path_var: Option<&OsStr>,
-    is_file: &dyn Fn(&Path) -> bool,
-) -> StatusLineState {
+pub(crate) fn state(entry: Option<&Value>) -> StatusLineState {
     let command = match entry {
         None | Some(Value::Null) => return StatusLineState::Missing,
         Some(entry) => match entry.get("command").and_then(Value::as_str) {
-            Some(command) => command,
+            Some(command) => command.to_owned(),
             None => {
                 return StatusLineState::Taken {
                     command: entry.to_string(),
@@ -76,57 +73,27 @@ pub(crate) fn state(
             }
         },
     };
-    let Some((program, _)) = tasket_words(command) else {
-        return StatusLineState::Taken {
-            command: command.to_owned(),
-        };
-    };
-    match shell_program_path(command, &program, home, path_var, is_file) {
-        Some(tasket) if is_file(&tasket) => StatusLineState::SetUp { tasket },
-        Some(tasket) => StatusLineState::Broken { tasket },
-        None => StatusLineState::Broken {
-            tasket: PathBuf::from(program),
-        },
+    match words_after_statusline(&command) {
+        Some(words) if words.iter().any(|word| word == KEEP) => StatusLineState::Kept { command },
+        Some(_) => StatusLineState::Old { command },
+        None => StatusLineState::Taken { command },
     }
 }
 
-/// The program and the words after `statusline` of a command that runs
-/// `tasket statusline`; `None` for any other command.
-fn tasket_words(command: &str) -> Option<(String, Vec<String>)> {
+/// The words after `statusline` of a command that runs `tasket statusline`; `None` for
+/// any other command.
+fn words_after_statusline(command: &str) -> Option<Vec<String>> {
     let mut words = shell::split(command)?.into_iter();
-    let program = words.next()?;
-    (is_tasket(&program) && words.next()? == "statusline").then(|| (program, words.collect()))
+    (is_tasket(&words.next()?) && words.next()? == "statusline").then(|| words.collect())
 }
 
-/// The entry Tasket writes: the user's entry with `type` and `command` set, and a
-/// `refreshInterval` unless the user chose one. Other keys, such as `padding`, stay,
-/// and so do arguments the user added after `tasket statusline`.
-pub(crate) fn desired(current: Option<&Value>, tasket: &Path) -> Value {
-    let mut entry = match current {
-        Some(Value::Object(map)) => map.clone(),
-        _ => Map::new(),
-    };
-    let extra = entry
-        .get("command")
-        .and_then(Value::as_str)
-        .and_then(tasket_words)
-        .map(|(_, extra)| extra)
-        .unwrap_or_default();
-    entry.insert("type".into(), "command".into());
-    entry.insert("command".into(), command(tasket, &extra).into());
-    entry
-        .entry("refreshInterval")
-        .or_insert(REFRESH_SECONDS.into());
-    Value::Object(entry)
-}
-
-fn command(tasket: &Path, extra: &[String]) -> String {
-    let mut command = format!("{} statusline", shell::quote(&tasket.to_string_lossy()));
-    for word in extra {
-        command.push(' ');
-        command.push_str(&shell::quote(word));
-    }
-    command
+/// The command to set by hand where Claude Code has no hooks modules: Claude Code runs it
+/// through a shell, so the path is quoted where it needs it.
+pub(crate) fn by_hand(tasket: &Path) -> String {
+    format!(
+        "{} statusline {KEEP}",
+        shell::quote(&tasket.to_string_lossy())
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -135,109 +102,64 @@ mod tests {
 
     use super::*;
 
-    fn check(entry: Value) -> StatusLineState {
-        let is_file = |path: &Path| {
-            path == Path::new("/home/u/.cargo/bin/tasket")
-                || path == Path::new("/opt/my apps/tasket")
-        };
-        let var = std::env::join_paths(["/home/u/.cargo/bin"]).unwrap();
-        state(Some(&entry), Path::new("/home/u"), Some(&var), &is_file)
+    fn check(command: &str) -> StatusLineState {
+        state(Some(&json!({"type": "command", "command": command})))
     }
 
     #[test]
-    fn recognises_tasket_in_its_usual_spellings() {
-        let set_up = |path: &str| StatusLineState::SetUp {
-            tasket: path.into(),
-        };
-        let cargo = "/home/u/.cargo/bin/tasket";
+    fn an_entry_that_runs_tasket_statusline_is_an_earlier_installs() {
         for command in [
             "/home/u/.cargo/bin/tasket statusline",
             "'/home/u/.cargo/bin/tasket' statusline --compact",
             "~/.cargo/bin/tasket statusline",
             "tasket statusline",
+            "\"/opt/my apps/tasket\" statusline",
+            "/opt/my\\ apps/tasket statusline",
+            // Its `tasket` may be gone: it is taken out all the same.
+            "/old/tasket statusline",
         ] {
             assert_eq!(
-                check(json!({"type": "command", "command": command})),
-                set_up(cargo)
-            );
-        }
-        assert_eq!(
-            check(json!({"command": "\"/opt/my apps/tasket\" statusline"})),
-            set_up("/opt/my apps/tasket")
-        );
-        assert_eq!(
-            check(json!({"command": "/opt/my\\ apps/tasket statusline"})),
-            set_up("/opt/my apps/tasket")
-        );
-    }
-
-    #[test]
-    fn a_tasket_that_is_gone_is_broken_and_others_are_taken() {
-        assert_eq!(
-            check(json!({"command": "/old/tasket statusline"})),
-            StatusLineState::Broken {
-                tasket: "/old/tasket".into()
-            }
-        );
-        for command in [
-            "~/.claude/statusline.sh",
-            "tasket statusline | head -1",
-            "npx ccstatusline",
-            "tasket hook stop",
-            "\"$HOME/tasket\" statusline",
-            "tasket statusline # later",
-        ] {
-            assert_eq!(
-                check(json!({"type": "command", "command": command})),
-                StatusLineState::Taken {
+                check(command),
+                StatusLineState::Old {
                     command: command.into()
                 },
                 "{command}"
             );
         }
-        assert_eq!(
-            check(json!({"command": "\"~/.cargo/bin/tasket\" statusline"})),
-            StatusLineState::Broken {
-                tasket: "~/.cargo/bin/tasket".into()
-            }
-        );
-        assert_eq!(
-            state(None, Path::new("/home/u"), None, &|_| false),
-            StatusLineState::Missing
-        );
     }
 
     #[test]
-    fn the_written_entry_keeps_the_users_keys() {
-        let tasket = Path::new("/opt/my apps/tasket");
-        let current =
-            json!({"type": "command", "command": "x", "padding": 2, "refreshInterval": 30});
-        assert_eq!(
-            desired(Some(&current), tasket),
-            json!({"type": "command", "command": "'/opt/my apps/tasket' statusline", "padding": 2, "refreshInterval": 30})
-        );
-        assert_eq!(
-            desired(None, Path::new("/usr/bin/tasket")),
-            json!({"type": "command", "command": "/usr/bin/tasket statusline", "refreshInterval": 5})
-        );
-        assert_eq!(shell::quote("/a/it's"), r"'/a/it'\''s'");
-        assert_eq!(
-            shell::split(&command(Path::new("/a/it's/tasket"), &[])).unwrap(),
-            ["/a/it's/tasket", "statusline"]
-        );
-    }
-
-    #[test]
-    fn the_users_arguments_after_statusline_stay() {
-        let current = json!({"command": "~/old/tasket statusline --compact 'two words'"});
-        assert_eq!(
-            desired(Some(&current), Path::new("/usr/bin/tasket"))["command"],
-            "/usr/bin/tasket statusline --compact 'two words'"
-        );
-        let other = json!({"command": "npx ccstatusline --compact"});
-        assert_eq!(
-            desired(Some(&other), Path::new("/usr/bin/tasket"))["command"],
-            "/usr/bin/tasket statusline"
-        );
+    fn an_entry_marked_to_keep_is_the_users_and_others_are_another_tools() {
+        let kept = by_hand(Path::new("/opt/my apps/tasket"));
+        assert_eq!(kept, "'/opt/my apps/tasket' statusline --keep");
+        for command in [kept.as_str(), "tasket statusline --compact --keep"] {
+            let state = check(command);
+            assert_eq!(
+                state,
+                StatusLineState::Kept {
+                    command: command.into()
+                }
+            );
+            assert!(state.is_tasket());
+        }
+        for command in [
+            "~/.claude/statusline.sh",
+            "tasket statusline | head -1",
+            "npx ccstatusline --keep",
+            "tasket hook stop",
+            "tasket statusline # later",
+        ] {
+            let state = check(command);
+            assert_eq!(
+                state,
+                StatusLineState::Taken {
+                    command: command.into()
+                },
+                "{command}"
+            );
+            assert_eq!(state.describe(), None);
+        }
+        assert_eq!(state(None), StatusLineState::Missing);
+        assert_eq!(state(Some(&Value::Null)), StatusLineState::Missing);
     }
 }

@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tasket_install::{
-    Change, ClaudeCli, ConfigDir, FilesState, InstallError, InstallOptions, PLUGIN_ID, Plan,
-    PluginState, ReadRuleState, Report, Setup, Skip, StatusLineState, TasketBinary, check,
-    codex_plan, codex_removal, detect_config_dirs, plan, removal,
+    Change, ClaudeCli, ConfigDir, FilesState, InstallError, PLUGIN_ID, Plan, PluginState,
+    ReadRuleState, Report, Setup, Skip, StatusLineState, TasketBinary, check, codex_plan,
+    codex_removal, detect_config_dirs, plan, removal,
 };
 
 const VERSION: &str = "0.1.0";
@@ -201,7 +201,7 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
         "one shared settings file"
     );
 
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
 
     assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
     assert_eq!(planned.shortfall(&report), None);
@@ -227,10 +227,6 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
             format!("~/.claude: {}", install("")),
             format!("~/.claude-personal: {}", add(&personal_env)),
             format!("~/.claude-personal: {}", install(&personal_env)),
-            format!(
-                "~/.claude/settings.json (~/.claude, ~/.claude-personal): set the status line to \
-                 `{home}/.cargo/bin/tasket statusline`"
-            ),
             format!(
                 "~/.claude/settings.json (~/.claude, ~/.claude-personal): let Claude Code read \
                  attachments without asking: allow \
@@ -270,13 +266,17 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
     )
     .unwrap();
     assert_eq!(settings["model"], "opus");
-    assert_eq!(settings["statusLine"]["refreshInterval"], 5);
+    assert_eq!(
+        settings.get("statusLine"),
+        None,
+        "the plugin draws the line"
+    );
     let rule = format!("Read(/{home}/.local/share/tasket/attachments/**)");
     assert_eq!(settings["permissions"], json!({"allow": [rule]}));
     assert!(
         fs::read_to_string(&link)
             .unwrap()
-            .starts_with("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"statusLine\": {")
+            .starts_with("{\n  \"model\": \"opus\",\n  \"theme\": \"dark\",\n  \"permissions\": {")
     );
 
     let after = run_check(&machine, &claude, VERSION);
@@ -288,7 +288,17 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
                 .to_owned()
         )
     );
-    let again = plan(&after, InstallOptions::default());
+    assert!(
+        after.lines().contains(&format!(
+            "the plugin draws the agent's line; where Claude Code has no hooks modules (an \
+             older one, or an organization's policy), set `{home}/.cargo/bin/tasket statusline \
+             --keep` as the statusLine command by hand, with a `refreshInterval` to keep it \
+             current: install leaves it alone"
+        )),
+        "{:#?}",
+        after.lines()
+    );
+    let again = plan(&after);
     assert!(again.is_empty(), "{:?}", again.changes);
     assert!(again.skipped.is_empty());
     assert_eq!(again.shortfall(&after), None);
@@ -298,12 +308,9 @@ fn installs_into_both_accounts_and_then_has_nothing_to_do() {
 fn a_new_tasket_version_updates_and_reenables_the_plugin() {
     let machine = machine(SETTINGS);
     let claude = FakeClaude::default();
-    plan(
-        &run_check(&machine, &claude, "0.0.9"),
-        InstallOptions::default(),
-    )
-    .apply(Some(&claude))
-    .unwrap();
+    plan(&run_check(&machine, &claude, "0.0.9"))
+        .apply(Some(&claude))
+        .unwrap();
     // What an update of the app leaves: set up, by the tasket before it.
     let updated = run_check(&machine, &claude, VERSION).claude_code;
     assert!(updated.is_outdated(VERSION) && !updated.is_set_up(VERSION));
@@ -327,7 +334,7 @@ fn a_new_tasket_version_updates_and_reenables_the_plugin() {
         !report.claude_code.is_outdated(VERSION),
         "a plugin turned off is not only of another version"
     );
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
     let kinds: Vec<&str> = planned
         .changes
         .iter()
@@ -349,85 +356,227 @@ fn a_new_tasket_version_updates_and_reenables_the_plugin() {
     assert!(after.is_set_up(VERSION) && !after.is_outdated(VERSION));
 }
 
+fn with_status_line(command: &str) -> Machine {
+    machine(&format!(
+        "{{\"statusLine\": {{\"type\": \"command\", \"command\": \"{command}\", \"padding\": 1}}, \
+         \"model\": \"opus\"}}"
+    ))
+}
+
+fn status_line(machine: &Machine) -> Option<Value> {
+    let settings = fs::read_to_string(machine.home.join(".claude/settings.json")).unwrap();
+    serde_json::from_str::<Value>(&settings)
+        .unwrap()
+        .get("statusLine")
+        .cloned()
+}
+
+fn removes_status_line(plan: &Plan) -> bool {
+    plan.changes
+        .iter()
+        .any(|change| matches!(change, Change::RemoveStatusLine { .. }))
+}
+
 #[test]
-fn another_tools_status_line_is_replaced_only_when_asked() {
-    let machine = machine(
-        "{\"statusLine\": {\"type\": \"command\", \"command\": \"npx ccstatusline\", \"padding\": 1}}",
-    );
+fn the_status_line_of_an_earlier_install_is_taken_out() {
+    let machine = with_status_line("/old/bin/tasket statusline");
     let claude = FakeClaude::default();
     let report = run_check(&machine, &claude, VERSION);
     assert_eq!(
         report.claude_code.status_lines[0].state,
-        StatusLineState::Taken {
-            command: "npx ccstatusline".into()
+        StatusLineState::Old {
+            command: "/old/bin/tasket statusline".into()
         }
     );
-
-    let cautious = plan(&report, InstallOptions::default());
     assert!(
-        !cautious
-            .changes
-            .iter()
-            .any(|change| matches!(change, Change::SetStatusLine { .. }))
+        report.lines().contains(
+            &"~/.claude/settings.json (~/.claude, ~/.claude-personal): status line: \
+              `/old/bin/tasket statusline`, from an earlier install; the plugin draws the line \
+              now, and install removes the entry once every config dir that reads the file \
+              gets the plugin"
+                .to_owned()
+        ),
+        "{:#?}",
+        report.lines()
     );
-    assert!(matches!(
-        cautious.skipped.as_slice(),
-        [Skip::StatusLineTaken { command, .. }] if command == "npx ccstatusline"
-    ));
-    assert!(!cautious.skipped[0].is_blocking());
 
-    let replacing = plan(
-        &report,
-        InstallOptions {
-            replace_taken_status_line: true,
-        },
-    );
-    let set = replacing
-        .changes
-        .iter()
-        .find(|change| matches!(change, Change::SetStatusLine { .. }))
-        .unwrap();
+    let planned = plan(&report);
+    assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
     assert!(
-        set.describe(&machine.home)
-            .ends_with(", replacing `npx ccstatusline`")
+        descriptions(&planned, &machine.home).contains(
+            &"~/.claude/settings.json (~/.claude, ~/.claude-personal): remove Tasket's status line"
+                .to_owned()
+        )
     );
-    replacing.apply(Some(&claude)).unwrap();
-    let settings: Value = serde_json::from_str(
-        &fs::read_to_string(machine.home.join(".claude/settings.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(settings["statusLine"]["padding"], 1);
-    assert_eq!(
-        settings["statusLine"]["command"],
-        format!("{}/.cargo/bin/tasket statusline", machine.home.display())
+    assert!(
+        matches!(planned.changes[0], Change::WritePluginFiles { .. }),
+        "the plugin, whose module draws the line, goes in first"
+    );
+    planned.apply(Some(&claude)).unwrap();
+
+    assert_eq!(status_line(&machine), None);
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION));
+    assert!(plan(&after).is_empty());
+}
+
+#[test]
+fn another_tools_status_line_and_one_kept_by_hand_stay_until_tasket_is_taken_out() {
+    let claude = FakeClaude::default();
+    for (command, is_tasket) in [
+        ("npx ccstatusline", false),
+        ("/usr/bin/tasket statusline --keep", true),
+    ] {
+        let machine = with_status_line(command);
+        let before = status_line(&machine);
+        let report = run_check(&machine, &claude, VERSION);
+        assert_eq!(
+            report.claude_code.status_lines[0].state.is_tasket(),
+            is_tasket,
+            "{command}"
+        );
+
+        let planned = plan(&report);
+        assert!(!removes_status_line(&planned), "{command}");
+        assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
+        planned.apply(Some(&claude)).unwrap();
+        assert_eq!(status_line(&machine), before, "{command}");
+        let after = run_check(&machine, &claude, VERSION);
+        assert!(after.claude_code.is_set_up(VERSION), "{command}");
+        assert!(plan(&after).is_empty(), "{command}");
+
+        let removing = removal(&after);
+        assert_eq!(removes_status_line(&removing), is_tasket, "{command}");
+        removing.apply(Some(&claude)).unwrap();
+        assert_eq!(
+            status_line(&machine),
+            before.filter(|_| !is_tasket),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_status_line_changed_after_the_check_stays_and_holds_nothing_else_up() {
+    let machine = with_status_line("/old/bin/tasket statusline");
+    let claude = FakeClaude::default();
+    let planned = plan(&run_check(&machine, &claude, VERSION));
+    let mine = "{\"statusLine\": {\"type\": \"command\", \"command\": \"mine\"}}";
+    fs::write(machine.home.join(".claude/settings.json"), mine).unwrap();
+
+    let unmade = planned.apply(Some(&claude)).unwrap();
+
+    assert!(
+        matches!(
+            unmade.as_slice(),
+            [left] if matches!(planned.changes[left.at], Change::RemoveStatusLine { .. })
+                && left.to_string().contains("changed since the check")
+        ),
+        "{unmade:?}"
+    );
+    assert_eq!(status_line(&machine).unwrap()["command"], "mine");
+    assert!(
+        run_check(&machine, &claude, VERSION)
+            .claude_code
+            .is_set_up(VERSION)
     );
 }
 
 #[test]
-fn a_status_line_changed_after_the_check_is_not_overwritten() {
-    let machine = machine(SETTINGS);
+fn the_status_line_of_an_earlier_install_stays_where_a_dir_gets_no_plugin() {
+    let machine = with_status_line("/old/bin/tasket statusline");
+    let claude = FakeClaude {
+        fail_for: Some(machine.home.join(".claude-personal")),
+        ..FakeClaude::default()
+    };
+
+    let planned = plan(&run_check(&machine, &claude, VERSION));
+
+    // Both dirs read the one file, and nothing would draw the line in the one left out.
+    assert!(matches!(planned.skipped.as_slice(), [Skip::Unknown { .. }]));
+    assert!(!removes_status_line(&planned));
+}
+
+#[test]
+fn the_status_line_stays_when_a_dir_outside_the_install_reads_the_file_too() {
+    let machine = with_status_line("/old/bin/tasket statusline");
     let claude = FakeClaude::default();
-    let planned = plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
+    let personal = ConfigDir::new(machine.home.join(".claude-personal"), &machine.home);
+
+    let report = check(&Setup {
+        home: &machine.home,
+        data_dir: &machine.data,
+        attachments: &machine.data.join("attachments"),
+        version: VERSION,
+        tasket: &machine.tasket,
+        dirs: &[personal],
+        claude: Some(&claude),
+        path_var: None,
+        codex_home: None,
+    });
+    let planned = plan(&report);
+
+    // ~/.claude reads the file through the link, and this install gives it no plugin.
+    assert_eq!(
+        report.claude_code.status_lines[0].outside,
+        [machine.home.join(".claude")]
     );
-    fs::write(
-        machine.home.join(".claude/settings.json"),
-        "{\"statusLine\": {\"type\": \"command\", \"command\": \"mine\"}}",
-    )
-    .unwrap();
+    assert!(!planned.changes.is_empty());
+    assert!(!removes_status_line(&planned));
+}
 
-    let failed = planned.apply(Some(&claude)).unwrap_err();
+#[test]
+fn settings_that_cannot_be_read_hold_an_install_up_no_more_and_a_removal_still() {
+    let machine = machine("{\"statusLine\": ");
+    let claude = FakeClaude::default();
+    let report = run_check(&machine, &claude, VERSION);
 
-    let status_line = planned
-        .changes
-        .iter()
-        .position(|change| matches!(change, Change::SetStatusLine { .. }));
-    assert_eq!(Some(failed.done), status_line);
+    let planned = plan(&report);
+
+    assert!(matches!(
+        planned.skipped.as_slice(),
+        [Skip::SettingsUnreadable { .. }]
+    ));
+    assert_eq!(planned.shortfall(&report), None);
+    assert!(!planned.summary(&report).skipped[0].blocking);
+    planned.apply(Some(&claude)).unwrap();
+    let after = run_check(&machine, &claude, VERSION);
+    assert!(after.claude_code.is_set_up(VERSION));
+    assert_eq!(plan(&after).shortfall(&after), None);
+
+    // What of Tasket's the file holds cannot be told, so taking Tasket out is not done.
+    let removing = removal(&after);
     assert!(
-        failed.to_string().contains("changed since the check"),
-        "{failed}"
+        removing
+            .summary(&after)
+            .skipped
+            .iter()
+            .any(|skip| skip.blocking)
     );
+    assert!(removing.shortfall(&after).is_some());
+}
+
+#[test]
+fn without_claude_the_status_line_of_an_earlier_install_stays() {
+    let machine = with_status_line("/old/bin/tasket statusline");
+    let dirs = detect_config_dirs(&machine.home).unwrap();
+    let report = check(&Setup {
+        home: &machine.home,
+        data_dir: &machine.data,
+        attachments: &machine.data.join("attachments"),
+        version: VERSION,
+        tasket: &machine.tasket,
+        dirs: &dirs,
+        claude: None,
+        path_var: None,
+        codex_home: None,
+    });
+
+    let planned = plan(&report);
+
+    // No plugin goes in, so nothing else would draw the line.
+    assert!(!removes_status_line(&planned));
+    assert!(matches!(planned.skipped.as_slice(), [Skip::NoClaude, ..]));
 }
 
 #[test]
@@ -436,10 +585,7 @@ fn without_a_lasting_tasket_nothing_is_planned() {
     machine.tasket = TasketBinary::OnlyTemporary("/home/u/git/tasket/target/debug/tasket".into());
     let claude = FakeClaude::default();
 
-    let planned = plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
-    );
+    let planned = plan(&run_check(&machine, &claude, VERSION));
 
     assert!(planned.is_empty());
     assert!(matches!(planned.skipped.as_slice(), [Skip::NoTasket(_)]));
@@ -449,23 +595,20 @@ fn without_a_lasting_tasket_nothing_is_planned() {
 fn before_claude_has_run_nothing_is_planned_or_set_up() {
     let machine = machine(SETTINGS);
     let claude = FakeClaude::default();
-    plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
-    )
-    .apply(Some(&claude))
-    .unwrap();
+    plan(&run_check(&machine, &claude, VERSION))
+        .apply(Some(&claude))
+        .unwrap();
     fs::remove_dir_all(machine.home.join(".claude")).unwrap();
     fs::remove_dir_all(machine.home.join(".claude-personal")).unwrap();
 
     let report = run_check(&machine, &claude, VERSION);
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
 
     assert_eq!(report.claude_code.plugin_files, Some(FilesState::Current));
     assert!(!report.claude_code.is_set_up(VERSION));
     assert!(planned.is_empty());
     assert!(matches!(planned.skipped.as_slice(), [Skip::NoConfigDir]));
-    assert!(planned.skipped[0].is_blocking());
+    assert!(planned.skipped[0].is_blocking(false));
 }
 
 #[test]
@@ -477,7 +620,7 @@ fn a_dir_claude_cannot_read_is_left_alone() {
     };
 
     let report = run_check(&machine, &claude, VERSION);
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
 
     assert!(matches!(
         &report.claude_code.dirs[1].plugin,
@@ -495,7 +638,7 @@ fn a_dir_claude_cannot_read_is_left_alone() {
     // The app shows why Apply does not finish the job, as the CLI says after applying.
     let summary = planned.summary(&report);
     assert!(!summary.changes.is_empty());
-    assert!(summary.skipped[0].blocking && !summary.skipped[0].status_line_taken);
+    assert!(summary.skipped[0].blocking);
     assert_eq!(
         summary.shortfall.as_deref(),
         Some("Tasket is not set up for what is left alone")
@@ -562,12 +705,9 @@ fn codex_gets_tasket_and_gives_it_back() {
 fn a_moved_tasket_rewrites_the_files_and_refreshes_the_plugin() {
     let mut machine = machine(SETTINGS);
     let claude = FakeClaude::default();
-    plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
-    )
-    .apply(Some(&claude))
-    .unwrap();
+    plan(&run_check(&machine, &claude, VERSION))
+        .apply(Some(&claude))
+        .unwrap();
     let moved = machine.home.join("bin/tasket");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::write(&moved, "").unwrap();
@@ -583,18 +723,12 @@ fn a_moved_tasket_rewrites_the_files_and_refreshes_the_plugin() {
         "{:#?}",
         report.lines()
     );
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
     let described = descriptions(&planned, &machine.home);
     assert!(described[0].starts_with("write the Claude Code plugin 0.1.0"));
     assert!(
         described[1].starts_with("~/.claude: refresh the plugin 0.1.0 for the new tasket path")
     );
-    assert!(described.last().unwrap().ends_with(&format!(
-        "set the status line to `{}/bin/tasket statusline`, replacing `{}/.cargo/bin/tasket statusline`",
-        machine.home.display(),
-        machine.home.display()
-    )));
-
     planned.apply(Some(&claude)).unwrap();
     assert!(
         run_check(&machine, &claude, VERSION)
@@ -607,12 +741,9 @@ fn a_moved_tasket_rewrites_the_files_and_refreshes_the_plugin() {
 fn removal_takes_back_what_install_did() {
     let machine = machine(SETTINGS);
     let claude = FakeClaude::default();
-    plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
-    )
-    .apply(Some(&claude))
-    .unwrap();
+    plan(&run_check(&machine, &claude, VERSION))
+        .apply(Some(&claude))
+        .unwrap();
     let report = run_check(&machine, &claude, VERSION);
 
     let removing = removal(&report);
@@ -634,8 +765,6 @@ fn removal_takes_back_what_install_did() {
             format!("~/.claude: {}", remove("")),
             format!("~/.claude-personal: {}", uninstall(&personal_env)),
             format!("~/.claude-personal: {}", remove(&personal_env)),
-            "~/.claude/settings.json (~/.claude, ~/.claude-personal): remove Tasket's status line"
-                .to_owned(),
             "remove the Claude Code plugin's files in ~/.local/share/tasket/integrations/claude-code"
                 .to_owned(),
             format!(
@@ -693,14 +822,15 @@ fn the_rule_for_the_attachments_joins_the_users_own_rules_and_leaves_again() {
         )
     );
 
-    plan(&report, InstallOptions::default())
-        .apply(Some(&claude))
-        .unwrap();
+    plan(&report).apply(Some(&claude)).unwrap();
 
     let settings = machine.home.join(".claude/settings.json");
-    assert!(fs::read_to_string(&settings).unwrap().starts_with(&format!(
-        "{{\n  \"permissions\": {{\n    \"defaultMode\": \"plan\",\n    \"allow\": [\n      \"Bash(ls:*)\",\n      \"{rule}\"\n    ],\n    \"deny\": [\"Read(./.env)\"]\n  }},\n  \"model\": \"opus\",\n"
-    )));
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        format!(
+            "{{\n  \"permissions\": {{\n    \"defaultMode\": \"plan\",\n    \"allow\": [\n      \"Bash(ls:*)\",\n      \"{rule}\"\n    ],\n    \"deny\": [\"Read(./.env)\"]\n  }},\n  \"model\": \"opus\"\n}}\n"
+        )
+    );
     let after = run_check(&machine, &claude, VERSION);
     assert_eq!(after.claude_code.read_rules[0].state, ReadRuleState::SetUp);
 
@@ -736,7 +866,7 @@ fn a_data_dir_behind_a_link_gets_a_rule_for_each_of_its_paths() {
         &report.claude_code.read_rules[0].state,
         ReadRuleState::Partly { there, missing } if *there == rules[0] && *missing == rules[1]
     ));
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
     // The change names what it adds, not the rule that is there.
     let adding = planned.changes.last().unwrap().describe(&machine.home);
     assert!(adding.ends_with(&format!(
@@ -760,13 +890,13 @@ fn permissions_of_another_shape_are_left_alone_and_hold_nothing_else_up() {
     let claude = FakeClaude::default();
     let report = run_check(&machine, &claude, VERSION);
 
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
 
     assert!(matches!(
         &planned.skipped[..],
         [Skip::ReadRuleLeft { reason, .. }] if reason == "`permissions.allow` is not a list"
     ));
-    assert!(!planned.skipped[0].is_blocking());
+    assert!(!planned.skipped[0].is_blocking(false));
     assert_eq!(
         planned.skipped[0].describe(&machine.home),
         "~/.claude/settings.json: rule for reading attachments left alone: \
@@ -785,7 +915,7 @@ fn a_rule_that_cannot_be_written_holds_nothing_up_and_is_planned_again() {
     let claude = FakeClaude::default();
     let report = run_check(&machine, &claude, VERSION);
     assert!(report.claude_code.lacks_read_rule());
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
     // Since the check, the file's permissions took a shape the rule does not join.
     let settings = machine.home.join(".claude/settings.json");
     fs::write(&settings, "{\"permissions\": {\"allow\": \"everything\"}}").unwrap();
@@ -811,7 +941,7 @@ fn a_rule_that_cannot_be_written_holds_nothing_up_and_is_planned_again() {
     fs::write(&settings, mended.to_string()).unwrap();
     let report = run_check(&machine, &claude, VERSION);
     assert!(report.claude_code.lacks_read_rule());
-    let again = plan(&report, InstallOptions::default());
+    let again = plan(&report);
     assert!(matches!(&again.changes[..], [Change::AllowReading { .. }]));
     assert!(again.apply(Some(&claude)).unwrap().is_empty());
     let after = run_check(&machine, &claude, VERSION);
@@ -821,7 +951,7 @@ fn a_rule_that_cannot_be_written_holds_nothing_up_and_is_planned_again() {
 
 #[test]
 fn read_only_settings_are_told_of_the_rule_and_not_written() {
-    // As a configuration manager keeps them, with Tasket's status line in them.
+    // As a configuration manager keeps them, with the status line of an earlier install.
     let machine = machine("{}");
     let home = machine.home.display().to_string();
     let settings = machine.home.join(".claude/settings.json");
@@ -844,22 +974,34 @@ fn read_only_settings_are_told_of_the_rule_and_not_written() {
         "attachments: Claude Code asks before it reads one, and settings.json is read-only"
     );
 
-    let planned = plan(&report, InstallOptions::default());
+    let planned = plan(&report);
 
+    let left: Vec<String> = planned
+        .skipped
+        .iter()
+        .map(|skip| skip.describe(&machine.home))
+        .collect();
     assert_eq!(
-        planned.skipped[0].describe(&machine.home),
-        format!(
-            "~/.claude/settings.json: rule for reading attachments left alone: the file is \
-             read-only; allow `Read(/{home}/.local/share/tasket/attachments/**)` where it is made"
-        )
+        left,
+        [
+            "~/.claude/settings.json: status line of an earlier install left alone: the file \
+             is read-only; take `statusLine` out where it is made"
+                .to_owned(),
+            format!(
+                "~/.claude/settings.json: rule for reading attachments left alone: the file is \
+                 read-only; allow `Read(/{home}/.local/share/tasket/attachments/**)` where it \
+                 is made"
+            ),
+        ]
     );
-    assert!(!planned.skipped[0].is_blocking());
+    assert!(planned.skipped.iter().all(|skip| !skip.is_blocking(false)));
+    assert_eq!(planned.shortfall(&report), None);
     assert!(!report.claude_code.lacks_read_rule());
     planned.apply(Some(&claude)).unwrap();
     assert_eq!(fs::read_to_string(&settings).unwrap(), kept);
     let after = run_check(&machine, &claude, VERSION);
     assert!(after.claude_code.is_set_up(VERSION));
-    assert!(plan(&after, InstallOptions::default()).is_empty());
+    assert!(plan(&after).is_empty());
 
     // With the rule added where the file is made, Uninstall leaves it to that place too.
     let rule = format!("Read(/{home}/.local/share/tasket/attachments/**)");
@@ -925,12 +1067,9 @@ fn removal_leaves_what_is_not_tasket_s_and_what_cannot_be_read() {
 fn the_plugin_files_stay_while_a_config_dir_is_left_alone() {
     let machine = machine(SETTINGS);
     let claude = FakeClaude::default();
-    plan(
-        &run_check(&machine, &claude, VERSION),
-        InstallOptions::default(),
-    )
-    .apply(Some(&claude))
-    .unwrap();
+    plan(&run_check(&machine, &claude, VERSION))
+        .apply(Some(&claude))
+        .unwrap();
     let is_file_removal = |change: &Change| matches!(change, Change::RemovePluginFiles { .. });
 
     // A dir whose plugin state cannot be read.

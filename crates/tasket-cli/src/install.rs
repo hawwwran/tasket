@@ -1,4 +1,4 @@
-//! `tasket install` and `tasket uninstall`: set up the Claude Code plugin and status line,
+//! `tasket install` and `tasket uninstall`: set up the Claude Code plugin,
 //! or Codex's MCP server and hooks (plan section 10), or take them out again, showing every
 //! change first and making them only once the user agrees. `tasket uninstall everything`
 //! is the remove module's.
@@ -10,9 +10,9 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use clap::{ArgGroup, Args, ValueEnum};
 use tasket_install::{
-    CODEX_HOME_ENV, Change, ClaudeCli, ConfigDir, InstallOptions, Integration, Plan, PlanSummary,
-    Report, Setup, Skip, SystemClaude, TasketBinary, Unmade, check, codex_plan, codex_removal,
-    detect_config_dirs, plan, removal,
+    CODEX_HOME_ENV, Change, ClaudeCli, ConfigDir, Integration, Plan, PlanSummary, Report, Setup,
+    SystemClaude, TasketBinary, Unmade, check, codex_plan, codex_removal, detect_config_dirs, plan,
+    removal,
 };
 use tasket_types::paths::DataDir;
 
@@ -39,9 +39,6 @@ pub(crate) struct Install {
     /// Only this Claude Code config dir, instead of every one found.
     #[arg(long, value_name = "DIR")]
     config_dir: Option<PathBuf>,
-    /// Replace another tool's Claude Code status line with Tasket's.
-    #[arg(long, conflicts_with = "check")]
-    replace_status_line: bool,
     /// Apply the changes without asking.
     #[arg(long, conflicts_with = "check")]
     yes: bool,
@@ -66,7 +63,7 @@ pub(crate) struct Uninstall {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Target {
-    /// The plugin (MCP server, hooks, skill), the status line and the rule that lets it
+    /// The plugin (MCP server, hooks, the agent's line, skill) and the rule that lets it
     /// read attachments without asking, in each Claude Code config dir.
     ClaudeCode,
     /// The MCP server and the hooks in Codex's config.toml, in $CODEX_HOME or ~/.codex.
@@ -75,8 +72,9 @@ enum Target {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum UninstallTarget {
-    /// The plugin (MCP server, hooks, skill), the status line and the rule that lets it
-    /// read attachments without asking, in each Claude Code config dir.
+    /// The plugin (MCP server, hooks, the agent's line, skill), a status line entry that
+    /// runs tasket and the rule that lets it read attachments without asking, in each
+    /// Claude Code config dir.
     ClaudeCode,
     /// The MCP server and the hooks in Codex's config.toml.
     Codex,
@@ -173,13 +171,8 @@ impl Machine {
 }
 
 pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
-    if args.target == Some(Target::Codex) {
-        if args.config_dir.is_some() {
-            bail!("--config-dir goes with claude-code");
-        }
-        if args.replace_status_line {
-            bail!("--replace-status-line goes with claude-code");
-        }
+    if args.target == Some(Target::Codex) && args.config_dir.is_some() {
+        bail!("--config-dir goes with claude-code");
     }
     let machine = Machine::find(
         args.config_dir.as_deref(),
@@ -226,12 +219,7 @@ pub(crate) fn run(args: Install) -> anyhow::Result<ExitCode> {
         );
     }
     let planned = match target {
-        Target::ClaudeCode => plan(
-            &report,
-            InstallOptions {
-                replace_taken_status_line: args.replace_status_line,
-            },
-        ),
+        Target::ClaudeCode => plan(&report),
         Target::Codex => codex_plan(&report),
     };
     let shortfall = planned.shortfall(&report);
@@ -530,11 +518,7 @@ fn show(planned: &Plan, home: &Path) {
     if !planned.skipped.is_empty() {
         say!("Left alone:");
         for skip in &planned.skipped {
-            let hint = match skip {
-                Skip::StatusLineTaken { .. } => "; --replace-status-line replaces it",
-                _ => "",
-            };
-            say!("  - {}{hint}", skip.describe(home));
+            say!("  - {}", skip.describe(home));
         }
     }
 }
@@ -552,13 +536,7 @@ mod tests {
         assert!(parses(&["--check"]));
         assert!(parses(&["--check", "--config-dir", "/tmp/x"]));
         assert!(parses(&["claude-code"]));
-        assert!(parses(&[
-            "claude-code",
-            "--config-dir",
-            "/tmp/x",
-            "--replace-status-line",
-            "--yes"
-        ]));
+        assert!(parses(&["claude-code", "--config-dir", "/tmp/x", "--yes"]));
         assert!(!parses(&[]));
         assert!(!parses(&["--check", "claude-code"]));
         assert!(!parses(&["--check", "--yes"]));
@@ -567,11 +545,6 @@ mod tests {
         assert!(!parses(&["cursor"]));
         assert!(parses(&["--check", "--json"]));
         assert!(parses(&["claude-code", "--dry-run", "--json"]));
-        assert!(parses(&[
-            "claude-code",
-            "--dry-run",
-            "--replace-status-line"
-        ]));
         assert!(!parses(&["--dry-run"]));
         assert!(!parses(&["claude-code", "--dry-run", "--yes"]));
         assert!(!parses(&["claude-code", "--json"]));
