@@ -2026,7 +2026,10 @@ theirs on winit 0.30.13 already uses: in a Wayland session that also runs X11 pr
   them after the read. On Wayland itself (`TASKET_WAYLAND=1`)
   arboard would read an X11 clipboard that need not be the session's, so there it is
   not asked: words are pasted as before, and the paperclip stays the way for the rest.
-  A box sent while its paste is still read goes once what was pasted is in it.
+  A box is not sent while its paste is still read: it says so, and keeps what is in
+  it for the next Enter. A send that waited for the read was tried first and given
+  up: keeping the app, with its window closed meanwhile, until that send's request
+  was counted took more state than the case is worth.
   `TASKET_CLIP_HOLDS=picture cargo test -p tasket-app -- --ignored the_clipboard` (or
   `files`, `words`, `nothing`) reads a clipboard that is known, as `xclip` sets one on
   a private display.
@@ -2046,8 +2049,9 @@ display, with `xclip` holding a picture, then a file's address, then words: each
 where it should in the new-task box and in a task's reply box, and the comment sent
 from there reached the server with its words, `pasted.png` and the file. A script
 that offers a file as a file manager does, its address and its path as words, left
-the box with the file and without the path, and Enter pressed right after pasting a
-picture sent the task with the picture. Not tried:
+the box with the file and without the path. Enter pressed right after pasting a
+large picture left the box as it was and said that the clipboard was still read; the
+next Enter, once the picture stood under the box, sent the task with it. Not tried:
 the Flatpak, and a paste from Files, a browser and a screenshot tool by hand.
 
 **Order**
