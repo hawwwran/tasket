@@ -127,6 +127,7 @@ and check the lock files for transitive releases.
 | rusqlite | 0.43.0 | 2026-11-15 |
 | reqwest | 0.13.5 | 2026-09-08 |
 | notify-rust | 4.19.0 | 2026-11-08 |
+| arboard | 3.7.0 | 2026-10-15 |
 | directories | 6.0.0 | 2025-01-12 |
 | ts-rs | 12.0.1 | 2026-01-31 |
 | wxt (npm) | 0.21.5 | 2026-10-26 |
@@ -2009,9 +2010,30 @@ theirs on winit 0.30.13 already uses: in a Wayland session that also runs X11 pr
   files after it told that they left.
 - Bringing the window forward stays the close and reopen of section 10: under XWayland
   the new window comes up with the keyboard focus too.
-- Paste of pictures and files is not built: Iced's clipboard reads text only under X11
-  as well. It would take reading the clipboard's other kinds beside it (the `arboard`
-  crate, as that other app does).
+- Paste of pictures and files (the user, 2026-12-10) reads the clipboard's other kinds
+  beside Iced's, which reads text only under X11 as well: with the `arboard` crate, as
+  that other app does (`crates/tasket-app/src/clip.rs`). Ctrl+V in a box:
+  - files copied in a file manager go under the box, as dropped ones do, and their
+    paths, which the file manager also puts there as words, are not pasted;
+  - else words are pasted, as before;
+  - else a picture goes under the box as `pasted.png`, packed as a PNG and held in
+    memory until the box is sent. The same picture pasted again waits once.
+  A paste goes to the box it was typed in, which may be Roll call's answer box too; a
+  drop cannot tell the boxes apart. The clipboard is read off the thread that draws,
+  as its owner may take its time to answer. Words do not wait for that: in a box of
+  one line they go in at once, and the paths of copied files come out again when the
+  read tells of the files; the reply editor, which cannot take words back, pastes
+  them after the read. On Wayland itself (`TASKET_WAYLAND=1`)
+  arboard would read an X11 clipboard that need not be the session's, so there it is
+  not asked: words are pasted as before, and the paperclip stays the way for the rest.
+  A box sent while its paste is still read goes once what was pasted is in it.
+  `TASKET_CLIP_HOLDS=picture cargo test -p tasket-app -- --ignored the_clipboard` (or
+  `files`, `words`, `nothing`) reads a clipboard that is known, as `xclip` sets one on
+  a private display.
+
+  arboard 3.7.0 came in on 2026-12-10; the lock gained it and four packages its
+  macOS half names (fax, quick-error, tiff, weezl), each checked against the 14-day
+  rule before anything was built.
 
 Tried on 2026-12-10: on a private X display (Xvfb), started with a `WAYLAND_DISPLAY`
 that names no display, the app came up as an X11 program, and a drop spoken to it in
@@ -2019,7 +2041,14 @@ XDND by a small script put the file under the new-task box. In the dev app on th
 GNOME session the window is an X11 one named `com.hawwwran.tasket`, and `tasket open`
 closed and reopened it with the focus, also while a terminal had it. The user dropped
 a file from Files on the dev app, which took it; the note for a drag came after that
-and was tried with the script's drag alone. Not tried: the Flatpak.
+and was tried with the script's drag alone. The paste was tried on the private
+display, with `xclip` holding a picture, then a file's address, then words: each went
+where it should in the new-task box and in a task's reply box, and the comment sent
+from there reached the server with its words, `pasted.png` and the file. A script
+that offers a file as a file manager does, its address and its path as words, left
+the box with the file and without the path, and Enter pressed right after pasting a
+picture sent the task with the picture. Not tried:
+the Flatpak, and a paste from Files, a browser and a screenshot tool by hand.
 
 **Order**
 
@@ -2053,7 +2082,8 @@ and was tried with the script's drag alone. Not tried: the Flatpak.
    under X11, which goes to the open task's reply box and else to the new-task box.
    Mutter does hand a drop to one data device only (above), so nothing was built on
    Wayland's own data device: for the drop the app runs through XWayland (above), and
-   paste of pictures and files is not built. The file dialogs were not tried by hand yet.
+   paste of pictures and files reads the X11 clipboard there. The file dialogs were not
+   tried by hand yet.
 
 Each step comes with its tests. The e2e tests paste, drop and choose files through
 Playwright; in the app, view tests cover what is drawn, and paste, drop and the portals

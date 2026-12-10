@@ -16,7 +16,7 @@ use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Lane, Load, Model, Show, Snapshot};
 use crate::theme::{self, Appearance, Layout, T};
-use crate::{agents, integrations, lanes, prefs, queue, roll, settings, task, update};
+use crate::{agents, clip, integrations, lanes, prefs, queue, roll, settings, task, update};
 
 pub(crate) struct App {
     data: DataDir,
@@ -44,6 +44,9 @@ pub(crate) struct App {
     drafts: HashMap<TaskId, task::Draft>,
     /// The files that wait under the boxes.
     attached: attach::State,
+    /// A box sent while its paste was still read from the clipboard: it goes once what
+    /// was pasted is in it.
+    held_send: Option<(Slot, Message)>,
     connection: Connection,
     /// The last request that failed, until one succeeds.
     problem: Option<String>,
@@ -115,6 +118,15 @@ impl Frame<'_> {
     }
 }
 
+/// The box a paste came from, for when the clipboard holds words after all.
+#[derive(Debug, Clone)]
+pub(crate) enum Pasted {
+    /// A box of one line, as it reads with the clipboard's words in.
+    Line(String),
+    /// The reply editor, which is handed the words.
+    Editor,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     WindowOpened,
@@ -155,6 +167,10 @@ pub(crate) enum Message {
     Attach(attach::Message),
     /// A file was saved where the user said, or why it was not.
     Saved(Result<(), String>),
+    /// Ctrl+V in a box: what the clipboard holds beside words goes under the box.
+    Paste(Slot, Pasted),
+    /// What the clipboard held, and the box's line as it read when it was asked.
+    Pasted(Slot, Pasted, String, Result<clip::Held, String>),
     /// Files are dragged over the window, or no longer, which only X11 tells of.
     Hovered(bool),
     /// A file dropped on the window, which only X11 tells of.
@@ -231,6 +247,7 @@ impl App {
             connection: Connection::Connecting,
             drafts: HashMap::new(),
             attached: attach::State::default(),
+            held_send: None,
             problem: None,
             pending: 0,
             closing: false,
@@ -318,6 +335,12 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if let Some(slot) = self.sent_from(&message)
+            && self.attached.is_pasting(slot)
+        {
+            self.held_send = Some((slot, message));
+            return Task::none();
+        }
         match message {
             // A tiling desktop may have given it another size than asked for.
             Message::WindowOpened => match self.window {
@@ -443,6 +466,66 @@ impl App {
                     self.problem = Some(err);
                 }
                 Task::none()
+            }
+            Message::Paste(slot, pasted) => {
+                let before = self.line(slot);
+                // The words go in at once, as they always did; what else the clipboard
+                // holds is read beside the thread that draws.
+                let worded = match &pasted {
+                    Pasted::Line(line) => self.set_line(slot, line.clone()),
+                    Pasted::Editor => Task::none(),
+                };
+                if !self.attached.pastes(slot) {
+                    return worded;
+                }
+                let read = async {
+                    let read = tokio::task::spawn_blocking(clip::read).await;
+                    read.unwrap_or_else(|err| Err(format!("Reading the clipboard: {err}")))
+                };
+                let read = Task::perform(read, move |held| {
+                    Message::Pasted(slot, pasted.clone(), before.clone(), held)
+                });
+                Task::batch([worded, read])
+            }
+            Message::Pasted(slot, pasted, before, held) => {
+                let files = matches!(held, Ok(clip::Held::Files(_)));
+                let words = self.attached.pasted(slot, held);
+                let send = self.held_send.take_if(|(held_for, _)| *held_for == slot);
+                // Deleted while the clipboard was read: nothing is left to attach to.
+                if let Slot::Task(id) = slot
+                    && self.model.task(id).is_none()
+                {
+                    self.attached.take(slot);
+                    return Task::none();
+                }
+                let open = self.task.as_ref().map(|task| Slot::Task(task.id()));
+                let pasted = match pasted {
+                    // A file manager puts the paths of copied files there as words too:
+                    // they come out again, unless the line was typed in since.
+                    Pasted::Line(line) if files && self.line(slot) == line => {
+                        self.set_line(slot, before)
+                    }
+                    Pasted::Line(_) => Task::none(),
+                    // The editor waits for the read, as it has no way to take words back.
+                    // Another task opened since has another editor.
+                    Pasted::Editor if words == Ok(true) && open == Some(slot) => {
+                        iced::clipboard::read()
+                            .and_then(|words| Task::done(Message::Task(task::pasted(words))))
+                    }
+                    Pasted::Editor => Task::none(),
+                };
+                let failed = words.is_err();
+                if let Err(refused) = words {
+                    self.problem = Some(refused);
+                }
+                match send {
+                    // Not after a paste that failed, which the user is to read of first,
+                    // and not once another task's box stands in this one's place.
+                    Some((_, send)) if !failed && self.sent_from(&send) == Some(slot) => {
+                        pasted.chain(Task::done(send))
+                    }
+                    _ => pasted,
+                }
             }
             Message::Hovered(true) => {
                 self.attached.hover(self.landing());
@@ -776,6 +859,36 @@ impl App {
         })
     }
 
+    /// The box a message sends, if it sends one.
+    fn sent_from(&self, message: &Message) -> Option<Slot> {
+        match message {
+            Message::Queue(queue::Message::Add) => Some(Slot::New),
+            Message::SendReply(id) => Some(Slot::Task(*id)),
+            Message::Task(task::Message::Send) => {
+                self.task.as_ref().map(|task| Slot::Task(task.id()))
+            }
+            _ => None,
+        }
+    }
+
+    fn set_line(&mut self, slot: Slot, line: String) -> Task<Message> {
+        match slot {
+            Slot::New => self.handle(Message::Queue(queue::Message::Draft(line))),
+            Slot::Task(id) => self.handle(Message::Reply(id, line)),
+        }
+    }
+
+    /// What a box of one line reads now: the new task's, or Roll call's answer to a task.
+    fn line(&self, slot: Slot) -> String {
+        match slot {
+            Slot::New => self.queue.draft().to_owned(),
+            Slot::Task(id) => self
+                .drafts
+                .get(&id)
+                .map_or_else(String::new, |draft| draft.reply.clone()),
+        }
+    }
+
     /// The box a dropped file goes under: the open task's reply box, else the box of a
     /// new task where the screen shows one. Roll call's Done has none, and neither has a
     /// list or a task that is not there yet.
@@ -966,6 +1079,62 @@ mod tests {
         let _ = app.update(Message::Open(14));
         let detail = Ok(Box::new(detail()));
         let _ = app.update(Message::Task(task::Message::Detail(14, detail)));
+    }
+
+    #[test]
+    fn a_box_sent_while_its_paste_is_read_waits_for_what_was_pasted() {
+        let mut app = loaded();
+        open(&mut app);
+        let slot = Slot::Task(14);
+        let send = || Message::Task(task::Message::Send);
+        // The read itself is a task this test does not run: no clipboard is asked.
+        let _ = app.update(Message::Paste(slot, Pasted::Editor));
+        assert_eq!(app.update(send()).units(), 0);
+        assert!(app.held_send.is_some());
+        let picture = clip::Picture {
+            name: "pasted.png".into(),
+            png: vec![1, 2, 3],
+        };
+        let held = Ok(clip::Held::Picture(picture));
+        let pasted = Message::Pasted(slot, Pasted::Editor, String::new(), held);
+        // The send that was held follows the paste.
+        assert_eq!(app.update(pasted).units(), 1);
+        assert!(app.held_send.is_none());
+        assert!(app.attached.has(slot));
+        // The picture alone is a comment.
+        assert_eq!(app.update(send()).units(), 1);
+
+        // A paste that failed is read of first: the send is let go.
+        let _ = app.update(Message::Paste(slot, Pasted::Editor));
+        let _ = app.update(send());
+        let failed = Err("The pasted picture: bad".to_owned());
+        let pasted = Message::Pasted(slot, Pasted::Editor, String::new(), failed);
+        assert_eq!(app.update(pasted).units(), 0);
+        assert!(app.held_send.is_none());
+        assert_eq!(app.problem.as_deref(), Some("The pasted picture: bad"));
+    }
+
+    #[test]
+    fn words_pasted_into_a_line_go_in_at_once_and_copied_files_paths_come_out() {
+        let mut app = loaded();
+        let typed = |app: &mut App, line: &str| {
+            let _ = app.update(Message::Queue(queue::Message::Draft(line.into())));
+        };
+        let paste = |app: &mut App, line: &str, held: clip::Held| {
+            let before = app.queue.draft().to_owned();
+            let pasted = Pasted::Line(line.into());
+            let _ = app.update(Message::Paste(Slot::New, pasted.clone()));
+            assert_eq!(app.queue.draft(), line);
+            let _ = app.update(Message::Pasted(Slot::New, pasted, before, Ok(held)));
+        };
+        typed(&mut app, "see ");
+        paste(&mut app, "see the log", clip::Held::Words);
+        assert_eq!(app.queue.draft(), "see the log");
+        // Nothing that is a file: the paths went in as words and come out again.
+        let files = clip::Held::Files(vec!["/nowhere/build.log".into()]);
+        paste(&mut app, "see the log/nowhere/build.log", files);
+        assert_eq!(app.queue.draft(), "see the log");
+        assert!(app.problem.is_some());
     }
 
     #[test]

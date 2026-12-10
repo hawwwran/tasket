@@ -19,7 +19,7 @@ use tasket_types::{
     TaskStatus, task_folder,
 };
 
-use crate::app::{Action, Message as AppMessage, Shortcut};
+use crate::app::{Action, Message as AppMessage, Pasted, Shortcut};
 use crate::attach::{self, Slot};
 use crate::chat;
 use crate::choices;
@@ -764,9 +764,13 @@ impl State {
                 "A comment for the agent"
             })
             .on_action(|action| AppMessage::Task(Message::Edit(action)))
-            .key_binding(|press| match press.key.as_ref() {
+            .key_binding(move |press| match press.key.as_ref() {
                 Key::Named(Named::Enter) if press.modifiers.command() => {
                     Some(Binding::Custom(AppMessage::Task(Message::Send)))
+                }
+                // Files and a picture go under the box; words come back to be pasted.
+                _ if pastes(&press) => {
+                    Some(Binding::Custom(AppMessage::Paste(slot, Pasted::Editor)))
                 }
                 _ => Binding::from_key_press(press),
             })
@@ -879,6 +883,21 @@ fn comment(body: String, reply_to: Option<CommentId>) -> NewComment {
         element: None,
         attachments: Vec::new(),
     }
+}
+
+/// Ctrl+V in the focused editor, as Iced itself reads the key.
+fn pastes(press: &text_editor::KeyPress) -> bool {
+    matches!(press.status, text_editor::Status::Focused { .. })
+        && press.key.to_latin(press.physical_key) == Some('v')
+        && press.modifiers.command()
+        && !press.modifiers.alt()
+}
+
+/// The clipboard's words for the reply editor, after a paste that brought nothing else.
+pub(crate) fn pasted(words: String) -> Message {
+    Message::Edit(text_editor::Action::Edit(text_editor::Edit::Paste(
+        words.into(),
+    )))
 }
 
 /// The user's answer to the question a task waits on, given where the question shows.

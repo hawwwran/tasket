@@ -12,7 +12,7 @@ use iced::{Alignment, Element, Length, Padding};
 use tasket_types::{Agent, Task, TaskId, TaskStatus, Turn};
 
 use crate::agents;
-use crate::app::{Frame, Link, Message, Screen};
+use crate::app::{Frame, Link, Message, Pasted, Screen};
 use crate::attach::Slot;
 use crate::integrations::Standing;
 use crate::model::{Flag, Group, Lane, Model, Owner, Show};
@@ -376,6 +376,7 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
     let draft = text_input(&placeholder, frame.queue.draft())
         .id(QUICK_ADD)
         .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
+        .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
         .on_submit(Message::Queue(queue::Message::Add))
         .size(t.size.body)
         .padding([8.0, 11.0])
@@ -425,10 +426,9 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
             .align_y(Alignment::Center)
             .into(),
     };
-    let add: Element<'a, Message> = match frame.attached.line(t, Slot::New) {
-        Some(files) => column![add, files].spacing(6).into(),
-        None => add,
-    };
+    // A column with or without files: the box keeps the keyboard when the first is pasted.
+    let files = frame.attached.line(t, Slot::New);
+    let add = column![add].push(files.map(|files| container(files).padding(Padding::ZERO.top(6))));
 
     let (name, about): (String, Option<String>) = match &filter.lane {
         Lane::All => ("All tasks".into(), None),

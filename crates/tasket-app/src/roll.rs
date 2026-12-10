@@ -11,7 +11,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, border};
 use tasket_types::{Agent, Task, TaskId, TaskKind, TaskStatus, Turn};
 
-use crate::app::{Frame, Link, Message, Screen};
+use crate::app::{Frame, Link, Message, Pasted, Screen};
 use crate::attach::Slot;
 use crate::integrations::Standing;
 use crate::lanes::layout_switch;
@@ -268,6 +268,7 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
             text_input("change something", frame.queue.draft())
                 .id(QUICK_ADD)
                 .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
+                .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
                 .on_submit(Message::Queue(queue::Message::Add))
                 .size(15)
                 .padding(0)
@@ -286,12 +287,10 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
         let edge = frame.attached.edge(t, Slot::New, t.ink);
         theme::outline(frame.attached.ground(t, Slot::New), edge, 1.5, 23.0)
     });
-    match frame.attached.line(t, Slot::New) {
-        Some(files) => column![bar, container(files).padding([0.0, 18.0])]
-            .spacing(6)
-            .into(),
-        None => bar.into(),
-    }
+    // A column with or without files: the box keeps the keyboard when the first is pasted.
+    let files = frame.attached.line(t, Slot::New);
+    let files = files.map(|files| container(files).padding(Padding::from([0.0, 18.0]).top(6)));
+    column![bar].push(files).into()
 }
 
 /// Who a new task is for, as the ask bar's sentence names them.
@@ -533,6 +532,7 @@ fn asked<'a>(frame: Frame<'a>, agent: &'a Agent, task: &'a Task) -> Element<'a, 
             row![
                 text_input("Your answer", draft)
                     .on_input(move |reply| Message::Reply(id, reply))
+                    .on_paste(move |line| Message::Paste(Slot::Task(id), Pasted::Line(line)))
                     .on_submit(Message::SendReply(id))
                     .size(15)
                     .padding(0)

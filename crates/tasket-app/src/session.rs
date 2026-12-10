@@ -58,6 +58,14 @@ fn answers(_: &Path) -> bool {
     false
 }
 
+/// Whether the window is on Wayland: no X11 display was found for it, or the user
+/// asked for Wayland.
+pub(crate) fn on_wayland() -> bool {
+    [WAYLAND, SOCKET]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 /// What to try when the window did not open, for the error's last words.
 pub(crate) fn way_out() -> &'static str {
     match TAKEN.get() {

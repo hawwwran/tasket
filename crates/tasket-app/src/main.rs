@@ -7,6 +7,7 @@ mod app;
 mod attach;
 mod chat;
 mod choices;
+mod clip;
 mod desktop;
 mod host;
 mod integrations;

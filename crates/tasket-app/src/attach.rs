@@ -1,9 +1,10 @@
-//! What a box takes beside its words (plan, Phase 7b): files chosen with the paperclip or
-//! dropped on the window. They wait in a line under the box, each with a button that
-//! takes it off again, and are uploaded when the box is sent.
+//! What a box takes beside its words (plan, Phase 7b): files chosen with the paperclip,
+//! dropped on the window or pasted, and a pasted picture. They wait in a line under the
+//! box, each with a button that takes it off again, and are uploaded when the box is sent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use iced::widget::{Row, button, container, row, text};
 use iced::{Alignment, Color, Element, Padding, Task};
@@ -14,7 +15,7 @@ use tasket_types::{AttachmentId, MAX_FILE, TaskId};
 use crate::app::Message as AppMessage;
 use crate::theme::{self, MONO, T};
 use crate::ui::{self, Icon};
-use crate::{link, portal};
+use crate::{clip, link, portal};
 
 /// The box files wait under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,12 +26,20 @@ pub(crate) enum Slot {
     Task(TaskId),
 }
 
-/// A file that waits to be sent. Its bytes are read when it is.
+/// What waits to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Waiting {
-    path: PathBuf,
+    from: Source,
     name: String,
     size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    /// A file, whose bytes are read when it is sent.
+    File(PathBuf),
+    /// A pasted picture, which is nowhere but here.
+    Held(Arc<[u8]>),
 }
 
 #[derive(Debug, Default)]
@@ -38,6 +47,9 @@ pub(crate) struct State {
     waiting: HashMap<Slot, Vec<Waiting>>,
     /// The file dialog is open, and the desktop shows one at a time.
     choosing: bool,
+    /// The boxes whose paste is being read from the clipboard: a key held down pastes
+    /// again and again.
+    pasting: HashSet<Slot>,
     /// Files are dragged over the window: the box a drop would put them under, if the
     /// screen has one for them.
     over: Option<Option<Slot>>,
@@ -80,21 +92,83 @@ impl State {
         Ok(Task::none())
     }
 
-    /// Puts a file dropped on the window under a box. It comes as its path on the host,
-    /// of which the Flatpak sees the home folder alone: a path outside it would name
-    /// nothing there, or a file of the sandbox's own.
+    /// A paste into a box starts: the clipboard is to be read for it. False while one
+    /// is being read for the box already.
+    pub(crate) fn pastes(&mut self, slot: Slot) -> bool {
+        self.pasting.insert(slot)
+    }
+
+    pub(crate) fn is_pasting(&self, slot: Slot) -> bool {
+        self.pasting.contains(&slot)
+    }
+
+    /// Takes what the clipboard held beside words for a box: the files copied in a file
+    /// manager, or a picture. True when it held words, which the box pastes itself. An
+    /// `Err` is why a file or the picture was not taken.
+    pub(crate) fn pasted(
+        &mut self,
+        slot: Slot,
+        held: Result<clip::Held, String>,
+    ) -> Result<bool, String> {
+        self.pasting.remove(&slot);
+        match held? {
+            clip::Held::Words => return Ok(true),
+            clip::Held::Files(files) => self.by_path(slot, files)?,
+            clip::Held::Picture(clip::Picture { name, png }) => self.hold(slot, name, png)?,
+            clip::Held::Nothing => {}
+        }
+        Ok(false)
+    }
+
+    /// Puts a pasted picture under a box. The same one pasted again waits once.
+    fn hold(&mut self, slot: Slot, name: String, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > MAX_FILE {
+            return Err(format!("Over 10 MiB, which Tasket does not take: {name}"));
+        }
+        let size = bytes.len() as u64;
+        let from = Source::Held(bytes.into());
+        let files = self.waiting.entry(slot).or_default();
+        if !files.iter().any(|file| file.from == from) {
+            files.push(Waiting { from, name, size });
+        }
+        Ok(())
+    }
+
+    /// Puts a file dropped on the window under a box.
     pub(crate) fn dropped(&mut self, slot: Slot, file: PathBuf) -> Result<(), String> {
+        self.by_path(slot, vec![file])
+    }
+
+    /// Puts files under a box that were dropped or pasted. They come as paths on the
+    /// host, of which the Flatpak sees the home folder alone: a path outside it would
+    /// name nothing there, or a file of the sandbox's own.
+    fn by_path(&mut self, slot: Slot, files: Vec<PathBuf>) -> Result<(), String> {
         let home = in_flatpak().then(std::env::home_dir).flatten();
         let home = home.map(|home| home.canonicalize().unwrap_or(home));
-        if !in_reach(&file, home.as_deref()) {
-            let name = file.file_name().unwrap_or(file.as_os_str());
-            return Err(format!(
-                "{} is outside your home folder, and the app reads a dropped file only \
-                 there. Attach it with the paperclip.",
-                name.to_string_lossy()
-            ));
+        let (near, far): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|file| in_reach(file, home.as_deref()));
+        let taken = self.add(slot, near);
+        if far.is_empty() {
+            return taken;
         }
-        self.add(slot, vec![file])
+        let names: Vec<_> = far
+            .iter()
+            .map(|file| {
+                file.file_name()
+                    .unwrap_or(file.as_os_str())
+                    .to_string_lossy()
+            })
+            .collect();
+        let out_of_reach = format!(
+            "Outside your home folder, where the app reads no dropped or pasted file: {}. \
+             Attach it with the paperclip.",
+            names.join(", ")
+        );
+        Err(match taken {
+            Ok(()) => out_of_reach,
+            Err(refused) => format!("{refused}. {out_of_reach}"),
+        })
     }
 
     /// Puts files under a box. One that Tasket does not take is left out and named in
@@ -109,9 +183,10 @@ impl State {
             match std::fs::metadata(&path) {
                 Ok(about) if about.is_file() && about.len() <= MAX_FILE as u64 => {
                     let files = self.waiting.entry(slot).or_default();
-                    if !files.iter().any(|file| file.path == path) {
+                    let from = Source::File(path);
+                    if !files.iter().any(|file| file.from == from) {
                         let size = about.len();
-                        files.push(Waiting { path, name, size });
+                        files.push(Waiting { from, name, size });
                     }
                 }
                 Ok(about) if about.is_file() => large.push(name),
@@ -256,12 +331,16 @@ pub(crate) async fn upload(
     files: Vec<Waiting>,
 ) -> Result<Vec<AttachmentId>, String> {
     let mut ids = Vec::with_capacity(files.len());
-    for Waiting { path, name, .. } in files {
-        let read = tokio::task::spawn_blocking(move || std::fs::read(path)).await;
-        let bytes = match read {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(err)) => return Err(format!("{name}: {err}")),
-            Err(err) => return Err(format!("{name}: {err}")),
+    for Waiting { from, name, .. } in files {
+        let bytes = match from {
+            Source::Held(bytes) => bytes.to_vec(),
+            Source::File(path) => {
+                match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
+                    Ok(Ok(bytes)) => bytes,
+                    Ok(Err(err)) => return Err(format!("{name}: {err}")),
+                    Err(err) => return Err(format!("{name}: {err}")),
+                }
+            }
         };
         let uploaded = client.upload_attachment(Some(&name), bytes).await;
         ids.push(uploaded.map_err(link::text)?.id);
@@ -359,6 +438,56 @@ mod tests {
             .unwrap();
         let _ = state.update(Message::Off(Slot::New, 0));
         assert!(state.waiting.is_empty());
+    }
+
+    #[test]
+    fn what_a_paste_brings_beside_words_waits_under_its_box() {
+        let slot = Slot::Task(14);
+        let picture = |png: &[u8]| {
+            let name = "pasted.png".to_owned();
+            let png = png.to_vec();
+            Ok(clip::Held::Picture(clip::Picture { name, png }))
+        };
+        let mut state = State::default();
+        // A key held down pastes again while the first paste is read, and the same
+        // picture again after it.
+        assert!(state.pastes(slot));
+        assert!(!state.pastes(slot));
+        assert!(state.pastes(Slot::New));
+        for _ in 0..2 {
+            assert_eq!(state.pasted(slot, picture(&[1, 2, 3])), Ok(false));
+        }
+        assert!(state.pastes(slot));
+        assert_eq!(state.pasted(slot, picture(&[4, 5])), Ok(false));
+        // Words are the box's own to paste, and nothing is nothing.
+        assert_eq!(state.pasted(slot, Ok(clip::Held::Words)), Ok(true));
+        assert_eq!(state.pasted(slot, Ok(clip::Held::Nothing)), Ok(false));
+        let failed = Err("The pasted picture: bad".to_owned());
+        assert_eq!(
+            state.pasted(slot, failed.clone()),
+            failed.map(|_: clip::Held| false)
+        );
+
+        let folder = tempfile::tempdir().unwrap();
+        let log = file(folder.path(), "build.log", 10);
+        assert_eq!(
+            state.pasted(slot, Ok(clip::Held::Files(vec![log]))),
+            Ok(false)
+        );
+        let waiting = state.take(slot);
+        let sizes: Vec<_> = waiting
+            .iter()
+            .map(|file| (file.name.as_str(), file.size))
+            .collect();
+        assert_eq!(
+            sizes,
+            [("pasted.png", 3), ("pasted.png", 2), ("build.log", 10)]
+        );
+        let huge = vec![0; MAX_FILE + 1];
+        assert_eq!(
+            state.pasted(slot, picture(&huge)).err().as_deref(),
+            Some("Over 10 MiB, which Tasket does not take: pasted.png")
+        );
     }
 
     #[test]

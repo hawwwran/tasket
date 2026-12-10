@@ -17,7 +17,7 @@ use tasket_types::{
     Project, Settings, Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
-use crate::app::{App, Message, Screen, Shortcut};
+use crate::app::{App, Message, Pasted, Screen, Shortcut};
 use crate::host::Host;
 use crate::integrations::Part;
 use crate::link::Signal;
@@ -654,6 +654,36 @@ fn roll_call_sends_a_question_with_points_to_its_task() {
         "{messages:?}"
     );
     keep(&app, "roll-question-with-points");
+}
+
+/// The paste itself is not run here: it would read the clipboard of whoever runs the tests.
+#[test]
+fn ctrl_v_in_a_box_asks_what_the_clipboard_holds_beside_words() {
+    use iced::keyboard::{self, Key, Modifiers, key::Physical};
+    let ctrl_v = [
+        keyboard::Event::ModifiersChanged(Modifiers::CTRL),
+        keyboard::Event::KeyPressed {
+            key: Key::Character("v".into()),
+            modified_key: Key::Character("v".into()),
+            physical_key: Physical::Code(keyboard::key::Code::KeyV),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::CTRL,
+            text: None,
+            repeat: false,
+        },
+    ];
+    let app = loaded();
+    let mut ui = screen(&app);
+    ui.click(iced_test::selector::id(queue::QUICK_ADD)).unwrap();
+    ui.simulate(ctrl_v.map(iced::Event::Keyboard));
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            &messages[..],
+            [Message::Paste(attach::Slot::New, Pasted::Line(line))] if line.is_empty()
+        ),
+        "{messages:?}"
+    );
 }
 
 #[test]
