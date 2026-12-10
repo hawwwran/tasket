@@ -103,7 +103,11 @@ enum Command {
         client: hooks::HookClient,
     },
     /// Claude Code's status line, with its JSON on standard input.
-    Statusline,
+    Statusline {
+        /// Print the name and what follows it as JSON, for the plugin's module.
+        #[arg(long)]
+        json: bool,
+    },
     /// Claude Code's plugin monitor: prints a line when the session's agent sits idle
     /// with a task to take.
     Watch,
@@ -152,13 +156,13 @@ fn run(command: Command) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Statusline => {
-            let line = DataDir::locate()
+        Command::Statusline { json } => {
+            let seen = DataDir::locate()
                 .zip(runtime().ok())
-                .map_or_else(statusline::offline, |(data, runtime)| {
-                    runtime.block_on(statusline::line(&data))
+                .map_or(statusline::Seen::Offline, |(data, runtime)| {
+                    runtime.block_on(statusline::seen(&data, json))
                 });
-            say!("{line}");
+            say!("{}", if json { seen.json() } else { seen.line() });
             Ok(())
         }
         Command::Watch => {
@@ -216,7 +220,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Mcp => bridge::run(client, data, exe).await,
         Command::Serve { .. }
         | Command::Hook { .. }
-        | Command::Statusline
+        | Command::Statusline { .. }
         | Command::Watch
         | Command::Install(_)
         | Command::Uninstall(_)

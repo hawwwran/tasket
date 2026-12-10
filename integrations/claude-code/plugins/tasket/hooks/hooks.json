@@ -1,5 +1,6 @@
 {
-  "description": "Tasket: register the session, track its turns, hand over the next task when a turn ends, mark the agent offline when the session ends",
+  "description": "Tasket: register the session, track its turns, hand over the next task when a turn ends, mark the agent offline when the session ends, and draw the agent's line by the prompt",
+  "modules": ["./line.tsx"],
   "hooks": {
     "SessionStart": [
       {

@@ -38,8 +38,10 @@ const TEMPLATES: &[(&str, &str)] = templates![
     "plugins/tasket/.claude-plugin/plugin.json",
     "plugins/tasket/.mcp.json",
     "plugins/tasket/hooks/hooks.json",
+    "plugins/tasket/hooks/line.tsx",
     "plugins/tasket/monitors/monitors.json",
     "plugins/tasket/skills/workflow/SKILL.md",
+    "plugins/tasket/types/index.d.ts",
 ];
 
 /// The plugin's MCP config, relative to the plugin's root.
@@ -75,7 +77,8 @@ pub(crate) fn render(tasket: &Path, version: &str) -> Vec<File> {
 }
 
 /// `text` escaped to sit between the quotes of a JSON string: every placeholder is in
-/// one.
+/// one, or between the double quotes of a string of the hooks module, which reads the
+/// same escapes.
 fn json_text(text: &str) -> String {
     let quoted = Value::from(text).to_string();
     quoted[1..quoted.len() - 1].to_owned()
@@ -172,9 +175,21 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/claude-code")
     }
 
+    /// For working on the hooks module, not for running it: its tests, and what types
+    /// them (`.claude-plugin/types` is laid by Claude Code and ignored by git).
+    const DEV_ONLY: &[&str] = &[
+        "plugins/tasket/.claude-plugin/types",
+        "plugins/tasket/tests",
+        "plugins/tasket/tsconfig.json",
+    ];
+
     #[test]
     fn every_source_file_is_embedded() {
-        let on_disk = list_files(&source_dir()).unwrap();
+        let on_disk: BTreeSet<PathBuf> = list_files(&source_dir())
+            .unwrap()
+            .into_iter()
+            .filter(|path| !DEV_ONLY.iter().any(|dev| path.starts_with(dev)))
+            .collect();
         let embedded: BTreeSet<PathBuf> = TEMPLATES.iter().map(|(path, _)| path.into()).collect();
         assert_eq!(on_disk, embedded);
     }
@@ -213,6 +228,16 @@ mod tests {
             assert_eq!(hook["command"], tasket.to_str().unwrap(), "{event}");
             assert_eq!(hook["args"], serde_json::json!(["hook", arg]), "{event}");
         }
+        assert_eq!(hooks["modules"], serde_json::json!(["./line.tsx"]));
+        let module = files
+            .iter()
+            .find(|file| file.path == "plugins/tasket/hooks/line.tsx")
+            .unwrap();
+        assert!(
+            module
+                .contents
+                .contains(r#"const TASKET = "/opt/my \"apps\"/tasket""#)
+        );
         let marketplace = get(".claude-plugin/marketplace.json");
         assert_eq!(marketplace["name"], MARKETPLACE_NAME);
         assert_eq!(

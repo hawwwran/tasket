@@ -133,6 +133,22 @@ def commands(node):
             yield from commands(value)
 
 
+def module_tasket(plugin):
+    """The `tasket` the plugin's hooks module runs for its line, written as a JSON string."""
+    try:
+        module = (plugin / "hooks" / "line.tsx").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    named = re.search(r'^const TASKET = (".*")$', module, re.MULTILINE)
+    if not named:
+        # Not left out: a module whose path cannot be read is not known to keep apart.
+        return ["hooks/line.tsx, which names no tasket in the line it is looked for"]
+    try:
+        return [json.loads(named.group(1))]
+    except ValueError:
+        return [named.group(1)]
+
+
 def plugin_commands(marketplace):
     """What the plugin `tasket install` wrote into a marketplace dir runs."""
     plugin = Path(marketplace) / "plugins" / "tasket"
@@ -140,7 +156,7 @@ def plugin_commands(marketplace):
         command
         for name in (".mcp.json", "hooks/hooks.json", "monitors/monitors.json")
         for command in commands(load_json(plugin / name))
-    ]
+    ] + module_tasket(plugin)
 
 
 def marketplace_source(config_dir):

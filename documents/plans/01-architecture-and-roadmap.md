@@ -309,6 +309,52 @@ Tasket  Paul · working on shop-web · 2 queued · #14 in progress
   (section 10), after showing the change; given a config dir, it sets up only that one. On
   the user's Linux machine both accounts share one file through a symlink.
 
+**Claude Code, the plugin's hooks module** (task #49, built on 2026-12-10). Claude Code
+runs the `statusLine` command in the terminal alone: the desktop app, VS Code and the
+mobile apps show nothing of it. A plugin's `hooks/hooks.json` may name hooks modules
+beside its command hooks (`"modules": ["./line.tsx"]`), code that Claude Code runs on
+every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
+
+- Every 5 s the module runs `tasket statusline --json` with the session's id on stdin.
+  The command gives the server 2 s there, not the 150 ms of the status line command: the
+  module waits for it, and a slow server shown as offline would redraw every surface.
+  The answer is `{"name", "detail"}`: the agent's name, and what follows it in the row
+  above. Without an agent the name is null and `detail` is empty or `offline`; output
+  that is no such JSON reads as `unavailable`. The module keeps the line in the plugin's
+  state (`types/index.d.ts` is its contract, named in `plugin.json`) and writes it only
+  when it changed, as a write redraws.
+- **Terminal:** the module draws the status row (`ui.render` on `StatusLine`), with the
+  same content as the command's. While a `statusLine` entry still runs
+  `tasket statusline`, its output (one row that starts with the word `Tasket`) is dropped
+  so the row shows once; another tool's status line keeps its rows above.
+- **Desktop app:** the cell beside the message box (`BesidePrompt`) reads
+  `Hi, I'm <name>`, or `Tasket offline` without an agent, and what follows the name is
+  pinned with `$.ui.status`, which the app shows in the footer row under the message box
+  with the plugin's name before it. A module cannot change that label.
+- **VS Code and the mobile apps** have no such cell: the whole line goes in the row above
+  the prompt (`AbovePrompt`). The pinned text is the session's, not a surface's, so it is
+  set only while a desktop app is attached and no terminal, which has the whole line in
+  its row already.
+- `tasket install` writes the path of `tasket` into the module, as into the command hooks.
+  `scripts/dev-check` reads it there too.
+- The module's tests are `tests/line.test.tsx`, run with
+  `claude plugin test integrations/claude-code/plugins/tasket`; `claude plugin validate`
+  takes the same folder. The tests, `tsconfig.json` and `.claude-plugin/types` (the
+  engine's declarations, which Claude Code lays into a plugin folder it hot-reloads and
+  git ignores) are for working on the module and are not written by `tasket install`.
+- Tried on 2026-12-10 with Claude Code 2.1.341: a dev session in a terminal, whose
+  `settings.json` still had the `statusLine` entry, drew one row, the module's. The
+  desktop layout was seen by the user in the prototype this was ported from; VS Code and
+  the mobile apps are covered by the tests alone.
+- Not checked: a session shown in the desktop app and on a phone at once has the text
+  pinned for both, and the phone may then show it beside the row above its prompt.
+- Not checked: a Claude Code that knows no hooks modules. The plugin has only run on
+  2.1.336 to 2.1.341, which all have them; `claude plugin validate` of 2.1.336 passes the
+  plugin. An older one may ignore `modules` in `hooks.json` and `types` in `plugin.json`,
+  or refuse the plugin over them.
+- Not checked: a fullscreen terminal with another tool's status line of several rows,
+  where Claude Code may cut the rows at its limit and Tasket's, drawn last, with them.
+
 **Codex.** 0.174.0 has the experimental `tui_extensions_statusline` feature: an MCP server
 provides the status line, and the Tasket bridge can be that provider
 ([0.171.0 notes](https://github.com/openai/codex/releases/tag/rust-v0.171.0)). Its

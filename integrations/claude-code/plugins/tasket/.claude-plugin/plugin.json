@@ -1,8 +1,9 @@
 {
   "name": "tasket",
   "version": "{{VERSION}}",
-  "description": "Take tasks from the local Tasket queue: MCP tools, session hooks, a monitor that wakes an idle session, and a workflow skill",
+  "description": "Take tasks from the local Tasket queue: MCP tools, session hooks, a monitor that wakes an idle session, the agent's line by the prompt, and a workflow skill",
   "author": {
     "name": "hawwwran"
-  }
+  },
+  "types": "./types/index.d.ts"
 }
