@@ -812,7 +812,8 @@ and follows `/events` in a subscription, so every view updates live.
   On Wayland Iced can neither focus an open window nor use an xdg-activation token, so the
   app closes its window and opens a new one, which GNOME 46 focuses (spike 5). The app
   runs as an Iced daemon, which exits only when the app says so, so that close does not
-  end it.
+  end it. Since Phase 7b the app runs through XWayland where it can, for dropped files,
+  and brings its window forward the same way there.
 - **Closing the window ends the app** when the user closes it (a close request), not when
   the app closes it to reopen. The server keeps running.
 - **Hotkey.** On Linux the `global-hotkey` crate supports X11 only, so on GNOME Wayland
@@ -820,7 +821,7 @@ and follows `/events` in a subscription, so every view updates live.
   later; the GlobalShortcuts desktop portal of newer GNOME releases is a later option on
   Wayland.
 - **Identifiers.** App id `com.hawwwran.tasket`: the Wayland app id set in the window
-  settings, the `.desktop` file and the icon name.
+  settings (under X11 the window's class), the `.desktop` file and the icon name.
 
 ## 11. Repository layout
 
@@ -1922,8 +1923,8 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
 Iced gives none of the three on GNOME's Wayland session:
 
 - its clipboard reads text only (window_clipboard 0.5 over smithay-clipboard 0.7);
-- winit 0.30.13 reports dropped files on X11 only, and the Flatpak runs on Wayland
-  (`--socket=fallback-x11`);
+- winit 0.30.13 reports dropped files on X11 only, and the Flatpak ran on Wayland
+  (`--socket=fallback-x11`) until the app took X11 for the drop (below);
 - it has no file chooser.
 
 So:
@@ -1977,12 +1978,39 @@ a second data device does not get drops reliably.
   focus (`meta_wayland_data_device_sync_focus`), so pasting alone could work with a
   second device made while the window has the focus.
 
-So paste and drop on Wayland wait for the user's decision what the app's boxes promise.
-The ways on the table: the app's own clipboard in place of Iced's on Wayland, one data
-device for text, images, files and drops, with Iced's `window_clipboard` replaced through
-`[patch.crates-io]`; or pasting through a second device and no drop on Wayland; or the
-paperclip alone. Until then the app's boxes take files through the paperclip, and a drop
-under X11, where winit tells of it.
+The ways on the table were: the app's own clipboard in place of Iced's on Wayland, one
+data device for text, images, files and drops, with Iced's `window_clipboard` replaced
+through `[patch.crates-io]`; or pasting through a second device and no drop on Wayland; or
+the paperclip alone.
+
+The user took a fourth on 2026-12-10 ("I need the file drop"), the one another app of
+theirs on winit 0.30.13 already uses: in a Wayland session that also runs X11 programs
+(XWayland), the app is one of them, and winit tells of the drop.
+
+- At its start the app takes `WAYLAND_DISPLAY` out of its own environment, which is how
+  winit picks its backend (`crates/tasket-app/src/session.rs`). It does so only when
+  `DISPLAY` names an X display of this machine whose socket answers: winit does not fall
+  back to Wayland afterwards. `TASKET_WAYLAND=1` keeps the window on Wayland, without
+  drops. The programs the app starts (the desktop's opener, `tasket`) get the variable
+  back, so what they open stays on Wayland.
+- The Flatpak has `--socket=x11` beside `--socket=wayland`, and `--filesystem=home:ro`:
+  a dropped file comes as its path on the host, not through a portal. One outside the
+  home folder is refused there, and the user is pointed to the paperclip.
+- The window is then drawn by XWayland: Mutter frames it with its own title bar, and
+  where the display is scaled by a fraction it is scaled up as a picture, so softer than
+  a Wayland window.
+- Bringing the window forward stays the close and reopen of section 10: under XWayland
+  the new window comes up with the keyboard focus too.
+- Paste of pictures and files is not built: Iced's clipboard reads text only under X11
+  as well. It would take reading the clipboard's other kinds beside it (the `arboard`
+  crate, as that other app does).
+
+Tried on 2026-12-10: on a private X display (Xvfb), started with a `WAYLAND_DISPLAY`
+that names no display, the app came up as an X11 program, and a drop spoken to it in
+XDND by a small script put the file under the new-task box. In the dev app on the
+GNOME session the window is an X11 one named `com.hawwwran.tasket`, and `tasket open`
+closed and reopened it with the focus. Not tried: a drag from Files by hand, bringing
+the window forward while another program has the focus, and the Flatpak.
 
 **Order**
 
@@ -2014,8 +2042,9 @@ under X11, where winit tells of it.
    reply box and Roll call's answer box, the line of waiting files under each, a comment
    that is its files alone, the comments' pictures in the chat, Save as, and the drop
    under X11, which goes to the open task's reply box and else to the new-task box.
-   Mutter does hand a drop to one data device only (above), so paste and drop on Wayland
-   are not built and wait for the user. The file dialogs were not tried by hand yet.
+   Mutter does hand a drop to one data device only (above), so nothing was built on
+   Wayland's own data device: for the drop the app runs through XWayland (above), and
+   paste of pictures and files is not built. The file dialogs were not tried by hand yet.
 
 Each step comes with its tests. The e2e tests paste, drop and choose files through
 Playwright; in the app, view tests cover what is drawn, and paste, drop and the portals

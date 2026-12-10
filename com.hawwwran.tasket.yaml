@@ -12,10 +12,14 @@ command: tasket-app
 finish-args:
   # The server on the host's 127.0.0.1: without this the sandbox has a loopback of its own.
   - --share=network
-  # The window.
+  # The window. X11 beside Wayland, not as its fallback: winit tells of dropped files
+  # under X11 only, so the app runs there when it can (crates/tasket-app/src/session.rs).
+  - --socket=x11
   - --socket=wayland
-  - --socket=fallback-x11
   - --share=ipc
+  # A file dropped on the window comes as its path on the host, not through a portal.
+  # The paperclip's file chooser needs none of this.
+  - --filesystem=home:ro
   # Drawing with the GPU; without it Iced draws in software.
   - --device=dri
   # The host's data dir: the server's token and address, and the host's tasket.

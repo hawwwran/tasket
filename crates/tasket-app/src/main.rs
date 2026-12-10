@@ -17,6 +17,7 @@ mod portal;
 mod prefs;
 mod queue;
 mod roll;
+mod session;
 mod settings;
 mod target;
 mod task;
@@ -50,6 +51,7 @@ const RESTART_WAIT: Duration = Duration::from_secs(600);
 pub(crate) const RESTARTED: &str = "--restarted";
 
 fn main() -> anyhow::Result<()> {
+    session::prefer_x11();
     let data = DataDir::locate().context("no home directory to keep Tasket's data in")?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -82,7 +84,8 @@ fn main() -> anyhow::Result<()> {
     .title(App::title)
     .theme(App::theme)
     .subscription(App::subscription)
-    .run()?;
+    .run()
+    .context(session::way_out())?;
     Ok(())
 }
 

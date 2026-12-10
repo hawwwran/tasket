@@ -62,7 +62,7 @@ impl Host {
     /// or ends itself. It runs in the data dir, as the app's own dir may not be on the host.
     fn command(&self) -> Command {
         match self {
-            Self::Direct(tasket) => Command::new(tasket),
+            Self::Direct(tasket) => direct(tasket),
             Self::Flatpak { tasket, data } => {
                 let mut command = on_host(data);
                 command.arg(env_arg(data)).arg(tasket);
@@ -76,7 +76,7 @@ impl Host {
     /// `flatpak-spawn` keeps the sandbox running after the app.
     pub(crate) fn server_launcher(&self) -> Command {
         match self {
-            Self::Direct(tasket) => Command::new(tasket),
+            Self::Direct(tasket) => direct(tasket),
             Self::Flatpak { tasket, data } => {
                 let mut command = Command::new("flatpak-spawn");
                 command
@@ -88,6 +88,12 @@ impl Host {
             }
         }
     }
+}
+
+fn direct(tasket: &Path) -> Command {
+    let mut command = Command::new(tasket);
+    crate::session::hand_on(&mut command);
+    command
 }
 
 /// `flatpak-spawn` for a host command that ends with the app, run in the data dir.

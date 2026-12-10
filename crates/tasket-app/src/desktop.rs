@@ -81,6 +81,7 @@ fn open(path: &Path, folder: &Path) {
 }
 
 fn run(mut opener: Command) {
+    crate::session::hand_on(&mut opener);
     let opened = opener
         .stdin(Stdio::null())
         .stdout(Stdio::null())

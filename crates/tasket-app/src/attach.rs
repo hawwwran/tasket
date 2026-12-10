@@ -3,11 +3,12 @@
 //! takes it off again, and are uploaded when the box is sent.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{Row, button, container, row, text};
 use iced::{Alignment, Element, Padding, Task};
 use tasket_client::Client;
+use tasket_types::paths::in_flatpak;
 use tasket_types::{AttachmentId, MAX_FILE, TaskId};
 
 use crate::app::Message as AppMessage;
@@ -74,6 +75,23 @@ impl State {
             }
         }
         Ok(Task::none())
+    }
+
+    /// Puts a file dropped on the window under a box. It comes as its path on the host,
+    /// of which the Flatpak sees the home folder alone: a path outside it would name
+    /// nothing there, or a file of the sandbox's own.
+    pub(crate) fn dropped(&mut self, slot: Slot, file: PathBuf) -> Result<(), String> {
+        let home = in_flatpak().then(std::env::home_dir).flatten();
+        let home = home.map(|home| home.canonicalize().unwrap_or(home));
+        if !in_reach(&file, home.as_deref()) {
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            return Err(format!(
+                "{} is outside your home folder, and the app reads a dropped file only \
+                 there. Attach it with the paperclip.",
+                name.to_string_lossy()
+            ));
+        }
+        self.add(slot, vec![file])
     }
 
     /// Puts files under a box. One that Tasket does not take is left out and named in
@@ -186,6 +204,13 @@ pub(crate) async fn upload(
     Ok(ids)
 }
 
+/// Whether the app can read a dropped file where its path says. `sandbox_home` is the
+/// home folder when the app runs in the Flatpak. A link is followed first: one that
+/// leads out of the home folder names something else in the sandbox, or nothing.
+fn in_reach(file: &Path, sandbox_home: Option<&Path>) -> bool {
+    sandbox_home.is_none_or(|home| file.canonicalize().is_ok_and(|real| real.starts_with(home)))
+}
+
 /// A size as Tasket writes it: whole KiB up to a MiB, then MiB with one decimal.
 pub(crate) fn size_text(bytes: u64) -> String {
     if bytes < 1 << 20 {
@@ -203,6 +228,23 @@ mod tests {
         let path = folder.join(name);
         std::fs::write(&path, vec![0; size]).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sandbox_reads_a_dropped_file_in_the_home_folder_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let home = folder.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let inside = file(&home, "a.png", 1);
+        let outside = file(&folder, "b.png", 1);
+        std::os::unix::fs::symlink(&folder, home.join("elsewhere")).unwrap();
+        assert!(in_reach(&inside, Some(&home)));
+        assert!(!in_reach(&outside, Some(&home)));
+        assert!(!in_reach(&home.join("elsewhere/b.png"), Some(&home)));
+        assert!(!in_reach(&home.join("gone.png"), Some(&home)));
+        assert!(in_reach(&outside, None));
     }
 
     #[test]

@@ -439,7 +439,7 @@ impl App {
                         return Task::none();
                     }
                 };
-                if let Err(refused) = self.attached.add(slot, vec![file]) {
+                if let Err(refused) = self.attached.dropped(slot, file) {
                     self.problem = Some(refused);
                 }
                 Task::none()
@@ -873,8 +873,9 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     Some(Message::Key(key))
 }
 
-/// Winit tells of dropped files under X11 only. On Wayland nothing comes, and the box
-/// takes files through its paperclip.
+/// Winit tells of dropped files under X11 only, which is why the app runs there when it
+/// can (session module). On Wayland nothing comes, and the box takes files through its
+/// paperclip.
 fn dropped(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::FileDropped(file)) => Some(Message::Dropped(file)),
