@@ -2,6 +2,8 @@
 
 const PATHS = {
   back: "M9.5 3.5 5 8l4.5 4.5M5 8h8",
+  // A paperclip.
+  clip: "M13 7.6 8.1 12.5a3.1 3.1 0 0 1-4.4-4.4l5.2-5.2a2.1 2.1 0 0 1 3 3L6.8 11a1 1 0 0 1-1.5-1.5L9.9 5",
   close: "M4 4l8 8M12 4l-8 8",
   // Sliders: at 16 px a gear's teeth read as a sun.
   options: "M2.5 5h5M11 5h2.5M2.5 11h2.5M8.5 11h5M9.25 3.25v3.5M6.75 9.25v3.5",

@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer as createViteServer } from "vite";
 import tasketSource from "../../integrations/vite-plugin/index.js";
-import { overlayParts, start, type Harness } from "./harness";
+import { hand, ONE_PIXEL, overlayParts, start, type Harness } from "./harness";
 
 const HERE = import.meta.dirname;
 const COMMENT = "Remove the ... in the button";
@@ -460,4 +460,60 @@ test("pins show a page's open tasks on it and follow them", async () => {
   await page.reload();
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => !!document.querySelector("tasket-pins"))).toBe(false);
+});
+
+test("the picker's box takes files, and the page does not get them", async () => {
+  const extension = await harness.paired();
+  const url = `${shopUrl}/attach`;
+  const page = await context.newPage();
+  await page.goto(url);
+  const tabId = await harness.tabOf(url);
+  const popup = await context.newPage();
+  await popup.goto(`${extension}/popup.html?tab=${tabId}`);
+  await popup.getByRole("button", { name: "Pick element" }).click();
+  await popup.close();
+  await page.bringToFront();
+  await expect.poll(() => pickers(page)).toBe(1);
+  // A page with a drop zone and a paste handler of its own, as an upload form has.
+  await page.evaluate(() => {
+    const seen: string[] = ((window as any).taken = []);
+    for (const type of ["paste", "drop"]) {
+      document.addEventListener(type, () => seen.push(type), true);
+    }
+  });
+  await page.getByRole("button", { name: "Save..." }).click();
+  const comment = "Match the attached picture";
+  await page.keyboard.type(comment);
+
+  // The paperclip follows the comment in the tab order while nothing is attached.
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.keyboard.press("Tab").then(() => page.keyboard.press("Space")),
+  ]);
+  await chooser.setFiles({
+    name: "report.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n"),
+  });
+  // The comment box sits in a closed shadow root: what happens in it reaches the page as
+  // happening to the picker's element.
+  const shot = { name: "wanted.png", type: "image/png", base64: ONE_PIXEL };
+  expect(await hand(page, "tasket-picker", "paste", [shot])).toBe(true);
+  const log = { name: "build.log", type: "text/plain", base64: "YWxsIGdyZWVuCg==" };
+  expect(await hand(page, "tasket-picker", "drop", [log])).toBe(true);
+  expect(await page.evaluate(() => (window as any).taken)).toEqual([]);
+  await page.keyboard.press("Control+Enter");
+
+  const filed = async () =>
+    (await api<{ id: number; title: string }[]>("GET", "/tasks")).find(
+      (task) => task.title === comment,
+    );
+  await expect.poll(filed, { timeout: 15_000 }).toBeTruthy();
+  const detail = await api("GET", `/tasks/${(await filed())!.id}`);
+  // The screenshot first, then the picture; the other files stand beside them.
+  expect(detail.attachments).toMatchObject([{ name: null }, { name: "wanted.png", width: 1 }]);
+  expect(detail.files).toMatchObject([
+    { name: "report.pdf", mime: "application/pdf" },
+    { name: "build.log", size: 10 },
+  ]);
 });

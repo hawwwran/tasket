@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { overlayParts, start, type Harness } from "./harness";
+import { hand, ONE_PIXEL, overlayParts, start, type Harness } from "./harness";
 
 let harness: Harness;
 
@@ -321,10 +321,8 @@ async function upload(name: string, bytes: Buffer): Promise<number> {
 
 test("a click on an attachment downloads a file and opens a picture", async () => {
   const extension = await harness.paired();
-  const onePixel =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
   const log = await upload("build.log", Buffer.from("all green\n"));
-  const shot = await upload("after.png", Buffer.from(onePixel, "base64"));
+  const shot = await upload("after.png", Buffer.from(ONE_PIXEL, "base64"));
   const task = await api("POST", "/tasks", {
     body: "Check the build",
     source: "cli",
@@ -355,4 +353,79 @@ test("a click on an attachment downloads a file and opens a picture", async () =
   await tab.waitForLoadState();
   expect(tab.url()).toMatch(/^blob:chrome-extension:/);
   expect(await tab.evaluate(() => document.images[0]?.naturalWidth)).toBe(1);
+});
+
+test("the side panel's box takes files chosen, pasted and dropped", async () => {
+  const extension = await harness.paired();
+  const task = await api("POST", "/tasks", { body: "Say how it went", source: "cli" });
+  const panel = await harness.context.newPage();
+  await panel.goto(`${extension}/sidepanel.html?task=${task.id}`);
+  const waiting = panel.locator(".tray .item");
+  const pdf = Buffer.from("%PDF-1.4\n% a report\n");
+
+  // The paperclip opens the file chooser.
+  const [chooser] = await Promise.all([
+    panel.waitForEvent("filechooser"),
+    panel.getByTitle("Attach files").click(),
+  ]);
+  await chooser.setFiles({
+    name: "build.log",
+    mimeType: "text/plain",
+    buffer: Buffer.from("all green\n"),
+  });
+  await expect(waiting).toHaveText(["build.log · 1 KiB"]);
+
+  // A picture pasted into the box waits as a thumbnail.
+  const shot = { name: "after.png", type: "image/png", base64: ONE_PIXEL };
+  expect(await hand(panel, "textarea", "paste", [shot])).toBe(true);
+  await expect(panel.locator(".tray .thumb")).toHaveJSProperty("naturalWidth", 1);
+
+  // A file dropped anywhere on the panel goes to the box.
+  const report = { name: "report.pdf", type: "application/pdf", base64: pdf.toString("base64") };
+  expect(await hand(panel, "body", "drop", [report])).toBe(true);
+  await expect(waiting).toHaveText([/^build\.log/, /^after\.png/, /^report\.pdf · 1 KiB$/]);
+
+  // With text in the clipboard too, as after copying cells, the paste is the text's.
+  expect(await hand(panel, "textarea", "paste", [shot], "A1\tB1")).toBe(false);
+  await expect(waiting).toHaveCount(3);
+
+  // A file taken off again is not sent, and one over the limit is not taken.
+  const notes = { name: "notes.txt", type: "text/plain", base64: "bm90ZXM=" };
+  await hand(panel, "textarea", "paste", [notes]);
+  await panel.getByTitle("Take notes.txt off").click();
+  await expect(waiting).toHaveCount(3);
+  const huge = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
+  await hand(panel, "textarea", "paste", [{ name: "huge.bin", type: "", base64: huge }]);
+  await expect(panel.locator("footer .error")).toHaveText(
+    "Over 10 MiB, which Tasket does not take: huge.bin",
+  );
+  await expect(waiting).toHaveCount(3);
+
+  // The files alone are a comment.
+  await panel.getByRole("button", { name: "Comment" }).click();
+  await expect(waiting).toHaveCount(0);
+  const { comments } = await api("GET", `/tasks/${task.id}`);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]).toMatchObject({ body: "", author: { kind: "user" } });
+  expect(comments[0].attachments).toMatchObject([
+    { name: "build.log", mime: "text/plain", size: 10 },
+    { name: "after.png", mime: "image/png", width: 1, height: 1 },
+    { name: "report.pdf", mime: "application/pdf", size: pdf.length },
+  ]);
+  const sent = Buffer.from(
+    await api<ArrayBuffer>("GET", `/attachments/${comments[0].attachments[2].id}`),
+  );
+  expect(sent.equals(pdf)).toBe(true);
+
+  // In the chat the picture shows and the files are lines.
+  const said = panel.locator(`#c${comments[0].id}`);
+  await expect(said.locator("img.shot")).toHaveJSProperty("naturalWidth", 1);
+  await expect(said.getByTitle("Download build.log")).toBeVisible();
+  await expect(said.getByTitle("Download report.pdf")).toBeVisible();
+
+  // On the list nothing takes a drop, and the panel stays where it is.
+  await panel.getByTitle("All tasks, questions and news").click();
+  await expect(panel.getByRole("heading", { name: "Open tasks" })).toBeVisible();
+  expect(await hand(panel, "body", "drop", [report])).toBe(true);
+  await expect(panel.getByRole("heading", { name: "Open tasks" })).toBeVisible();
 });

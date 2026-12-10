@@ -11,6 +11,7 @@ import type { Author } from "@/api/Author";
 import type { Comment } from "@/api/Comment";
 import type { Inbox } from "@/api/Inbox";
 import type { TaskDetail } from "@/api/TaskDetail";
+import { sizeText, Tray } from "@/lib/attach";
 import { h, show } from "@/lib/dom";
 import { icon } from "@/lib/icons";
 import { questionRow, section, taskRow, tile } from "@/lib/lists";
@@ -35,6 +36,17 @@ async function start(): Promise<void> {
   choose(named ? Number(named) : await shownTask());
   onShownTask(choose);
   document.addEventListener("visibilitychange", () => void view?.refresh());
+  // Files dropped anywhere on the panel go to the open task's box. Without a task there is
+  // no box, and Chrome would open a dropped file in the panel's place.
+  for (const type of ["dragover", "drop"] as const) {
+    document.addEventListener(type, (event) => {
+      if (view instanceof TaskView) view.dragged(event);
+      else if (event.dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "none";
+      }
+    });
+  }
   setInterval(() => {
     if (document.visibilityState === "visible") void view?.refresh();
   }, EVERY);
@@ -236,6 +248,11 @@ class TaskView implements View {
   private readonly replying = h("p", { className: "line muted small", hidden: true });
   private readonly words = h("textarea", { rows: 2 });
   private readonly send = h("button", { className: "primary" });
+  private readonly tray = new Tray((why) => {
+    this.stale = false;
+    this.problem.hidden = why === null;
+    this.problem.textContent = why ?? "";
+  });
   private replyTo: number | null = null;
   /** The comments not seen yet when they came into view: marked while the task stays open. */
   private readonly fresh = new Set<number>();
@@ -251,6 +268,7 @@ class TaskView implements View {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void this.comment();
     });
     this.send.addEventListener("click", () => void this.comment());
+    this.words.addEventListener("paste", (event) => void this.tray.paste(event));
     show(
       app,
       toolbar(),
@@ -265,9 +283,11 @@ class TaskView implements View {
           { className: "box stack tight" },
           this.replying,
           this.words,
+          this.tray.list,
           h(
             "div",
             { className: "line" },
+            this.tray.clip,
             h("span", { className: "muted small grow" }, h("kbd", {}, "Ctrl+Enter"), " sends"),
             this.send,
           ),
@@ -275,6 +295,12 @@ class TaskView implements View {
       ),
     );
     show(this.about, h("p", { className: "section muted" }, "Loading..."));
+  }
+
+  /** A drag over the panel, or its drop: files go to the box. */
+  dragged(event: DragEvent): void {
+    if (event.type === "drop") this.tray.drop(event);
+    else this.tray.over(event);
   }
 
   async refresh(): Promise<void> {
@@ -392,27 +418,32 @@ class TaskView implements View {
       said.append(captured);
     }
     for (const attachment of pictures) {
-      const shot = h("img", { className: "shot", alt: "The screenshot filed with the task" });
-      const larger = h("button", { className: "picture", title: "Open the picture in a new tab" });
-      larger.append(shot);
-      larger.addEventListener("click", () => void openAttachment(attachment, larger));
-      const known = this.images.get(attachment.id);
-      if (known) {
-        shot.src = known;
-      } else {
-        void ask({ type: "image", id: attachment.id }).then(
-          (data) => {
-            this.images.set(attachment.id, data);
-            shot.src = data;
-          },
-          () => larger.replaceWith(h("span", { className: "muted small" }, "No screenshot")),
-        );
-      }
-      said.append(larger);
+      said.append(this.picture(attachment, "The screenshot filed with the task"));
     }
     const others = attached(files.filter((file) => !isPicture(file)));
     if (others) said.append(others);
     return said.childElementCount > 0 ? said : null;
+  }
+
+  /** A picture in the chat, which a click opens large in a tab of its own. */
+  private picture(attachment: Attachment, alt: string): HTMLElement {
+    const shot = h("img", { className: "shot", alt });
+    const larger = h("button", { className: "picture", title: "Open the picture in a new tab" });
+    larger.append(shot);
+    larger.addEventListener("click", () => void openAttachment(attachment, larger));
+    const known = this.images.get(attachment.id);
+    if (known) {
+      shot.src = known;
+    } else {
+      void ask({ type: "image", id: attachment.id }).then(
+        (data) => {
+          this.images.set(attachment.id, data);
+          shot.src = data;
+        },
+        () => larger.replaceWith(h("span", { className: "muted small" }, "No picture")),
+      );
+    }
+    return larger;
   }
 
   /**
@@ -476,13 +507,16 @@ class TaskView implements View {
     const note = comment.done ? "done" : to.trim();
     const what = { question: `question${to}`, answer: `answer${to}`, note }[comment.kind];
     const body = comment.body.trim();
+    // A server from before comments took files sends none.
+    const files = comment.attachments ?? [];
     const said = h(
       "div",
       { className: comment.kind === "question" ? "said asks" : "said" },
       comment.done && h("div", { className: "muted small" }, "Done"),
       // A comment may be its attachments alone.
       body && h("div", { className: "words lead" }, ...mentions(body, ids)),
-      attached(comment.attachments ?? []),
+      ...files.filter(isPicture).map((file) => this.picture(file, nameOf(file))),
+      attached(files.filter((file) => !isPicture(file))),
       h(
         "div",
         { className: "line about" },
@@ -512,13 +546,16 @@ class TaskView implements View {
 
   private async comment(): Promise<void> {
     const body = this.words.value.trim();
-    if (!body || this.send.disabled) return;
-    this.send.disabled = true;
+    if ((!body && this.tray.empty) || this.send.disabled) return;
+    this.sending(true);
     this.problem.hidden = true;
     this.stale = false;
     try {
-      const detail = await ask({ type: "comment", task: this.id, body, replyTo: this.replyTo });
+      const attachments = await this.tray.upload();
+      const replyTo = this.replyTo;
+      const detail = await ask({ type: "comment", task: this.id, body, replyTo, attachments });
       this.words.value = "";
+      this.tray.clear();
       this.answer(null);
       this.draw(detail);
       this.about.scrollTop = this.about.scrollHeight;
@@ -526,8 +563,15 @@ class TaskView implements View {
       this.problem.hidden = false;
       this.problem.textContent = errorText(error);
     } finally {
-      this.send.disabled = false;
+      this.sending(false);
     }
+  }
+
+  /** The box stays as it was sent while its files upload, which may take a while. */
+  private sending(on: boolean): void {
+    this.send.disabled = on;
+    this.words.readOnly = on;
+    this.tray.busy = on;
   }
 }
 
@@ -596,21 +640,16 @@ function nameOf(attachment: Attachment): string {
   return attachment.name ?? `${attachment.id}.${kinds[attachment.mime] ?? "bin"}`;
 }
 
-/**
- * What is attached, a line each with its name and size: a click opens it. Showing the
- * comments' images comes with the extension's attachments (Phase 7b, step 3).
- */
+/** The files attached that are no pictures, a line each with its name and size. */
 function attached(attachments: Attachment[]): HTMLElement | null {
   if (attachments.length === 0) return null;
   const lines = h("div", { className: "attached stack tight" });
   for (const attachment of attachments) {
-    const kib = Math.ceil(attachment.size / 1024);
-    const size = kib < 1024 ? `${kib} KiB` : `${(attachment.size / (1 << 20)).toFixed(1)} MiB`;
     const name = nameOf(attachment);
     const line = h("button", {
       className: "link mono",
-      title: isPicture(attachment) ? `Open ${name} in a new tab` : `Download ${name}`,
-      textContent: `${name} · ${size}`,
+      title: `Download ${name}`,
+      textContent: `${name} · ${sizeText(attachment.size)}`,
     });
     line.addEventListener("click", () => void openAttachment(attachment, line));
     lines.append(line);

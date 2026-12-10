@@ -4,6 +4,7 @@
 import { browser, defineBackground, type Browser } from "#imports";
 import type { AgentView } from "@/api/AgentView";
 import type { Attachment } from "@/api/Attachment";
+import type { Capture } from "@/api/Capture";
 import type { Inbox } from "@/api/Inbox";
 import type { NewComment } from "@/api/NewComment";
 import type { NewProject } from "@/api/NewProject";
@@ -16,10 +17,10 @@ import { installComponentReader, READER_ARGS } from "@/lib/components";
 import {
   errorText,
   type AllTasks,
-  type Filed,
   type MarkerRequest,
   type Replies,
   type Request,
+  type Shot,
   type Site,
 } from "@/lib/messages";
 import {
@@ -49,7 +50,14 @@ import {
 import { addressing, choices, preferred } from "@/lib/targets";
 
 /** All a page's picker and pins may ask: the rest is for the extension's own pages. */
-const FROM_PAGES: Request["type"][] = ["site", "file", "overlays", "show-task"];
+const FROM_PAGES: Request["type"][] = [
+  "site",
+  "shoot",
+  "file",
+  "upload",
+  "overlays",
+  "show-task",
+];
 /** The alarm that refreshes the toolbar count. */
 const COUNT = "tasket-count";
 /** Half a minute, Chrome's shortest. */
@@ -169,12 +177,16 @@ async function answer(
         .catch(() => undefined);
       await inject(request.tabId, "/picker.js");
       return null;
-    case "file": {
+    case "shoot": {
       if (!sender.tab?.id || sender.tab.windowId === undefined) {
-        throw new Error("only the picker in a tab files tasks");
+        throw new Error("only the picker in a tab takes screenshots");
       }
-      return file(await paired(), sender.tab, request);
+      return shoot(await paired(), sender.tab, request.capture);
     }
+    case "file":
+      return file(await paired(), request);
+    case "upload":
+      return upload(await paired(), request);
     case "overlays":
       if (!sender.url) {
         throw new Error("only a page has pins");
@@ -199,6 +211,7 @@ async function answer(
         question: false,
         answer: false,
         ...(request.replyTo === null ? {} : { reply_to: request.replyTo }),
+        attachments: request.attachments,
       };
       const path = `/tasks/${request.task}/comments`;
       const detail = await call<TaskDetail>(await paired(), "POST", path, comment);
@@ -463,21 +476,34 @@ async function map(server: Connection, url: string, name: string): Promise<Proje
   return call<Project>(server, "PATCH", `/projects/${encodeURIComponent(name)}`, patch);
 }
 
+/** Puts a file on the server, for the task or the comment that is sent next to take. */
+async function upload(
+  server: Connection,
+  request: Extract<Request, { type: "upload" }>,
+): Promise<number> {
+  const decoded = await fetch(`data:application/octet-stream;base64,${request.data}`);
+  // The type is only shown. A header takes no line break, which a file's type could hold.
+  const type = /^[\w.+-]+\/[\w.+-]+$/.test(request.mime) ? request.mime : "application/octet-stream";
+  const bytes = new Blob([await decoded.arrayBuffer()], { type });
+  const query = request.name ? `?name=${encodeURIComponent(request.name)}` : "";
+  return (await call<Attachment>(server, "POST", `/attachments${query}`, bytes)).id;
+}
+
+/** A task is filed without its screenshot rather than not at all. */
+async function shoot(server: Connection, tab: Browser.tabs.Tab, capture: Capture): Promise<Shot> {
+  try {
+    const image = await crop(await captureTab(tab), capture);
+    return { id: (await call<Attachment>(server, "POST", "/attachments", image)).id, problem: null };
+  } catch (error) {
+    return { id: null, problem: errorText(error) };
+  }
+}
+
 async function file(
   server: Connection,
-  tab: Browser.tabs.Tab,
   request: Extract<Request, { type: "file" }>,
-): Promise<Filed> {
-  const { capture, comment, target } = request;
-  const attachments: number[] = [];
-  let noScreenshot: string | null = null;
-  try {
-    const shot = await captureTab(tab);
-    const image = await crop(shot, capture);
-    attachments.push((await call<Attachment>(server, "POST", "/attachments", image)).id);
-  } catch (error) {
-    noScreenshot = errorText(error);
-  }
+): Promise<Task> {
+  const { capture, comment, target, attachments } = request;
   const { project, agents } = await site(server, capture.page.url);
   const task: NewTask = {
     body: comment,
@@ -489,5 +515,5 @@ async function file(
   };
   const filed = await call<Task>(server, "POST", "/tasks", task);
   await setLastTarget(capture.page.url, target);
-  return { task: filed, noScreenshot };
+  return filed;
 }

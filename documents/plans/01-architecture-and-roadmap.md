@@ -7,7 +7,7 @@ install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the id
 working from the browser, is built but for its step 5 and the live half of its spikes.
 Phase 7b, attachments and the discussion as a chat, and Phase 8, picking in Rust desktop
 apps, are planned, in that order; of Phase 7b the chat is built, and attachments in the
-server, for agents and in the CLI. Phase 6, extended support, comes after them: the
+server, for agents, in the CLI and in the extension. Phase 6, extended support, comes after them: the
 other platforms and browsers, Brave's live test included, Codex's live test and its wake
 through `codex queue`, which is not built yet, and the source locations' live test
 (Phase 5). Facts about Claude Code,
@@ -1883,13 +1883,25 @@ comments too, and a task's discussion reads as a chat. It comes before Phase 8.
   Chrome's messages carry JSON only, so the bytes go as base64, one message per file:
   a message holds at most 64 MiB, and 10 MiB of a file is about 13.3 MiB as base64.
 - In the picker's box the screenshot is one of the task's own images, which the `task`
-  tool hands out first.
-- The picker's box is on the page, so the page's own listeners see a paste or a drop
-  there before Tasket does, as they see what is typed: a page with a drop zone of its
-  own may take a dropped file and upload it. What the paperclip's chooser gives, the page
-  cannot read, and the side panel's box has neither limit. At step 3 the user decides,
-  on a page that handles drops itself, whether the picker's box keeps paste and drop or
-  only the paperclip.
+  tool hands out first. The picker has it taken and uploaded before the box's files, as
+  a task's attachments keep the order they were uploaded in: the screenshot stays the
+  first image.
+- The picker's box is on the page. A paste of files into it and a drop on it are taken
+  by a listener of the picker's at the window, in the capture phase, and go no further:
+  a drop zone or a paste handler the page has on its document or below does not get the
+  files. A listener the page itself put on the window for the capture phase was there
+  first and still sees them, as it sees what is typed. What the paperclip's chooser
+  gives, the page cannot read, and the side panel's box has neither limit. Whether the
+  picker's box keeps paste and drop with that limit, or only the paperclip, is the
+  user's to decide; it is built with all three.
+- In the side panel a drop anywhere on the panel goes to the open task's box. On the
+  list, which has no box, a drop is refused: Chrome would open the file in the panel's
+  place.
+- Tried on 2026-12-10 in Chromium on X11, with a clipboard that held what GNOME Files
+  puts there for copied files (`text/uri-list`, `x-special/gnome-copied-files` and the
+  paths as text): the page gets the files themselves, readable, and no text beside them,
+  so Ctrl+V attaches them. Cells of a spreadsheet come as text, HTML and a picture, and
+  the paste is then the text's. Not tried with Files itself on Wayland.
 
 **The desktop app**
 
@@ -1952,6 +1964,7 @@ So:
    file in the desktop's app for it, and in the side panel it downloads a file and opens a
    picture in a new tab. Built on 2026-12-09.
 3. The extension: the side panel's box, then the picker's; attachments in the chat.
+   Built on 2026-12-10.
 4. The app: first a spike of paste and drop, on which nothing in steps 1 to 3 depends. A
    second data device beside the clipboard's has to get an image pasted and a file dropped
    from Files, on GNOME's Wayland session, in the dev app and inside a Flatpak sandbox;

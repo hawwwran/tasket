@@ -45,10 +45,11 @@ export interface AllTasks {
   closed: Task[] | null;
 }
 
-export interface Filed {
-  task: Task;
-  /** Why the task went without a screenshot. */
-  noScreenshot: string | null;
+/** The screenshot of what was picked, as an upload for the task to take. */
+export interface Shot {
+  id: number | null;
+  /** Why there is none. */
+  problem: string | null;
 }
 
 export type Request =
@@ -64,7 +65,17 @@ export type Request =
   | { type: "map"; url: string; project: string }
   | { type: "choose"; url: string; target: Target }
   | { type: "pick"; tabId: number }
-  | { type: "file"; comment: string; target: Target; capture: Capture }
+  /**
+   * Takes the screenshot of what the picker captured, before the files in its box are
+   * uploaded: a task's images are kept, and handed to its agent, in the order they came.
+   */
+  | { type: "shoot"; capture: Capture }
+  /** `attachments` are the uploads the task takes, the screenshot among them. */
+  | { type: "file"; comment: string; target: Target; capture: Capture; attachments: number[] }
+  /**
+   * A file for a task or a comment to take, its bytes as base64. Answers the upload's id.
+   */
+  | { type: "upload"; name: string; mime: string; data: string }
   /**
    * The pins and notes of the page that asks; it names no page, so it learns only of its
    * own.
@@ -77,7 +88,14 @@ export type Request =
   /** The questions for the user and the tasks with comments not seen yet. */
   | { type: "inbox" }
   | { type: "task"; id: number }
-  | { type: "comment"; task: number; body: string; replyTo: number | null }
+  /** With `attachments`, uploads the comment takes, the body may be empty. */
+  | {
+      type: "comment";
+      task: number;
+      body: string;
+      replyTo: number | null;
+      attachments: number[];
+    }
   /** The user has the task's discussion in view. */
   | { type: "seen"; task: number }
   /** An attachment's bytes as a data URL: an image to show, or any file to hand over. */
@@ -109,7 +127,9 @@ export interface Replies {
   map: Project;
   choose: null;
   pick: null;
-  file: Filed;
+  shoot: Shot;
+  file: Task;
+  upload: number;
   /** None when pins are off for the page's site. */
   overlays: Overlays | null;
   "pin-site": null;

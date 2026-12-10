@@ -171,3 +171,45 @@ export async function overlayParts(context: BrowserContext, page: Page): Promise
     await cdp.detach();
   }
 }
+
+/** A file to hand a box, with its bytes as base64. */
+export interface Handed {
+  name: string;
+  type: string;
+  base64: string;
+}
+
+/** A PNG of one pixel. */
+export const ONE_PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/**
+ * Pastes files into what `selector` finds in the page, or drops them on it: the event a
+ * paste or a drop from the file manager sends, built in the page. `text` is what the
+ * clipboard holds as text beside them. Answers whether something took the event.
+ */
+export function hand(
+  page: Page,
+  selector: string,
+  how: "paste" | "drop",
+  files: Handed[],
+  text = "",
+): Promise<boolean> {
+  return page.evaluate(
+    ({ selector, how, files, text }) => {
+      const carried = new DataTransfer();
+      for (const file of files) {
+        const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+        carried.items.add(new File([bytes], file.name, { type: file.type }));
+      }
+      if (text) carried.setData("text/plain", text);
+      const common = { bubbles: true, cancelable: true, composed: true };
+      const event =
+        how === "paste"
+          ? new ClipboardEvent("paste", { ...common, clipboardData: carried })
+          : new DragEvent("drop", { ...common, dataTransfer: carried });
+      return !document.querySelector(selector)!.dispatchEvent(event);
+    },
+    { selector, how, files, text },
+  );
+}

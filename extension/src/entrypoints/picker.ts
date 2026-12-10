@@ -6,6 +6,7 @@
 import { defineUnlistedScript } from "#imports";
 import type { Rect } from "@/api/Rect";
 import tokens from "@/assets/tokens.css?raw";
+import { Tray } from "@/lib/attach";
 import { capture, shortName } from "@/lib/capture";
 import { ask, errorText, type Site, type Target } from "@/lib/messages";
 import { screenshotting } from "@/lib/pins";
@@ -54,11 +55,20 @@ select, textarea { width: 100%; border: 1px solid var(--line); border-radius: va
 select:focus, textarea:focus { border-color: var(--accent); outline: 0; }
 textarea { min-height: 72px; resize: vertical; font-size: 14px; }
 .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-.keys { color: var(--muted); font-size: 12px; }
+.keys { flex: 1; color: var(--muted); font-size: 12px; }
 button { padding: 6px 14px; border: 0; border-radius: var(--radius); background: var(--accent);
   color: var(--on-accent); font-weight: 500; cursor: pointer; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: 0.55; cursor: default; }
+button.ghost { padding: 4px 6px; background: none; color: var(--muted); }
+button.ghost:hover { background: var(--soft); color: var(--ink); }
+button svg { display: block; }
+.tray { display: grid; gap: 4px; }
+.item { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.thumb { flex: none; width: 36px; height: 36px; object-fit: cover;
+  border: 1px solid var(--line); border-radius: 4px; }
+.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: 12px; }
 .error { color: var(--danger); }
 `;
 
@@ -79,6 +89,9 @@ const POINTER_EVENTS = [
   "auxclick",
   "contextmenu",
 ];
+
+/** What brings files to the comment box. */
+const FILE_EVENTS = ["paste", "dragover", "drop"];
 
 class Picker {
   private readonly host = document.createElement("tasket-picker");
@@ -109,6 +122,9 @@ class Picker {
   private region: Rect | null = null;
   private site: Site | null = null;
   private form: HTMLFormElement | null = null;
+  /** The button that files the task, and what the comment box holds beside its words. */
+  private submit: HTMLButtonElement | null = null;
+  private tray: Tray | null = null;
 
   constructor(private readonly finished: () => void) {}
 
@@ -126,6 +142,9 @@ class Picker {
     addEventListener("resize", this.redraw, true);
     for (const type of POINTER_EVENTS) {
       addEventListener(type, this.onPointer, true);
+    }
+    for (const type of FILE_EVENTS) {
+      addEventListener(type, this.onFiles, true);
     }
     // Agents and the project load while the user points.
     void ask({ type: "site", url: location.href }).then(
@@ -150,6 +169,10 @@ class Picker {
     for (const type of POINTER_EVENTS) {
       removeEventListener(type, this.onPointer, true);
     }
+    for (const type of FILE_EVENTS) {
+      removeEventListener(type, this.onFiles, true);
+    }
+    this.tray?.clear();
     if (message) {
       for (const part of [...this.root.children]) {
         if (part.localName !== "style") part.remove();
@@ -218,6 +241,25 @@ class Picker {
         this.compose();
       }
     }
+  };
+
+  /**
+   * Files pasted into the comment box or dropped on it. Taken here, at the window, and kept
+   * from the page: a page with a drop zone of its own would take a dropped file for itself.
+   * What the page listens with at the window, in the capture phase, was there first and
+   * still sees the event.
+   */
+  private readonly onFiles = (event: Event): void => {
+    // While the task is filed the box is held, and takes the event to add nothing.
+    const open = this.state === "composing" || this.state === "filing";
+    if (!open || !this.tray || !event.composedPath().includes(this.host)) return;
+    const took =
+      event.type === "paste"
+        ? this.tray.paste(event as ClipboardEvent)
+        : event.type === "drop"
+          ? this.tray.drop(event as DragEvent)
+          : this.tray.over(event as DragEvent);
+    if (took) event.stopImmediatePropagation();
   };
 
   private readonly onDrag = (event: PointerEvent): void => {
@@ -391,10 +433,13 @@ class Picker {
     keys.textContent = "Ctrl+Enter files it, Esc cancels";
     const button = document.createElement("button");
     button.textContent = "File task";
+    const tray = new Tray((why) => this.problem(why ?? ""));
     const row = document.createElement("div");
     row.className = "row";
-    row.append(keys, button);
-    form.append(select, comment, row);
+    row.append(tray.clip, keys, button);
+    form.append(select, comment, tray.list, row);
+    this.submit = button;
+    this.tray = tray;
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       void this.file();
@@ -409,10 +454,10 @@ class Picker {
   }
 
   private async file(): Promise<void> {
-    const form = this.form;
+    const { form, submit, tray } = this;
     // The page may have taken one away since it was picked.
     const elements = this.picked.filter((element) => element.isConnected);
-    if (!form) return;
+    if (!form || !submit || !tray) return;
     if (elements.length === 0 && !this.region) {
       this.problem("What was picked is no longer on the page.");
       return;
@@ -430,7 +475,8 @@ class Picker {
       return;
     }
     this.state = "filing";
-    form.querySelector("button")!.disabled = true;
+    submit.disabled = true;
+    tray.busy = true;
     // The page may have scrolled since the user dragged the region out.
     if (this.region) {
       reveal([inView(this.region)]);
@@ -443,23 +489,28 @@ class Picker {
     this.host.style.display = "none";
     screenshotting(true);
     await frames(2);
+    // Before the box's files: the task's images keep the order they were uploaded in.
+    const shot = await ask({ type: "shoot", capture: captured }).catch((error: unknown) => ({
+      id: null,
+      problem: errorText(error),
+    }));
+    this.host.style.display = "";
+    screenshotting(false);
     try {
-      const filed = await ask({ type: "file", comment, target, capture: captured });
-      this.host.style.display = "";
-      screenshotting(false);
+      const attachments = [...(shot.id === null ? [] : [shot.id]), ...(await tray.upload())];
+      const filed = await ask({ type: "file", comment, target, capture: captured, attachments });
       const whom = target.kind === "agent" ? ` for ${target.name}` : "";
       const gone = this.picked.length - elements.length;
       const notes = [
         gone > 0 ? `without ${gone} element${gone > 1 ? "s" : ""} the page removed` : "",
-        filed.noScreenshot ? `no screenshot: ${filed.noScreenshot}` : "",
+        shot.problem ? `no screenshot: ${shot.problem}` : "",
       ].filter((note) => note);
       const note = notes.length > 0 ? ` (${notes.join("; ")})` : "";
-      this.stop(`Filed #${filed.task.id}${whom}${note}`);
+      this.stop(`Filed #${filed.id}${whom}${note}`);
     } catch (error) {
-      this.host.style.display = "";
-      screenshotting(false);
       this.state = "composing";
-      form.querySelector("button")!.disabled = false;
+      submit.disabled = false;
+      tray.busy = false;
       this.problem(errorText(error));
     }
   }
@@ -480,8 +531,13 @@ class Picker {
     );
   }
 
+  /** Says it under the comment box, and takes that down again when given nothing. */
   private problem(message: string): void {
     let line = this.form?.querySelector<HTMLElement>(".error");
+    if (!message) {
+      line?.remove();
+      return;
+    }
     if (!line) {
       line = document.createElement("div");
       line.className = "error";

@@ -5,7 +5,7 @@
 import { test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { start, type Harness } from "./harness";
+import { hand, start, type Harness } from "./harness";
 
 const OUT = process.env.TASKET_SHOTS;
 let harness: Harness;
@@ -112,6 +112,12 @@ test("pictures", async () => {
   await page.bringToFront();
   await page.waitForTimeout(4000);
   await shot(page, "page", 900, 420);
+  // What the boxes are handed: a picture of the page's buttons, and a file.
+  const buttons = await page.locator(".actions").screenshot();
+  const files = [
+    { name: "buttons.png", type: "image/png", base64: buttons.toString("base64") },
+    { name: "translations.csv", type: "text/csv", base64: "c2F2ZTtVbG/Fvml0Cg==" },
+  ];
   await page.keyboard.down("Alt");
   await page.mouse.move(500, 300);
   await shot(page, "page-alt", 900, 420);
@@ -127,6 +133,12 @@ test("pictures", async () => {
   await panel.locator(".said.asks").getByRole("button", { name: "Reply" }).click();
   await panel.locator("textarea").fill("Yes, that one too.");
   await shot(panel, "side-task", 400, 760);
+  await hand(panel, "textarea", "paste", files);
+  await panel.locator(".tray .thumb").waitFor();
+  await shot(panel, "side-attach", 400, 760);
+  await panel.getByRole("button", { name: "Answer" }).click();
+  await panel.locator(".said.mine img.shot").last().waitFor();
+  await shot(panel, "side-attached", 400, 760);
 
   await popup.bringToFront();
   await popup.getByRole("button", { name: "Pick element" }).click();
@@ -136,4 +148,6 @@ test("pictures", async () => {
   await page.locator("input[name=note]").click();
   await page.keyboard.type("Keep the note on one line");
   await shot(page, "picker-form", 900, 420);
+  await hand(page, "tasket-picker", "paste", files);
+  await shot(page, "picker-attach", 900, 420);
 });
