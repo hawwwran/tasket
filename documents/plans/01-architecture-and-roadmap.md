@@ -5,15 +5,18 @@ in section 12), Phases 3 to 5 built. Live on 2026-12-08, with Chrome and Claude 
 install from hwnhub and the update to 0.1.1 (Phase 3b) passed, and so did the idle wake
 (Phase 4). Of Phase 3b only the removal test is left, which is the very last step. Phase 7,
 working from the browser, is built but for its step 5 and the live half of its spikes.
-Phase 7b, attachments and the discussion as a chat, and Phase 8, picking in Rust desktop
-apps, are planned, in that order; of Phase 7b the chat is built, and attachments in the
-server, for agents, in the CLI, in the extension and, through the file chooser, in the
-app. Phase 6, extended support, comes after them: the
-other platforms and browsers, Brave's live test included, Codex's live test and its wake
-through `codex queue`, which is not built yet, and the source locations' live test
-(Phase 5). Facts about Claude Code,
-Codex and the libraries were checked against their docs and registries on 2026-12-07 and
-2026-12-08; the sources are linked where a decision depends on them.
+Phase 7b, attachments and the discussion as a chat, is built since 2026-12-10: the chat, and
+attachments in the server, for agents, in the CLI, in the extension and in the app, there
+through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpak is
+left. Phase 7c, questions with choices, is built the same day and not tried with a real
+agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
+agent's line on every surface, and install writes no `statusLine` entry (section 5).
+Phase 8, picking in Rust desktop apps, is planned and comes next. Phase 6, extended
+support, comes after it: the other platforms and browsers, Brave's live test included,
+Codex's live test and its wake through `codex queue`, which is not built yet, and the
+source locations' live test (Phase 5). Facts about Claude Code, Codex and the libraries
+were checked against their docs and registries on 2026-12-07 and 2026-12-08; the
+sources are linked where a decision depends on them.
 
 ## 1. What Tasket is for
 
@@ -351,21 +354,20 @@ every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
   on the computer that read the file through a link while `--config-dir` named another,
   and a dir whose plugin has an MCP entry that cannot be read, which install does not
   mend: the entry then stays until an install covers them all. The removal holds nothing
-  else up: when it fails, such as on an entry
-  changed since the check, the rest is done and the next plan holds it again; in a
-  read-only `settings.json` it is not tried, and the plan says where to take the entry
-  out. Another tool's entry is not Tasket's and is neither changed nor reported; the
-  option to replace it (`--replace-status-line`, and its tick in the app) is gone. A
-  `settings.json` that cannot be read no longer fails an install, which needs it only
-  for this and for the rule for the attachments; it still keeps a removal from being
-  done, as what of Tasket's it holds cannot be told.
+  else up: when it fails, such as on an entry changed since the check, the rest is done
+  and the next plan holds it again; in a read-only `settings.json` it is not tried, and
+  the plan says where to take the entry out. Another tool's entry is not Tasket's and is
+  neither changed nor reported; the option to replace it (`--replace-status-line`, and
+  its tick in the app) is gone. A `settings.json` that cannot be read no longer fails an
+  install, which needs it only for this and for the rule for the attachments; it still
+  keeps a removal from being done, as what of Tasket's it holds cannot be told.
 - **Without hooks modules** (an older Claude Code, or an organization's policy) no line
   shows. `tasket install --check` names the command to set by hand as the `statusLine`
   command: `<tasket> statusline --keep`, with a `refreshInterval` to keep it current
   between turns. The flag changes nothing in what is printed; it marks the entry as set
-  by hand, which install leaves alone, and the check then says no more of it. Where modules do run, the
-  module leaves that entry's row out, so the line shows once. `tasket uninstall` takes
-  out every entry that runs `tasket statusline`, kept or not.
+  by hand, which install leaves alone, and the check then says no more of it. Where
+  modules do run, the module leaves that entry's row out, so the line shows once.
+  `tasket uninstall` takes out every entry that runs `tasket statusline`, kept or not.
 - The module's tests are `tests/line.test.tsx`, run with
   `claude plugin test integrations/claude-code/plugins/tasket`; `claude plugin validate`
   takes the same folder. The tests, `tsconfig.json` and `.claude-plugin/types` (the
@@ -644,12 +646,13 @@ needs field X" for the agent in the backend repo.
 
 ### CLI
 
-- **For the user:** `tasket serve`, `tasket add "..." [--to Paul | --project .]`,
-  `tasket ls`, `tasket show 14`, `tasket comment 14 [--reply-to c31] "..."`,
+- **For the user:** `tasket serve`,
+  `tasket add "..." [--to Paul | --project .] [--attach <file>]`, `tasket ls`,
+  `tasket show 14`, `tasket comment 14 [--reply-to c31] [--attach <file>] "..."`,
   `tasket rm 14 [--yes]` (deletes the task for good, after asking), `tasket questions`,
-  `tasket agents`,
+  `tasket agents`, `tasket projects`,
   `tasket pause|resume Paul`, `tasket auto Paul <scope>`, `tasket open`, `tasket pair`,
-  `tasket service install|uninstall`.
+  `tasket service install|uninstall`, `tasket extension install|uninstall|status`.
 - **For integrations:** `tasket mcp`, `tasket hook <event> [--client codex]`,
   `tasket statusline`,
   `tasket watch`, `tasket install claude-code|codex` (prints the changes, applies them
@@ -657,8 +660,9 @@ needs field X" for the agent in the backend repo.
   `tasket uninstall claude-code|codex`, which takes out what install put in, from every
   config dir at once (they share the plugin's files, and may share a `settings.json`
   through a symlink), and leaves another tool's status line and a marketplace from
-  elsewhere alone. `tasket statusline [--json] [--keep]` is section 5's. `tasket uninstall everything [--delete-data]` takes Tasket off the
-  computer, for the app's *Remove Tasket from this computer*.
+  elsewhere alone. `tasket statusline [--json] [--keep]` is section 5's.
+  `tasket uninstall everything [--delete-data]` takes Tasket off the computer, for the
+  app's *Remove Tasket from this computer*.
 
 ## 9. Browser extension
 
@@ -683,7 +687,8 @@ needs field X" for the agent in the backend repo.
    element with a label (`button.css-...-SaveButton 120×32`). Alt+Up moves to the parent,
    click selects, Esc cancels. Shift+click picks several elements, up to ten, and a drag
    picks a region of the page for the screenshot (Phase 5).
-3. **File.** A comment box opens next to the element with the agent preselected. Ctrl+Enter
+3. **File.** A comment box opens next to the element with the agent preselected. It takes
+   files and pictures by paste, by a drop and through a paperclip (Phase 7b). Ctrl+Enter
    files the task.
 4. **Pins and notes.** Switched on per site in the panel, the open tasks filed from a page
    show on it as badges by their elements, and follow the tasks' status (Phase 5). An
@@ -691,7 +696,9 @@ needs field X" for the agent in the backend repo.
    badge (Phase 7). Both let clicks through to the page; with Alt held, a click opens the
    task in the side panel.
 5. **Side panel.** A task with its state, what was picked, its screenshot and its
-   discussion, and a box to answer or reply in; with no task chosen, the questions, the
+   discussion as a chat, with each message's attachments, and a box to answer or reply in,
+   which takes files as the picker's does (Phase 7b); under a question that lists points,
+   the form to pick in (Phase 7c). With no task chosen, the questions, the
    tasks with news and every open task, and the latest closed ones on request (Phase 7).
    A toolbar above its header starts *Pick element* on the page in view. Pointing at a
    task's selector outlines its element on the page, and the eye beside it scrolls the
@@ -786,7 +793,8 @@ and follows `/events` in a subscription, so every view updates live.
     width of 1080, in its place below that. An agent's lane also holds what the Agents
     view does: pause or resume, rename, the auto-take scope, forget.
   - **Roll call.** A sentence per agent says what it is doing. An agent's question shows
-    where the agent stands and is answered in place. Unassigned tasks and what was done
+    where the agent stands and is answered in place; one that lists points opens its
+    task instead, for the form (Phase 7c). Unassigned tasks and what was done
     in the last day follow. A task opens as a page, and Done, Agents and Setup are tabs.
 - **Queue.** Tasks grouped by who they are for. Questions waiting for the user are listed
   first in All tasks, and stay with their agent in its own lane and on the roll. A
@@ -795,12 +803,18 @@ and follows `/events` in a subscription, so every view updates live.
   has ended, and a task still `in_progress` whose agent has gone idle, for example when
   it never called `complete`. Closed tasks are a list of their own.
 - **Task.** The user's comment (markdown), the captured context with the screenshot, the
-  discussion with an input, status and assignee. On a `blocked` task the input answers the
-  agent's question. A click on a task opens it. Delete, a bin icon, asks first, and names
-  the agent that works on the task when one does; the task leaves the lists and its view
-  closes when the server says it is gone. The extension's panels and pins ask the server
-  every few seconds and so drop a deleted task by themselves; the side panel goes back to
-  its list when the task it shows is no more, and has no Delete of its own so far.
+  discussion as a chat with an input, status and assignee. On a `blocked` task the input
+  answers the agent's question, and a question that lists points has a form to pick in
+  (Phase 7c). The new-task box, the reply box and Roll call's answer box take files
+  through a paperclip and Ctrl+V; a drop on the window goes to the open task's reply
+  box, else to the new-task box. Attachments show in their message. A click opens one in
+  the desktop's app for it, or shows it in its folder when it is a file that could run,
+  and Save as puts it elsewhere; a task with files has *Open data folder* (Phase 7b). A
+  click on a task opens it. Delete, a bin icon, asks first, and names the agent that
+  works on the task when one does; the task leaves the lists and its view closes when
+  the server says it is gone. The extension's panels and pins ask the server every few
+  seconds and so drop a deleted task by themselves; the side panel goes back to its list
+  when the task it shows is no more, and has no Delete of its own so far.
 - **Agents.** Name, note, project, current task, paused or not, and last seen. Rename,
   pause or resume, set the auto-take scope, forget.
 - **Settings.** A page for the app's own settings, at the rail's foot in Lanes and a tab
@@ -931,7 +945,11 @@ tasket/
   data/                       the launcher entry, icon and AppStream metainfo
                               (com.hawwwran.tasket.*), and install-local.sh, which puts
                               the first two in the launcher for a cargo install
-  documents/plans/
+  documents/plans/            this plan
+  documents/design/mockups/   the mockups the app's two layouts came from
+  scripts/dev                 builds and runs a second Tasket beside the installed one;
+                              dev-check tells whether it can touch the installed one,
+                              dev-chrome.mjs starts its Chrome profile
   scripts/build-flatpak       builds the Flatpak (Phase 3b)
   com.hawwwran.tasket.yaml    the Flatpak manifest (Phase 3b)
   .project-manager/release    the release script Project Manager runs (Phase 3b)
@@ -951,7 +969,7 @@ tasket/
 Each phase ends with something usable. Its "done when" is the acceptance test.
 
 The phases run in the order written here, which since 2026-12-08 is not the order of their
-numbers: Phase 6, extended support, comes after Phases 7, 7b and 8. The live test of
+numbers: Phase 6, extended support, comes after Phases 7, 7b, 7c and 8. The live test of
 *Remove Tasket from this computer* (Phase 3b) is the very last step, once everything else
 works.
 
@@ -1340,8 +1358,8 @@ process namespace hides, and every status line refresh would start a sandbox.
 - The server sends the notifications from the host. Their desktop-entry hint matches the
   `com.hawwwran.tasket.desktop` the Flatpak exports.
 - *Remove Tasket from this computer* in the app stops and removes the service, the host
-  binary, the Claude Code plugin with a status line entry that runs `tasket`, and the extension's file, since removing
-  a Flatpak runs no clean-up of its own. It offers to delete the data dir as well. It runs
+  binary, the Claude Code plugin with a status line entry that runs `tasket`, and the
+  extension's file, since removing a Flatpak runs no clean-up of its own. It offers to delete the data dir as well. It runs
   `tasket uninstall everything` on the host: Claude Code first, so no hook or bridge
   starts the server again, then the service and a server a client started, the host's
   `tasket`, and the data dir last. While part of the plugin stays, the host's `tasket`
@@ -2014,16 +2032,17 @@ So:
 
 - The file chooser is the desktop portal's `FileChooser.OpenFile`, called over D-Bus with
   zbus. It works the same in the Flatpak, and the files come through the document portal.
-- Paste and drop go through a module of the app that uses smithay-client-toolkit's data
-  device: it asks the clipboard or the drop for images, for
-  `application/vnd.portal.filetransfer` and for `text/uri-list`. Files copied or dragged
-  from Files come as the last, host paths the Flatpak cannot open; the file-transfer
-  portal's key, which the second carries, opens them inside the sandbox, as GTK does it.
-  Under X11, winit's dropped-file event does the drop.
-- Ctrl+V in a box pastes text when the clipboard holds any, as now; otherwise it attaches
-  the image or the files that are there.
-- A drop goes to the box with the focus, else to the open task's reply box, else to the
-  new-task box. While files are dragged over the window, it says which box takes them.
+- Paste and drop were first planned through a module of the app on
+  smithay-client-toolkit's data device, which would ask the clipboard or the drop for
+  images, for `application/vnd.portal.filetransfer` and for `text/uri-list`, and open
+  files from Files inside the sandbox with the file-transfer portal's key, as GTK does
+  it. The spike below ruled that out: both are built on X11 (below), where winit's
+  dropped-file event does the drop.
+- Ctrl+V in a box attaches files copied in a file manager, else pastes the clipboard's
+  words as before, else attaches its picture (below).
+- A drop goes to the open task's reply box, else to the new-task box: winit does not say
+  where in the window it fell. While files are dragged over the window, it says which
+  box takes them.
 - A task that has a file, its own or a comment's, shows a folder icon, "Open data folder"
   (the user, 2026-12-09): it opens `attachments/<task id>/` in the file manager. The app
   runs the desktop's opener (`xdg-open`) for it, and inside the Flatpak the host's, through
@@ -2037,12 +2056,12 @@ So:
   or a page may have attached anything, so a launcher, a script, a program or a page with
   scripts is shown in its folder instead, where the file manager's own rules for running
   things hold. Save as goes through `FileChooser.SaveFile`.
-- No new crate is expected: zbus 6.3.0 (through notify-rust) and smithay-client-toolkit
-  0.20.0 (through Iced's clipboard) are in `Cargo.lock` already, and are taken at exactly
-  those versions so that no third copy comes in. Taking them directly may switch on
-  features that pull in more, so the lock is checked against the 14-day rule before
-  anything builds. zbus came in so on 2026-12-10, with the features notify-rust takes
-  it with, and the lock gained no package.
+- The file chooser took no new crate: zbus 6.3.0 was in `Cargo.lock` already, through
+  notify-rust, and is taken at exactly that version so that no third copy comes in
+  beside it and the 5.19.0 another crate brings. It
+  came in so on 2026-12-10, with the features notify-rust takes it with, and the lock
+  gained no package. smithay-client-toolkit, which the first plan would have taken the
+  same way, is not taken. Paste brought arboard (below).
 
 The spike's question was answered on 2026-12-10 from Mutter's source (46.2, the version
 on the development machine, `src/wayland/meta-wayland-data-device.c`), without a trial:

@@ -1,8 +1,8 @@
 # Tasket browser extension
 
 Files a task for a coding agent from an element on a page, and brings the agents'
-questions back to the browser (plan section 9 and Phase 7). Chrome first, then Firefox,
-built with WXT.
+questions back to the browser (plan section 9 and Phases 7 to 7c). Chrome first, then
+Firefox, built with WXT.
 
 - **Toolbar panel** (Alt+Shift+T): who the next task is for, *Pick element*, the questions
   that wait for the user, the tasks of the page in view, and two switches. The icon counts
@@ -11,8 +11,16 @@ built with WXT.
   open task, and an agent's question about an element as a note beside it. They let clicks
   through; with Alt held, a click opens the task. The second switch, or Alt+Shift+H, hides
   them on every site.
-- **Side panel**: a task with its state, what was picked and the discussion, each comment
-  with its id (`c31`), and a box to answer or reply in.
+- **Picking**: *Pick element* outlines what the pointer is on; a click opens a box beside
+  the element, and Ctrl+Enter files the task with a screenshot.
+- **Side panel**: a task with its state, what was picked and the discussion as a chat,
+  each message with its id (`c31`), and a box to answer or reply in. Under an agent's
+  question that lists points stands a form: an option or more per point, a note to each,
+  and *Take the recommended*.
+- **Attachments**: the picker's box and the side panel's take files and pictures by
+  Ctrl+V, by a drop and through the paperclip, up to 10 MiB each and 50 MiB for a task
+  with its comments. They wait under the box and are uploaded when it is sent. In the chat a picture opens in a new tab and any
+  other file downloads.
 
 ## Build and load
 
