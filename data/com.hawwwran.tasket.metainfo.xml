@@ -48,6 +48,15 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.1" date="2026-12-11">
+      <description>
+        <ul>
+          <li>A task queued for a Claude Code session you stopped with Esc is now delivered right away instead of waiting for your next prompt. If a request fails, the session waits for you rather than being woken into the same error again.</li>
+          <li>An agent now shows as busy during a turn started by a prompt typed while it was working, or by a shell command entered in the session. Before, it showed as idle during such a turn, and a task queued for it could be delivered twice.</li>
+          <li>An agent that queues a task for another agent is now told that an idle agent picks up the task without help. It no longer types into the other agent's terminal to wake it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-10">
       <description>
         <ul>
