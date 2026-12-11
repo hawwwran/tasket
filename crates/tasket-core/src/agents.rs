@@ -233,6 +233,27 @@ impl Store {
         Ok(view)
     }
 
+    /// The agent's turn ended with no Stop hook (Interrupt and StopFailure hooks), where
+    /// nothing can be handed over. Stopped by a person, the agent is idle, and the wake
+    /// brings what waits for it. After anything else it waits for the user: woken for a
+    /// task after a failed request or a denied permission, it would run into the same
+    /// again, each time it is tried. News still wakes it, once for each piece.
+    pub fn agent_cut(&mut self, id: AgentId, stopped_by_user: bool) -> Result<AgentView> {
+        let turn = if stopped_by_user {
+            Turn::Idle
+        } else {
+            Turn::Waiting
+        };
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        rows::get_agent(&tx, id)?;
+        set_turn(&tx, id, turn, &mut out)?;
+        let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(view)
+    }
+
     /// Its session ended (SessionEnd hook, not for `/clear`).
     pub fn agent_end(&mut self, id: AgentId) -> Result<AgentView> {
         let mut out = Vec::new();

@@ -157,6 +157,42 @@ fn stop_after_a_question_to_the_user_takes_nothing() {
 }
 
 #[test]
+fn a_turn_the_user_stopped_leaves_the_agent_free_for_the_wake() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    store.agent_prompt(paul.id).unwrap();
+    let id = add(&mut store, "fix the label", Some(&paul.name), None);
+    // Busy, as no Stop came: the wake names nothing.
+    assert!(store.wake(paul.id).unwrap().task.is_none());
+
+    let cut = store.agent_cut(paul.id, true).unwrap();
+    assert_eq!(cut.agent.turn, Turn::Idle);
+    assert_eq!(
+        store.wake(paul.id).unwrap().task.map(|task| task.id),
+        Some(id)
+    );
+    // Claimed by nothing here: the wake's line tells the agent to call `next`.
+    assert_eq!(store.task(id).unwrap().task.status, TaskStatus::Queued);
+}
+
+#[test]
+fn a_turn_cut_by_anything_else_waits_for_the_user() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    store.agent_prompt(paul.id).unwrap();
+    let id = add(&mut store, "fix the label", Some(&paul.name), None);
+
+    let cut = store.agent_cut(paul.id, false).unwrap();
+    assert_eq!(cut.agent.turn, Turn::Waiting);
+    // No task from the wake: after a failed request it would fail again at each try.
+    assert!(store.wake(paul.id).unwrap().task.is_none());
+
+    store.agent_prompt(paul.id).unwrap();
+    let handed = store.agent_stop(paul.id, false).unwrap().task.unwrap();
+    assert_eq!(handed.task.id, id);
+}
+
+#[test]
 fn a_paused_queue_hands_out_nothing_unless_the_user_asks() {
     let mut store = store();
     let paul = register(&mut store, "s1", None).agent;

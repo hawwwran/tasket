@@ -14,10 +14,10 @@ use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
     AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
-    Claim, Client as AgentClient, Complete, Health, Inbox, InboxQuery, NewComment, NewProject,
-    NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project, ProjectPatch,
-    ProjectQuery, RegisterAgent, ServerInfo, Settings, SettingsPatch, StopOutcome, StopRequest,
-    Task, TaskDetail, TaskId, TaskPatch, TaskQuery, UploadQuery, Wake,
+    Claim, Client as AgentClient, Complete, CutRequest, Health, Inbox, InboxQuery, NewComment,
+    NewProject, NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project,
+    ProjectPatch, ProjectQuery, RegisterAgent, ServerInfo, Settings, SettingsPatch, StopOutcome,
+    StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, UploadQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -318,6 +318,14 @@ impl Client {
 
     pub async fn agent_prompt(&self, id: AgentId) -> Result<AgentView> {
         reply(self.request(Method::POST, &["agents", &id.to_string(), "prompt"])).await
+    }
+
+    pub async fn agent_cut(&self, id: AgentId, req: &CutRequest) -> Result<AgentView> {
+        reply(
+            self.request(Method::POST, &["agents", &id.to_string(), "cut"])
+                .json(req),
+        )
+        .await
     }
 
     pub async fn agent_end(&self, id: AgentId) -> Result<AgentView> {

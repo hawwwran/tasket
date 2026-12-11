@@ -17,7 +17,8 @@ use tasket_client::{Client, ClientError};
 use tasket_mcp::brief;
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentView, Client as Kind, ProcessQuery, ProcessRef, RegisterAgent, SessionSource, StopRequest,
+    AgentView, Client as Kind, CutRequest, ProcessQuery, ProcessRef, RegisterAgent, SessionSource,
+    StopRequest,
 };
 
 use crate::process;
@@ -28,6 +29,10 @@ pub(crate) enum Event {
     SessionStart,
     UserPromptSubmit,
     Stop,
+    /// Claude Code: an interrupt ended the turn, which runs no Stop hook.
+    Interrupt,
+    /// Claude Code: a failed request ended the turn, which runs no Stop hook either.
+    StopFailure,
     SessionEnd,
 }
 
@@ -51,10 +56,12 @@ struct Input {
     session_id: String,
     #[serde(default)]
     cwd: Option<String>,
-    /// SessionStart: startup, resume, clear or compact.
+    /// SessionStart: startup, resume, clear or compact. Interrupt: who stopped the turn,
+    /// user, session or system.
     #[serde(default)]
     source: Option<String>,
-    /// SessionEnd: why the session ended.
+    /// SessionEnd: why the session ended. Interrupt: what ended the turn, stop (Esc,
+    /// Ctrl+C), permission_denied, rewind or other.
     #[serde(default)]
     reason: Option<String>,
     /// Stop: the text that ended the turn.
@@ -111,6 +118,21 @@ pub(crate) async fn run(
             if !handed.is_empty() {
                 print(&handed_over(from, &handed));
             }
+        }
+        Event::Interrupt | Event::StopFailure => {
+            let Some(client) = running(data).await? else {
+                return Ok(());
+            };
+            // Not `agent_of`: a hook that comes in after the session's end, as when a
+            // second Ctrl+C quits, must not bring the agent back.
+            let agent = client.agent_by_session(kind, &input.session_id).await?;
+            let Some(agent) = agent.filter(|agent| agent.agent.ended_at.is_none()) else {
+                return Ok(());
+            };
+            let stopped_by_user = matches!(event, Event::Interrupt) && stopped_by_user(&input);
+            client
+                .agent_cut(agent.agent.id, &CutRequest { stopped_by_user })
+                .await?;
         }
         Event::SessionEnd => {
             let Some(client) = running(data).await? else {
@@ -247,6 +269,13 @@ fn print(output: &serde_json::Value) {
     let _ = writeln!(std::io::stdout(), "{output}");
 }
 
+/// Whether a person stopped the turn and left the session free: Esc or Ctrl+C. Not a
+/// denied permission or a return to an earlier prompt, after which the user has the
+/// word, nor a stop by another session or a program, which may come again at each try.
+fn stopped_by_user(interrupt: &Input) -> bool {
+    interrupt.source.as_deref() == Some("user") && interrupt.reason.as_deref() == Some("stop")
+}
+
 /// Whether the turn ended by asking the user something: its last non-empty line ends
 /// with "?" once trailing Markdown emphasis, quotes and brackets are stripped. Chaining
 /// a task then would bury the question (spike 2).
@@ -265,7 +294,7 @@ fn ends_with_question(message: &str) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{HookClient, context, ends_with_question, handed_over};
+    use super::{HookClient, Input, context, ends_with_question, handed_over, stopped_by_user};
 
     #[test]
     fn each_client_gets_a_task_in_the_answer_it_reads() {
@@ -282,6 +311,28 @@ mod tests {
             context("SessionStart", "Hi."),
             json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Hi."}})
         );
+    }
+
+    #[test]
+    fn only_a_persons_stop_leaves_the_session_free() {
+        let interrupt = |source: &str, reason: &str| -> Input {
+            serde_json::from_value(json!({
+                "session_id": "s1",
+                "hook_event_name": "Interrupt",
+                "source": source,
+                "reason": reason,
+                "via": "terminal",
+            }))
+            .unwrap()
+        };
+        assert!(stopped_by_user(&interrupt("user", "stop")));
+        assert!(!stopped_by_user(&interrupt("user", "permission_denied")));
+        assert!(!stopped_by_user(&interrupt("user", "rewind")));
+        assert!(!stopped_by_user(&interrupt("system", "stop")));
+        assert!(!stopped_by_user(&interrupt("session", "stop")));
+        // A StopFailure names neither.
+        let failure: Input = serde_json::from_value(json!({"session_id": "s1"})).unwrap();
+        assert!(!stopped_by_user(&failure));
     }
 
     #[test]

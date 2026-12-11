@@ -13,11 +13,11 @@ use axum::http::header::{CONTENT_SECURITY_POLICY, ORIGIN};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{delete, get, patch, post};
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, Health, Inbox,
-    InboxQuery, MAX_FILE, NewComment, NewProject, NewTask, News, NextRequest, PairCode, PairReply,
-    PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project, ProjectPatch, ProjectQuery,
-    RegisterAgent, Settings, SettingsPatch, StopOutcome, StopRequest, Task, TaskDetail, TaskId,
-    TaskKind, TaskPatch, TaskQuery, Wake,
+    AgentId, AgentPatch, AgentQuery, AgentView, AppFocus, Claim, Client, Complete, CutRequest,
+    Health, Inbox, InboxQuery, MAX_FILE, NewComment, NewProject, NewTask, News, NextRequest,
+    PairCode, PairReply, PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project,
+    ProjectPatch, ProjectQuery, RegisterAgent, Settings, SettingsPatch, StopOutcome, StopRequest,
+    Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery, Wake,
 };
 
 use crate::attachments;
@@ -56,6 +56,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
+        .route("/agents/{id}/cut", post(agent_cut))
         .route("/agents/{id}/wake", get(agent_wake))
         .route("/agents/{id}/news", post(agent_news))
         .route("/agents/{id}/end", post(agent_end))
@@ -373,6 +374,17 @@ async fn agent_prompt(
 ) -> Reply<AgentView> {
     state
         .run(move |store| store.agent_prompt(id))
+        .await
+        .map(Json)
+}
+
+async fn agent_cut(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+    Body(req): Body<CutRequest>,
+) -> Reply<AgentView> {
+    state
+        .run(move |store| store.agent_cut(id, req.stopped_by_user))
         .await
         .map(Json)
 }

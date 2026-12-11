@@ -176,6 +176,18 @@ async fn an_agent_claims_and_completes_a_task() {
     let (_, woken) = call(&app, request(Method::GET, &wake, None)).await;
     assert_eq!(woken, json!({"task": null, "news": []}));
 
+    // A turn that ended with no Stop: free when the user stopped it, waiting otherwise.
+    let cut = format!("/agents/{id}/cut");
+    let (status, stopped) = call(
+        &app,
+        request(Method::POST, &cut, Some(json!({"stopped_by_user": true}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stopped["turn"], "idle");
+    let (_, failed) = call(&app, request(Method::POST, &cut, Some(json!({})))).await;
+    assert_eq!(failed["turn"], "waiting");
+
     let (status, done) = call(
         &app,
         request(

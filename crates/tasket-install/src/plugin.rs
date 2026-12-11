@@ -222,6 +222,8 @@ mod tests {
             ("SessionStart", "session-start"),
             ("UserPromptSubmit", "user-prompt-submit"),
             ("Stop", "stop"),
+            ("Interrupt", "interrupt"),
+            ("StopFailure", "stop-failure"),
             ("SessionEnd", "session-end"),
         ] {
             let hook = &hooks["hooks"][event][0]["hooks"][0];

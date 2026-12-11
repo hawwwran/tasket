@@ -465,6 +465,10 @@ built-in `thread-name` item, if Tasket can name the thread.
      per new task for the session, and monitor output reaches Claude as notifications.
      Interactive sessions only. The monitor finds its agent through `CLAUDE_PID`, and an
      idle session acts on the line.
+     - A turn can end with no Stop hook: when it is interrupted, and when a request fails.
+       Claude Code runs an Interrupt or a StopFailure hook then, and `tasket hook
+       interrupt` and `tasket hook stop-failure` tell the server where the agent stands
+       (Phase 4).
    - **Claude Code channel.** The bridge declares `claude/channel` and sends
      `notifications/claude/channel` ([reference](https://code.claude.com/docs/en/channels-reference.md)).
      - Research preview.
@@ -1483,6 +1487,34 @@ Done when, on this Zorin machine with the development install removed:
   - Monitors do not run with `claude -p` or in a session without the plugin. There the
     user starts `/loop check Tasket for my tasks`, which calls `next` every 1 to 60
     minutes.
+  - A turn that ends with no Stop hook, built on 2026-12-11. Until then an agent whose
+    turn the user stopped with Esc stayed busy for the server, so nothing woke it: a task
+    queued for it waited for the user's next prompt, with "1 queued" on its line. Tried
+    with Claude Code 2.1.339 and 2.1.345, which run an Interrupt hook when an interrupt
+    ends the turn (`source`: user, session or system; `reason`: stop, permission_denied, rewind
+    or other) and a StopFailure hook when a request fails. Neither can hand anything
+    over, so both only set the agent's turn (`POST /agents/{id}/cut`):
+    - Stopped by a person (`source: user`, `reason: stop`), the agent is idle, and the
+      wake brings its next task or its news as for any idle agent. A task queued before
+      the Esc starts right after it, unless the agent holds a task. The user who wants
+      the agent to take nothing pauses its queue.
+    - After anything else the agent waits for the user, as after a turn that ended with
+      a question: woken for a task after a failed request, a denied permission or a stop
+      by a program, it would run into the same again, each time it is tried. The user's
+      next prompt sets it going. News still wakes it, as it does any waiting agent, once
+      for each piece.
+    - The two hooks change the turn only of an agent whose session runs: one that
+      comes in after the session's end, as when a second Ctrl+C quits, changes nothing.
+    - Claude Code does not wait for the Interrupt hook, and it runs the UserPromptSubmit
+      hook of a prompt typed during a turn when the prompt is queued, not when its turn
+      starts. So after an Esc with a prompt queued, the agent reads as idle while that
+      prompt's turn runs, until its Stop. A task queued for it then may be announced by
+      the wake and handed over by the Stop hook both; the agent's `next` after the line
+      finds nothing, or takes the task after it.
+    - Tried live on the dev stack for Esc, with a task queued before it and one after.
+      Not tried: a failed request, a denied permission, a rewind, and a Claude Code that
+      knows no Interrupt hook, which may ignore the entry in `hooks.json` or refuse it;
+      2.1.339, the oldest at hand, knows it.
 - **Codex:**
   - the MCP entry in `config.toml`;
   - the hooks for session start, user prompt submit, stop and session end, in the same

@@ -398,6 +398,15 @@ pub struct StopRequest {
     pub question: bool,
 }
 
+/// Body of `POST /agents/{id}/cut`, sent when the agent's turn ended with no Stop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutRequest {
+    /// A person stopped the turn, as with Esc. Not when a request failed, a permission
+    /// was denied, the user went back to an earlier prompt, or a program cut the turn.
+    #[serde(default)]
+    pub stopped_by_user: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StopOutcome {
     /// The task handed over for the next turn.
