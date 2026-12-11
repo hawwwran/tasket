@@ -1510,7 +1510,16 @@ Done when, on this Zorin machine with the development install removed:
       starts. So after an Esc with a prompt queued, the agent reads as idle while that
       prompt's turn runs, until its Stop. A task queued for it then may be announced by
       the wake and handed over by the Stop hook both; the agent's `next` after the line
-      finds nothing, or takes the task after it.
+      finds nothing, or takes the task after it. The same holds, and did before, after
+      a turn that ends by itself with a prompt queued.
+    - The hooks cannot close that (tried on 2026-12-11 with 2.1.345). The queued
+      prompt's UserPromptSubmit carries the `prompt_id` of the turn that runs, so the
+      server can tell it is queued. But the prompt is either taken into that turn at its
+      next tool call, and one Stop ends it all, or it waits and gets a turn of its own,
+      under a new `prompt_id` and with no hook at its start. At the Stop or the
+      Interrupt of the first turn the two look alike, and holding the agent busy for a
+      turn that never comes would leave it busy for good. A hooks module of the plugin
+      sees each turn start (`turn.start`); telling the server from there is not built.
     - Tried live on the dev stack for Esc, with a task queued before it and one after.
       Not tried: a failed request, a denied permission, a rewind, and a Claude Code that
       knows no Interrupt hook, which may ignore the entry in `hooks.json` or refuse it;
