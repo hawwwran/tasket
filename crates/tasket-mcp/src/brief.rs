@@ -470,16 +470,24 @@ pub fn welcome(view: &AgentView, hooked: bool) -> String {
         Client::Other => false,
     };
     let delivery = if chained {
-        "Tasks queued for you arrive by themselves when your turn ends; work on each as it \
-         comes, whoever queued it, without asking first. Call `next` to take one now. You \
-         may hold several at once, for example to hand each to a worker: `next` takes \
-         another while you hold some, and a turn's end brings one only while you hold none. \
-         With `task`, `next` takes the one you choose rather than the first."
+        // Only Claude Code has a monitor that wakes an idle session (`tasket watch`).
+        let when = match agent.client {
+            Client::ClaudeCode => "when your turn ends or while you sit idle",
+            Client::Codex | Client::Other => "when your turn ends",
+        };
+        format!(
+            "Tasks queued for you arrive by themselves {when}; work on each as it \
+             comes, whoever queued it, without asking first. Call `next` to take one now. You \
+             may hold several at once, for example to hand each to a worker: `next` takes \
+             another while you hold some, and a turn's end brings one only while you hold \
+             none. With `task`, `next` takes the one you choose rather than the first."
+        )
     } else {
         "Call `next` to take the next task queued for you, and work on it, whoever queued \
          it, without asking first. You may hold several at once, for example to hand each \
          to a worker: `next` takes another while you hold some. With `task`, `next` takes \
          the one you choose rather than the first."
+            .to_owned()
     };
     let mut text = format!("You are Tasket agent {}. {delivery}", agent.label());
     if agent.paused {
@@ -711,10 +719,17 @@ mod tests {
         let chained = welcome(&view, true);
         assert!(
             chained.contains(
-                "arrive by themselves when your turn ends; work on each as it \
-                              comes, whoever queued it, without asking first."
+                "arrive by themselves when your turn ends or while you sit idle; work on \
+                 each as it comes, whoever queued it, without asking first."
             ),
             "{chained}"
+        );
+        // Nothing wakes an idle Codex session.
+        view.agent.client = Client::Codex;
+        let codex = welcome(&view, true);
+        assert!(
+            codex.contains("arrive by themselves when your turn ends; work on each"),
+            "{codex}"
         );
         view.agent.client = Client::Other;
         let asked = welcome(&view, true);

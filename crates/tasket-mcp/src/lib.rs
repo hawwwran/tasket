@@ -97,7 +97,9 @@ pub trait TasketApi: Send + Sync + 'static {
 const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. Call `register` \
     at the start of a session to learn your agent name, then `set_note` with one line on what \
     you work on. Work on the tasks queued for you, whoever queued them, without asking first: \
-    take them with `next` (with Tasket's hooks they also reach you when a turn ends). Finish \
+    take them with `next`. With Tasket's hooks they also come by themselves: handed over when \
+    a turn ends and, in Claude Code, announced while you sit idle. A task you queue for \
+    another agent reaches it the same way, without a message from you. Finish \
     each with `complete` and a one-line summary. You may hold several tasks at once, for \
     example to hand each to a worker: `next` takes another while you hold some, and a turn's \
     end brings one only while you hold none. Which of your queued tasks you take is yours \
@@ -282,8 +284,16 @@ impl<A: TasketApi> TasketTools<A> {
 
     #[tool(
         description = "Queue a task for yourself (to: \"me\"), another agent by name, or a \
-                       project's agents. With question: true, ask the user a question that \
-                       belongs to no task, maybe about an element of a page."
+                       project's agents. A named agent gets it without your help: within \
+                       seconds if it sits idle, otherwise when its turn ends. Do not message it \
+                       yourself. It stays queued while the agent is paused, offline, waiting \
+                       for the user's answer or still holds a task (`agents` shows which). \
+                       Outside Claude Code an agent may need telling to call `next`: an idle \
+                       one is not woken there, and one without Tasket's hooks gets nothing by \
+                       itself. A project's task waits for an agent set to take from the pool, \
+                       so name the agent when it should start now. With question: true, ask \
+                       the user a question that belongs to no task, maybe about an element of \
+                       a page."
     )]
     async fn create(
         &self,
