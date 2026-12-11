@@ -10,6 +10,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::json;
@@ -17,8 +18,8 @@ use tasket_client::{Client, ClientError};
 use tasket_mcp::brief;
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentView, Client as Kind, CutRequest, ProcessQuery, ProcessRef, RegisterAgent, SessionSource,
-    StopRequest,
+    AgentView, Client as Kind, CutRequest, Millis, ProcessQuery, ProcessRef, RegisterAgent,
+    SessionSource, StopRequest, TurnRequest,
 };
 
 use crate::process;
@@ -28,6 +29,9 @@ use crate::project::project_of;
 pub(crate) enum Event {
     SessionStart,
     UserPromptSubmit,
+    /// Claude Code: a turn began, as the plugin's hooks module hears each one. The turn
+    /// of a prompt typed during the one before it runs no UserPromptSubmit hook.
+    TurnStart,
     Stop,
     /// Claude Code: an interrupt ended the turn, which runs no Stop hook.
     Interrupt,
@@ -67,6 +71,10 @@ struct Input {
     /// Stop: the text that ended the turn.
     #[serde(default)]
     last_assistant_message: Option<String>,
+    /// TurnStart: when the plugin's module heard the turn begin, which is earlier than
+    /// this process started by as long as it took to start.
+    #[serde(default)]
+    at: Option<Millis>,
 }
 
 pub(crate) async fn run(
@@ -75,6 +83,9 @@ pub(crate) async fn run(
     event: Event,
     from: HookClient,
 ) -> anyhow::Result<()> {
+    // Before anything that takes time: the server orders a turn's start and the end of
+    // the one before it by when their hooks started.
+    let at = clock();
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let input: Input = serde_json::from_str(&raw)?;
@@ -92,6 +103,17 @@ pub(crate) async fn run(
             };
             let agent = agent_of(&client, &input, kind).await?;
             client.agent_prompt(agent.agent.id).await?;
+        }
+        Event::TurnStart => {
+            let Some(client) = running(data).await? else {
+                return Ok(());
+            };
+            if let Some(agent) = live_agent(&client, &input, kind).await? {
+                let began = TurnRequest {
+                    at: input.at.unwrap_or(at),
+                };
+                client.agent_turn(agent.agent.id, &began).await?;
+            }
         }
         Event::Stop => {
             let Some(client) = running(data).await? else {
@@ -123,16 +145,14 @@ pub(crate) async fn run(
             let Some(client) = running(data).await? else {
                 return Ok(());
             };
-            // Not `agent_of`: a hook that comes in after the session's end, as when a
-            // second Ctrl+C quits, must not bring the agent back.
-            let agent = client.agent_by_session(kind, &input.session_id).await?;
-            let Some(agent) = agent.filter(|agent| agent.agent.ended_at.is_none()) else {
+            let Some(agent) = live_agent(&client, &input, kind).await? else {
                 return Ok(());
             };
-            let stopped_by_user = matches!(event, Event::Interrupt) && stopped_by_user(&input);
-            client
-                .agent_cut(agent.agent.id, &CutRequest { stopped_by_user })
-                .await?;
+            let cut = CutRequest {
+                stopped_by_user: matches!(event, Event::Interrupt) && stopped_by_user(&input),
+                at: Some(at),
+            };
+            client.agent_cut(agent.agent.id, &cut).await?;
         }
         Event::SessionEnd => {
             let Some(client) = running(data).await? else {
@@ -200,6 +220,24 @@ async fn carried_over(client: &Client, input: &Input) -> Result<bool, ClientErro
         .agent_by_process(&query)
         .await?
         .is_some_and(|agent| agent.agent.session_key == input.session_id))
+}
+
+/// The session's agent while its session runs. Unlike `agent_of` it registers nothing: a
+/// hook nobody waits for may come in after the session's end, as when a second Ctrl+C
+/// quits, and must not bring the agent back.
+async fn live_agent(
+    client: &Client,
+    input: &Input,
+    kind: Kind,
+) -> Result<Option<AgentView>, ClientError> {
+    let agent = client.agent_by_session(kind, &input.session_id).await?;
+    Ok(agent.filter(|agent| agent.agent.ended_at.is_none()))
+}
+
+fn clock() -> Millis {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as Millis)
 }
 
 /// The session's agent, registered here when its SessionStart never reached Tasket.

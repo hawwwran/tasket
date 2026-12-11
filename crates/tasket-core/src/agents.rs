@@ -2,8 +2,8 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use tasket_types::{
-    Agent, AgentId, AgentPatch, AgentView, Change, Client, Event, ProcessRef, RegisterAgent,
-    SessionSource, TaskId, Turn, USER_NAME,
+    Agent, AgentId, AgentPatch, AgentView, Change, Client, Event, Millis, ProcessRef,
+    RegisterAgent, SessionSource, TaskId, Turn, USER_NAME,
 };
 
 use crate::rows::{self, AGENT_SELECT};
@@ -76,6 +76,12 @@ impl Store {
                 tx.last_insert_rowid()
             }
         };
+        // A session start sets the turn: word of a turn from before it, as from the
+        // session a `/clear` ended, is late. Not a `register` call, which comes at any
+        // moment of a turn and would make a cut that is on its way look late.
+        if req.source.is_some() && turn.is_some() {
+            turn_event(&tx, id, at)?;
+        }
         if let Some(project) = project {
             projects::note_in(&tx, project, &mut out)?;
         }
@@ -226,6 +232,29 @@ impl Store {
         let tx = self.conn.transaction()?;
         rows::get_agent(&tx, id)?;
         news::moved_on(&tx, id)?;
+        turn_event(&tx, id, now())?;
+        set_turn(&tx, id, Turn::Busy, &mut out)?;
+        let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
+        tx.commit()?;
+        self.events.extend(out);
+        Ok(view)
+    }
+
+    /// A turn of the agent began (the `turn.start` of the plugin's hooks module): it is
+    /// busy. Claude Code runs no UserPromptSubmit hook for a turn that starts by itself,
+    /// as the turn of a prompt typed during the one before it does. Unlike a prompt, this
+    /// says nothing of the user having moved on.
+    ///
+    /// `at` is when the turn began. Nobody waits for the call that says so, and the turn
+    /// may be over by then: a start from before the agent's last turn event changes
+    /// nothing, or it would leave the agent busy with no end to come.
+    pub fn agent_turn(&mut self, id: AgentId, at: Millis) -> Result<AgentView> {
+        let mut out = Vec::new();
+        let tx = self.conn.transaction()?;
+        let agent = rows::get_agent(&tx, id)?;
+        if !turn_event(&tx, id, at)? {
+            return rows::view(&tx, agent);
+        }
         set_turn(&tx, id, Turn::Busy, &mut out)?;
         let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
         tx.commit()?;
@@ -238,7 +267,16 @@ impl Store {
     /// brings what waits for it. After anything else it waits for the user: woken for a
     /// task after a failed request or a denied permission, it would run into the same
     /// again, each time it is tried. News still wakes it, once for each piece.
-    pub fn agent_cut(&mut self, id: AgentId, stopped_by_user: bool) -> Result<AgentView> {
+    ///
+    /// `at` is when the turn ended. Nobody waits for the hook that says so, and the next
+    /// turn may be running by then: a cut from before the agent's last turn event changes
+    /// nothing.
+    pub fn agent_cut(
+        &mut self,
+        id: AgentId,
+        stopped_by_user: bool,
+        at: Option<Millis>,
+    ) -> Result<AgentView> {
         let turn = if stopped_by_user {
             Turn::Idle
         } else {
@@ -246,7 +284,10 @@ impl Store {
         };
         let mut out = Vec::new();
         let tx = self.conn.transaction()?;
-        rows::get_agent(&tx, id)?;
+        let agent = rows::get_agent(&tx, id)?;
+        if !turn_event(&tx, id, at.unwrap_or_else(now))? {
+            return rows::view(&tx, agent);
+        }
         set_turn(&tx, id, turn, &mut out)?;
         let view = rows::view(&tx, rows::get_agent(&tx, id)?)?;
         tx.commit()?;
@@ -356,4 +397,57 @@ fn find_by_session(
 fn default_note(path: Option<&str>) -> Option<String> {
     let name = Path::new(path?).file_name()?.to_str()?;
     Some(format!("working on {name}"))
+}
+
+/// Whether word of the agent's turn from `at` is in order, and notes its time when it
+/// is. The hooks that tell of a turn's start and of a cut are not waited for, so either
+/// may come in after word of what happened later; such word is to be dropped. No time
+/// counts as later than now, and a noted one that is later, as after the clock was set
+/// back, counts for nothing: it must not shut out all word to come.
+pub(crate) fn turn_event(tx: &Transaction, id: AgentId, at: Millis) -> Result<bool> {
+    let now = now();
+    let last: Millis = tx.query_row("SELECT turn_at FROM agents WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })?;
+    let at = at.min(now);
+    if last <= now && at < last {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE agents SET turn_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_noted_time_ahead_of_the_clock_shuts_out_nothing() {
+        let mut store = Store::open_in_memory().unwrap();
+        let paul = store
+            .register(&RegisterAgent {
+                client: Client::ClaudeCode,
+                session_key: "s1".into(),
+                cwd: None,
+                project: None,
+                source: Some(SessionSource::Startup),
+                process: None,
+            })
+            .unwrap()
+            .agent;
+        // As after the clock was set back an hour.
+        let ahead = now() + 3_600_000;
+        store
+            .conn
+            .execute("UPDATE agents SET turn_at = ?1", [ahead])
+            .unwrap();
+
+        let began = store.agent_turn(paul.id, now() - 20).unwrap();
+        assert_eq!(began.agent.turn, Turn::Busy);
+        let cut = store.agent_cut(paul.id, true, Some(now() - 5)).unwrap();
+        assert_eq!(cut.agent.turn, Turn::Idle);
+    }
 }

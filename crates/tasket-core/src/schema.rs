@@ -167,6 +167,11 @@ CREATE TABLE settings (
 ALTER TABLE comments ADD COLUMN points TEXT;
 ALTER TABLE tasks ADD COLUMN points TEXT;
 "#,
+    // When the agent's turn last began or ended, as far as its hooks told: word of what
+    // happened before that comes in late and is dropped.
+    r#"
+ALTER TABLE agents ADD COLUMN turn_at INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> crate::Result<()> {

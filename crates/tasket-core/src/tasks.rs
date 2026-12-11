@@ -557,6 +557,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         let agent = rows::get_agent(&tx, agent)?;
         touch(&tx, agent.id)?;
+        // Claude Code waits for the Stop hook, so this is in order whatever the clocks say.
+        crate::agents::turn_event(&tx, agent.id, now())?;
         let claimed = if question || agent.paused || rows::held_task(&tx, agent.id)?.is_some() {
             None
         } else {

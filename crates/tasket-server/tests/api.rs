@@ -187,6 +187,19 @@ async fn an_agent_claims_and_completes_a_task() {
     assert_eq!(stopped["turn"], "idle");
     let (_, failed) = call(&app, request(Method::POST, &cut, Some(json!({})))).await;
     assert_eq!(failed["turn"], "waiting");
+    // A turn that began since, its time taken as now at the latest: word of an earlier
+    // turn's end changes nothing.
+    let turn = format!("/agents/{id}/turn");
+    let (status, began) = call(
+        &app,
+        request(Method::POST, &turn, Some(json!({"at": i64::MAX}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(began["turn"], "busy");
+    let late = json!({"stopped_by_user": true, "at": 1_990});
+    let (_, kept) = call(&app, request(Method::POST, &cut, Some(late))).await;
+    assert_eq!(kept["turn"], "busy");
 
     let (status, done) = call(
         &app,

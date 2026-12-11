@@ -327,3 +327,19 @@ test('an agent registered a moment after the start is named within a second', as
   expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
   await cell.unmount()
 })
+
+test('Tasket is told of each turn of the session, not of a subagent', async ($, on) => {
+  const { clock, ran } = beneath(on, AGENT)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  const told = () =>
+    ran.filter(argv => argv.slice(1).join(' ') === 'hook turn-start').length
+
+  // One that starts by itself, as after a prompt typed during the turn before.
+  await $.turn.start({ text: '', turnId: 't1' })
+  await clock.settle()
+  expect(told()).toBe(1)
+
+  await $.turn.start({ text: 'look into it', turnId: 't2', agentId: 'a1' })
+  await clock.settle()
+  expect(told()).toBe(1)
+})

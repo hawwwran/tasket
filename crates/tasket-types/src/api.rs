@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, News, Pick, Point, SessionSource,
-    Source, TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
+    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, Millis, News, Pick, Point,
+    SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -398,6 +398,13 @@ pub struct StopRequest {
     pub question: bool,
 }
 
+/// Body of `POST /agents/{id}/turn`, sent when a turn of the agent begins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRequest {
+    /// When it began, by the sender's clock.
+    pub at: Millis,
+}
+
 /// Body of `POST /agents/{id}/cut`, sent when the agent's turn ended with no Stop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CutRequest {
@@ -405,6 +412,10 @@ pub struct CutRequest {
     /// was denied, the user went back to an earlier prompt, or a program cut the turn.
     #[serde(default)]
     pub stopped_by_user: bool,
+    /// When the turn ended, by the sender's clock. A cut from before the agent's last
+    /// turn began is dropped: Claude Code does not wait for the hook that sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Millis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

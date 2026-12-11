@@ -165,7 +165,7 @@ fn a_turn_the_user_stopped_leaves_the_agent_free_for_the_wake() {
     // Busy, as no Stop came: the wake names nothing.
     assert!(store.wake(paul.id).unwrap().task.is_none());
 
-    let cut = store.agent_cut(paul.id, true).unwrap();
+    let cut = store.agent_cut(paul.id, true, None).unwrap();
     assert_eq!(cut.agent.turn, Turn::Idle);
     assert_eq!(
         store.wake(paul.id).unwrap().task.map(|task| task.id),
@@ -182,7 +182,7 @@ fn a_turn_cut_by_anything_else_waits_for_the_user() {
     store.agent_prompt(paul.id).unwrap();
     let id = add(&mut store, "fix the label", Some(&paul.name), None);
 
-    let cut = store.agent_cut(paul.id, false).unwrap();
+    let cut = store.agent_cut(paul.id, false, None).unwrap();
     assert_eq!(cut.agent.turn, Turn::Waiting);
     // No task from the wake: after a failed request it would fail again at each try.
     assert!(store.wake(paul.id).unwrap().task.is_none());
@@ -190,6 +190,70 @@ fn a_turn_cut_by_anything_else_waits_for_the_user() {
     store.agent_prompt(paul.id).unwrap();
     let handed = store.agent_stop(paul.id, false).unwrap().task.unwrap();
     assert_eq!(handed.task.id, id);
+}
+
+#[test]
+fn word_of_a_turn_that_comes_in_late_changes_nothing() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let id = add(&mut store, "fix the label", Some(&paul.name), None);
+    let woken = |store: &Store| store.wake(paul.id).unwrap().task.map(|task| task.id);
+    // The times of what follows lie between the session's start and now: a later one
+    // would count as now.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let at = |ms: i64| now - 50 + ms;
+
+    // A prompt typed during a turn got a turn of its own when the user stopped the
+    // first; word of the stop comes in after word of that turn's start.
+    assert_eq!(
+        store.agent_turn(paul.id, at(20)).unwrap().agent.turn,
+        Turn::Busy
+    );
+    let late = store.agent_cut(paul.id, true, Some(at(10))).unwrap();
+    assert_eq!(late.agent.turn, Turn::Busy);
+    assert_eq!(woken(&store), None);
+
+    // The user stopped a turn right after it began; word of its start comes in last
+    // and must not leave the agent busy with no end to come.
+    let cut = store.agent_cut(paul.id, true, Some(at(30))).unwrap();
+    assert_eq!(cut.agent.turn, Turn::Idle);
+    assert_eq!(
+        store.agent_turn(paul.id, at(25)).unwrap().agent.turn,
+        Turn::Idle
+    );
+    assert_eq!(woken(&store), Some(id));
+
+    // In the order they happened, each counts.
+    assert_eq!(
+        store.agent_turn(paul.id, at(40)).unwrap().agent.turn,
+        Turn::Busy
+    );
+    let cut = store.agent_cut(paul.id, false, Some(at(45))).unwrap();
+    assert_eq!(cut.agent.turn, Turn::Waiting);
+}
+
+#[test]
+fn a_turn_start_from_before_the_last_stop_changes_nothing() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    store.agent_prompt(paul.id).unwrap();
+    assert!(store.agent_stop(paul.id, false).unwrap().task.is_none());
+
+    // The turn was short, and word of its start slow.
+    assert_eq!(
+        store.agent_turn(paul.id, 2_000).unwrap().agent.turn,
+        Turn::Idle
+    );
+    // A time ahead of the server's clock counts as now: the next turn's start.
+    let ahead = store.agent_turn(paul.id, i64::MAX).unwrap();
+    assert_eq!(ahead.agent.turn, Turn::Busy);
+    // And it shuts out nothing that comes after it.
+    let cut = store.agent_cut(paul.id, true, None).unwrap();
+    assert_eq!(cut.agent.turn, Turn::Idle);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use tasket_types::{
     Claim, Client as AgentClient, Complete, CutRequest, Health, Inbox, InboxQuery, NewComment,
     NewProject, NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project,
     ProjectPatch, ProjectQuery, RegisterAgent, ServerInfo, Settings, SettingsPatch, StopOutcome,
-    StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, UploadQuery, Wake,
+    StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TurnRequest, UploadQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -318,6 +318,14 @@ impl Client {
 
     pub async fn agent_prompt(&self, id: AgentId) -> Result<AgentView> {
         reply(self.request(Method::POST, &["agents", &id.to_string(), "prompt"])).await
+    }
+
+    pub async fn agent_turn(&self, id: AgentId, req: &TurnRequest) -> Result<AgentView> {
+        reply(
+            self.request(Method::POST, &["agents", &id.to_string(), "turn"])
+                .json(req),
+        )
+        .await
     }
 
     pub async fn agent_cut(&self, id: AgentId, req: &CutRequest) -> Result<AgentView> {

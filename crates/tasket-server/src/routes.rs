@@ -17,7 +17,7 @@ use tasket_types::{
     Health, Inbox, InboxQuery, MAX_FILE, NewComment, NewProject, NewTask, News, NextRequest,
     PairCode, PairReply, PairRequest, Pairing, PairingId, ProcessQuery, ProcessRef, Project,
     ProjectPatch, ProjectQuery, RegisterAgent, Settings, SettingsPatch, StopOutcome, StopRequest,
-    Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery, Wake,
+    Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery, TurnRequest, Wake,
 };
 
 use crate::attachments;
@@ -56,6 +56,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route("/agents/{id}/stop", post(agent_stop))
         .route("/agents/{id}/prompt", post(agent_prompt))
+        .route("/agents/{id}/turn", post(agent_turn))
         .route("/agents/{id}/cut", post(agent_cut))
         .route("/agents/{id}/wake", get(agent_wake))
         .route("/agents/{id}/news", post(agent_news))
@@ -378,13 +379,24 @@ async fn agent_prompt(
         .map(Json)
 }
 
+async fn agent_turn(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+    Body(req): Body<TurnRequest>,
+) -> Reply<AgentView> {
+    state
+        .run(move |store| store.agent_turn(id, req.at))
+        .await
+        .map(Json)
+}
+
 async fn agent_cut(
     State(state): State<AppState>,
     Segments(id): Segments<AgentId>,
     Body(req): Body<CutRequest>,
 ) -> Reply<AgentView> {
     state
-        .run(move |store| store.agent_cut(id, req.stopped_by_user))
+        .run(move |store| store.agent_cut(id, req.stopped_by_user, req.at))
         .await
         .map(Json)
 }

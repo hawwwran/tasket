@@ -1,6 +1,9 @@
 // Tasket's line: the agent's name and what it is on. Claude Code runs the
 // `statusLine` settings command in the terminal alone, so this module draws the
 // line itself, there and in the desktop app, VS Code and the mobile apps.
+//
+// It also tells Tasket when a turn begins, which no settings hook does for a
+// turn that starts by itself.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -123,7 +126,37 @@ const poll = ($: EngineInterface) => {
   })
 }
 
+// The turn of a prompt typed during the one before it runs no UserPromptSubmit
+// hook, so without this its agent would read as idle while it works. Nobody
+// awaits the call: the turn's first request waits for this hook.
+const tellOfTurn = ($: EngineInterface) => {
+  // Taken before anything is awaited: Tasket orders this against the turn's end,
+  // and a process slow to start must not date the start after it.
+  const at = Date.now()
+  const told = async () => {
+    const stdin = JSON.stringify({ session_id: await $.session.id(), at })
+
+    await $.process.run([TASKET, 'hook', 'turn-start'], {
+      stdin,
+      timeoutMs: 3000,
+    })
+  }
+
+  told().catch((error: unknown) => {
+    $.ui.log(`tasket: ${String(error)}`, { to: 'debug' })
+  })
+}
+
 export const register: Register = on => {
+  on('turn.start', async ($, e, next) => {
+    // A subagent's turns are not the session's.
+    if (e.agentId === undefined) {
+      tellOfTurn($)
+    }
+
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     poll($)
     for (const soon of SOON_MS) {

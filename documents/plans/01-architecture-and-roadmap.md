@@ -1505,21 +1505,47 @@ Done when, on this Zorin machine with the development install removed:
       for each piece.
     - The two hooks change the turn only of an agent whose session runs: one that
       comes in after the session's end, as when a second Ctrl+C quits, changes nothing.
-    - Claude Code does not wait for the Interrupt hook, and it runs the UserPromptSubmit
-      hook of a prompt typed during a turn when the prompt is queued, not when its turn
-      starts. So after an Esc with a prompt queued, the agent reads as idle while that
-      prompt's turn runs, until its Stop. A task queued for it then may be announced by
-      the wake and handed over by the Stop hook both; the agent's `next` after the line
-      finds nothing, or takes the task after it. The same holds, and did before, after
-      a turn that ends by itself with a prompt queued.
-    - The hooks cannot close that (tried on 2026-12-11 with 2.1.345). The queued
-      prompt's UserPromptSubmit carries the `prompt_id` of the turn that runs, so the
-      server can tell it is queued. But the prompt is either taken into that turn at its
-      next tool call, and one Stop ends it all, or it waits and gets a turn of its own,
-      under a new `prompt_id` and with no hook at its start. At the Stop or the
-      Interrupt of the first turn the two look alike, and holding the agent busy for a
-      turn that never comes would leave it busy for good. A hooks module of the plugin
-      sees each turn start (`turn.start`); telling the server from there is not built.
+    - A turn that starts by itself. Claude Code runs the UserPromptSubmit hook of a
+      prompt typed during a turn when the prompt is queued, under the `prompt_id` of the
+      turn that runs. The prompt is then either taken into that turn at its next tool
+      call, and one Stop ends it all, or it waits and gets a turn of its own, under a
+      new `prompt_id` and with no settings hook at its start. At the Stop or the
+      Interrupt of the first turn the two look alike, so no settings hook can tell that
+      a turn follows (tried on 2026-12-11 with 2.1.345). The agent read as idle while
+      that turn ran, and a task queued for it could be announced by the wake and handed
+      over by the Stop hook both.
+    - The plugin's hooks module hears every turn begin (`turn.start`), so it tells the
+      server of each turn of the main loop, a subagent's left out: `tasket hook
+      turn-start`, `POST /agents/{id}/turn`. The agent is busy from then; unlike a
+      prompt, this says nothing of the user having moved on. Nobody awaits the call,
+      as the turn's first request waits for the module's hook.
+    - Claude Code does not wait for the Interrupt hook either, so word of a turn's end
+      may come in after word of the next turn's start, and word of a turn's start after
+      word of its end. Each carries a time: a start the moment the module heard it, a
+      cut the moment its hook process started, as an Interrupt names no time of its
+      own. The server keeps the time of the agent's last turn event (`turn_at`,
+      migration 13; a prompt, a Stop and a session start count with the server's own
+      time, as Claude Code waits for their hooks): word from before it changes
+      nothing. A late start would otherwise leave an idle agent busy with no end to
+      come, and a late cut would show a working one as idle. A time ahead of the
+      server's clock counts as now, and a kept one that is ahead, as after the clock
+      was set back, counts for nothing.
+    - Every turn the module tells of has to end with a Stop, an Interrupt or a
+      StopFailure hook, or its agent stays busy. Tried with 2.1.345: a local command
+      (`/context`, `/cost`) starts no turn; a `!` shell line that the model answers
+      starts one with no UserPromptSubmit hook, which the module now tells of, and it
+      ends with a Stop. Not tried: a turn the model refuses, and a prompt that a
+      UserPromptSubmit hook blocks.
+    - What is left: a cut is dated later than it happened, by as long as its hook
+      process took to start. Where that is longer than the queued prompt's turn took
+      to begin, the cut counts as the later of the two and the agent reads as idle
+      while the turn runs, as before this was built; it is never left busy.
+    - Tried live on 2026-12-11 with a prompt queued: after an Esc the agent read as idle
+      for 9 to 65 ms and then busy until the queued prompt's Stop; after a turn that
+      ended by itself, for 105 ms. The wake looks only once changes have been quiet for
+      200 ms, and printed nothing. With two tasks queued as well, the Stop hook handed
+      each over once. A prompt taken into the running turn left the agent idle at that
+      turn's Stop. A Claude Code that runs no hooks modules behaves as before.
     - Tried live on the dev stack for Esc, with a task queued before it and one after.
       Not tried: a failed request, a denied permission, a rewind, and a Claude Code that
       knows no Interrupt hook, which may ignore the entry in `hooks.json` or refuse it;
