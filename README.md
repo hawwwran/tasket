@@ -20,8 +20,9 @@ start at login, Claude Code, Codex, and the browser extension in Chrome.
 
 ## Picking widgets in your Rust app
 
-Planned (Phase 8 of the plan) and not published yet. Its spike picks widgets in Tasket's
-own dev build but talks to no server; the names below are the spike's and may change.
+Phase 8 of the plan, not published yet: the next Tasket release publishes version 0.1.0.
+`crates/tasket-probe/examples/pick.rs` is a small Iced app with it built in, to try it
+from a checkout of this repository.
 
 What the browser extension does on a web page, `tasket-probe` will do in a Rust desktop
 app: start *Pick element* from Tasket or press Ctrl+Shift+C in your app, click a widget in

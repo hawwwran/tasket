@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+#
+# Puts tasket-probe into hwnhub's Cargo registry (plan, Phase 8 step 4), in a clone of
+# hwnhub whose gh-pages the release pushes afterwards. Nothing leaves the machine here.
+#
+#   scripts/publish-probe --hub DIR --work DIR
+#
+# The crate's version follows its toolkits, not Tasket's, so most releases find it in the
+# registry already. A version not there yet is packaged with `cargo package`, which builds
+# it against this workspace's lock, and handed to the clone's publish-crate.sh, which
+# commits it on gh-pages. A version there already is compared with what would be packaged
+# now: the same files publish nothing, and other files stop the release, as a published
+# version is never replaced and the change would reach no app. Left out of the comparison
+# are .cargo_vcs_info.json, which names the commit packaged from, and Cargo.lock, which an
+# app that takes the crate does not read.
+#
+# One line on stdout says what was done; everything else goes to stderr.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CRATE="tasket-probe"
+HUB=""
+WORK=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --hub) HUB="$(realpath "${2:?}")"; shift 2 ;;
+        --work) WORK="$(realpath -m "${2:?}")"; shift 2 ;;
+        *) sed -n '3,8p' "$0" >&2; exit 2 ;;
+    esac
+done
+if [[ -z "$HUB" || -z "$WORK" ]]; then
+    sed -n '3,8p' "$0" >&2
+    exit 2
+fi
+fail() {
+    echo "publish-probe: $*" >&2
+    exit 1
+}
+[[ -x "$HUB/publish-crate.sh" ]] || fail "$HUB is no hwnhub clone with publish-crate.sh"
+
+version=$(cargo metadata --no-deps --offline --format-version 1 --manifest-path "$ROOT/Cargo.toml" |
+    python3 -I -c '
+import json, sys
+print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == sys.argv[1]))' "$CRATE")
+
+# --locked: the build that checks the package resolves nothing the workspace's lock does
+# not hold already.
+target="$WORK/probe-package"
+cargo package -p "$CRATE" --locked -j 2 --target-dir "$target" \
+    --manifest-path "$ROOT/Cargo.toml" </dev/null >&2 || fail "cargo package failed"
+package="$target/package/$CRATE-$version.crate"
+[[ -f "$package" ]] || fail "cargo package made no $package"
+
+# The release's own publishes are on the local gh-pages; a fresh clone has origin's only.
+ref="refs/heads/gh-pages"
+git -C "$HUB" rev-parse --verify --quiet "$ref" >/dev/null || ref="refs/remotes/origin/gh-pages"
+stored="cargo/crates/$CRATE/$CRATE-$version.crate"
+
+if git -C "$HUB" cat-file -e "$ref:$stored" 2>/dev/null; then
+    git -C "$HUB" show "$ref:$stored" >"$WORK/published-$CRATE.crate"
+    changed=$(python3 -I - "$WORK/published-$CRATE.crate" "$package" <<'PY'
+import sys
+import tarfile
+
+LEFT_OUT = {".cargo_vcs_info.json", "Cargo.lock"}
+
+
+def files(path):
+    with tarfile.open(path, "r:gz") as archive:
+        return {
+            member.name.split("/", 1)[1]: archive.extractfile(member).read()
+            for member in archive.getmembers()
+            if member.isfile() and member.name.split("/", 1)[1] not in LEFT_OUT
+        }
+
+
+published, now = files(sys.argv[1]), files(sys.argv[2])
+print(", ".join(sorted(name for name in published.keys() | now.keys()
+                       if published.get(name) != now.get(name))))
+PY
+    )
+    [[ -z "$changed" ]] || fail "$CRATE changed since $version was published ($changed):" \
+        "give it a new version in crates/$CRATE/Cargo.toml"
+    echo "$CRATE $version is in the registry already, with these files"
+    exit 0
+fi
+
+(cd "$WORK" && "$HUB/publish-crate.sh" --crate "$package" --version "$version" </dev/null >&2) ||
+    fail "publish-crate.sh failed"
+subject=$(git -C "$HUB" log -1 --format=%s refs/heads/gh-pages 2>/dev/null || true)
+[[ "$subject" == "Publish crate $CRATE $version" ]] ||
+    fail "publish-crate.sh made no commit for $CRATE $version on gh-pages"
+echo "$CRATE $version went into the registry"

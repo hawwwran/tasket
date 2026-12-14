@@ -2430,10 +2430,15 @@ that is possible; that stays an option for later.
 - Each Tasket release publishes the crate to a Cargo registry on hwnhub, beside the Flatpak
   and the extension, when its version is not there yet. A sparse registry is static files
   over HTTPS: a `config.json`, an index file per crate with a line per version, and the
-  `.crate` files `cargo package` makes. The release script writes them into the hwnhub
-  clone it already publishes from. The registry has no publish API, so `cargo publish` is
-  not used. GitHub Pages caches for some minutes, so a new version can take that long to
-  show.
+  `.crate` files `cargo package` makes. hwnhub's `publish-crate.sh` writes them, and the
+  release runs it through `scripts/publish-probe` in the hwnhub clone it already publishes
+  from. The registry has no publish API, so `cargo publish` is not used. GitHub Pages
+  caches for some minutes, so a new version can take that long to show.
+- A published version is never replaced: every app's `Cargo.lock` holds the package's
+  checksum. So `scripts/publish-probe` compares a version found in the registry with what
+  it would package now, leaving out `.cargo_vcs_info.json` (the commit packaged from) and
+  `Cargo.lock` (which an app does not read), and stops the release when the files differ:
+  a change to the crate needs a new version in its `Cargo.toml`.
 - The crate's index lines name crates.io's index for its dependencies from there, Iced
   among them, as Cargo requires of a crate in another registry.
 - An app names the registry once, in its `.cargo/config.toml`, where an alias can start
