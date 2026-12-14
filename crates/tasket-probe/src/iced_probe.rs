@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
@@ -17,6 +17,7 @@ use iced::advanced::text::{self, Renderer as _, Text};
 use iced::advanced::widget::operation::{Focusable, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, overlay};
+use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::window::{self, Screenshot};
 use iced::{
@@ -26,6 +27,7 @@ use iced::{
 
 use crate::capture::Capture;
 use crate::scene::{Builder, Kind, Rect, Scene};
+use crate::servers::{Found, Search};
 
 const TOOLKIT: &str = "iced 0.14";
 /// The colour of the extension's picker.
@@ -34,6 +36,9 @@ const LABEL_SIZE: f32 = 11.0;
 /// Kept around the widget in the cropped screenshot, in logical pixels, as the extension
 /// keeps 32 CSS pixels.
 const MARGIN: f32 = 32.0;
+/// How often the servers folder is read. It holds a file or two, and inotify would need a
+/// dependency.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// The picker's state, kept in the app's state in a dev build.
 #[derive(Debug, Default)]
@@ -61,6 +66,7 @@ enum Inner {
     Picked(Arc<Capture>),
     Shot(Arc<Capture>, Screenshot),
     Written(Result<PathBuf, String>),
+    Found(Found),
 }
 
 impl Probe {
@@ -113,6 +119,10 @@ impl Probe {
                 }
                 Task::none()
             }
+            Inner::Found(found) => {
+                eprintln!("tasket-probe: {found}");
+                Task::none()
+            }
         }
     }
 
@@ -124,9 +134,9 @@ impl Probe {
         }
     }
 
-    /// Will follow Tasket's servers (Phase 8, step 1); nothing to follow in the spike.
+    /// Looks for Tasket's servers while the app runs, and tells of them when they change.
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::none()
+        Subscription::run(watch).map(|found| Message(Inner::Found(found)))
     }
 
     /// Puts the picker around the app's root element.
@@ -145,6 +155,35 @@ impl Probe {
             mode: self.mode,
         })
     }
+}
+
+/// Looks on a thread of its own, which needs no timer from the app's executor, and sends
+/// what it finds when that changes. The thread ends at its next look once the app has
+/// dropped the subscription.
+fn watch() -> mpsc::Receiver<Found> {
+    let (mut sender, receiver) = mpsc::channel(1);
+    let search = Search::from_env();
+    let spawned = std::thread::Builder::new()
+        .name("tasket-probe".into())
+        .spawn(move || {
+            let mut told = None;
+            while !sender.is_closed() {
+                let found = search.look();
+                if told.as_ref() != Some(&found) {
+                    match sender.try_send(found.clone()) {
+                        Ok(()) => told = Some(found),
+                        Err(err) if err.is_disconnected() => return,
+                        // The app has not taken the last one yet: the next look sends it.
+                        Err(_) => {}
+                    }
+                }
+                std::thread::sleep(LOOK_EVERY);
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("tasket-probe: cannot look for Tasket servers: {err}");
+    }
+    receiver
 }
 
 struct Wrap<'a, M, Theme> {

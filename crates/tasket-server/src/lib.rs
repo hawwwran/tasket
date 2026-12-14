@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use axum::Router;
 use tasket_core::{Store, now};
-use tasket_types::ServerInfo;
 use tasket_types::paths::DataDir;
+use tasket_types::{ServerEntry, ServerInfo};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -94,6 +94,14 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         version: env!("CARGO_PKG_VERSION").to_owned(),
     };
     files::write_server_info(&config.data, &info)?;
+    let entry = ServerEntry {
+        data_dir: std::fs::canonicalize(config.data.path())
+            .unwrap_or_else(|_| config.data.path().to_owned()),
+        port,
+        pid: info.pid,
+        version: info.version.clone(),
+    };
+    let listed = files::list(&entry);
     tracing::info!(port, data = %config.data.path().display(), "Tasket server ready");
 
     let served = axum::serve(listener, router(state))
@@ -105,6 +113,9 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         .await
         .map_err(io_error("serving"));
     files::remove_server_info(&config.data, &info);
+    if let Some(folder) = &listed {
+        files::unlist(folder, &entry);
+    }
     served
 }
 

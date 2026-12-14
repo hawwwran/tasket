@@ -1,5 +1,7 @@
 //! Request and response bodies of the REST API.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -68,6 +70,19 @@ pub struct AppFocus {
 /// `server.json` in the data dir: how clients find the running server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
+    pub port: u16,
+    pub pid: u32,
+    pub version: String,
+}
+
+/// A running server's file in the servers folder (`paths::ServersFolder`), through which
+/// the tasket-probe crate finds every server, whichever data dir it serves. It holds no
+/// token: a client reads that from the data dir. The crate, licensed apart, keeps a copy
+/// of this type; both test against `crates/tasket-probe/src/server-entry.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerEntry {
+    /// Absolute, with no symlink in it.
+    pub data_dir: PathBuf,
     pub port: u16,
     pub pid: u32,
     pub version: String,
@@ -448,6 +463,19 @@ pub struct InboxQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_probe_reads_the_server_entry_as_the_server_writes_it() {
+        let entry = ServerEntry {
+            data_dir: "/home/user/.local/share/tasket".into(),
+            port: 7787,
+            pid: 4242,
+            version: "0.5.0".into(),
+        };
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../tasket-probe/src/server-entry.json")).unwrap();
+        assert_eq!(serde_json::to_value(&entry).unwrap(), sample);
+    }
 
     #[test]
     fn process_list_round_trips() {

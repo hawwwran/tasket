@@ -6,7 +6,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tasket_client::Client;
-use tasket_types::paths::DataDir;
+use tasket_types::ServerEntry;
+use tasket_types::paths::{DataDir, ServersFolder};
 
 #[tokio::test]
 async fn a_launcher_that_ends_at_once_still_starts_the_server() {
@@ -24,12 +25,19 @@ async fn a_launcher_that_ends_at_once_still_starts_the_server() {
         &format!(r#"exec setsid -f "$0" "$@" --port {port} --no-notifications"#),
         env!("CARGO_BIN_EXE_tasket"),
     ]);
+    // A runtime dir of its own, so that apps with tasket-probe do not list this server.
+    let servers = ServersFolder::at(dir.path().join("run/tasket"));
+    launcher.env("XDG_RUNTIME_DIR", dir.path().join("run"));
 
     let client = Client::connect_or_start_with(&data, launcher)
         .await
         .unwrap();
 
     let pid = client.health().await.unwrap().pid;
+    let entry: ServerEntry =
+        serde_json::from_slice(&std::fs::read(servers.entry(port)).unwrap()).unwrap();
+    assert_eq!(entry.pid, pid);
+    assert_eq!(entry.data_dir, std::fs::canonicalize(data.path()).unwrap());
     assert!(
         Command::new("kill")
             .arg(pid.to_string())
@@ -42,4 +50,5 @@ async fn a_launcher_that_ends_at_once_still_starts_the_server() {
         assert!(Instant::now() < deadline, "the server did not stop");
         std::thread::sleep(Duration::from_millis(50));
     }
+    assert!(!servers.entry(port).exists(), "the server left its entry");
 }

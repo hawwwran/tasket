@@ -609,7 +609,28 @@ def check_running(r, a):
         r.warn(f"the dev data dir is served by {shown(proc.exe)}, not a dev build")
     else:
         r.ok(f"dev server pid {proc.pid} on port {a.port}")
+    check_entry(r, a, info)
     return info
+
+
+def check_entry(r, a, info):
+    """The dev server's file in $XDG_RUNTIME_DIR/tasket/, where apps with tasket-probe find
+    it. One started from `scripts/dev claude` has TASKET_DATA_DIR set and looks there for
+    the server of the dev data dir only."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not os.path.isabs(runtime):
+        r.note("XDG_RUNTIME_DIR is not set, so apps with tasket-probe find no server")
+        return
+    entry = load_json(Path(runtime) / "tasket" / f"{info.get('port')}.json")
+    if not isinstance(entry, dict) or entry.get("pid") != info.get("pid"):
+        r.warn(
+            "the dev server is not listed for tasket-probe, as a server built before Phase 8 "
+            "step 1 is not: scripts/dev restart server"
+        )
+    elif not isinstance(entry.get("data_dir"), str) or canon(entry["data_dir"]) != canon(a.data):
+        r.warn(f"the dev server is listed for tasket-probe with the data dir {entry.get('data_dir')}")
+    else:
+        r.ok("the dev server is listed for tasket-probe with the dev data dir")
 
 
 def check_extension(r, a, server):

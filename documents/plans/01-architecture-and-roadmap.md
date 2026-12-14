@@ -11,8 +11,8 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, comes next; its spike was built and tried on
-2026-12-14 (results in section 12). Phase 6, extended
+Phase 8, picking in Rust desktop apps, is under way: its spike and step 1 were built and
+tried on 2026-12-14 (results in section 12). Phase 6, extended
 support, comes after it: the other platforms and browsers, Brave's live test included,
 Codex's live test and its wake through `codex queue`, which is not built yet, and the
 source locations' live test (Phase 5). Facts about Claude Code, Codex and the libraries
@@ -2441,8 +2441,8 @@ that is possible; that stays an option for later.
 - The crate reads the folder, connects to every server listed whose pid is alive and whose
   version knows the crate's calls, and watches the folder for servers that start later. It
   reads each token from the server's data dir, as the CLI and the Claude Code plugin do. A
-  server too old for the crate's calls is skipped; the released 0.1.1 writes no entry, so
-  the crate never finds it.
+  server too old for the crate's calls is skipped; releases up to 0.4.2 write no entry, so
+  the crate never finds them.
 - `TASKET_DATA_DIR`, as for every other client, narrows it to that one server; a call in
   code names one or several. `scripts/dev claude` sets the variable, so an app started
   from that session talks to the dev server only.
@@ -2591,7 +2591,48 @@ Found by the spike, for the steps to come:
   `cargo package` verifies it without features, which compiles none of it, so step 4
   needs a check that builds it with `iced` as an app would.
 
-Open: steps 1 to 6.
+**Step 1**, built and tried on 2026-12-14:
+
+- **The entry.** Once it listens, a server writes `$XDG_RUNTIME_DIR/tasket/<port>.json`
+  (`ServerEntry` in `tasket-types`, its folder `paths::ServersFolder`): its data dir,
+  absolute with no symlink, port, pid and version. It writes the file whole, as it writes
+  `server.json`, and removes it when it stops unless another server has taken the port
+  since. The folder is the user's alone. Without `XDG_RUNTIME_DIR` the server warns and
+  runs on; every other client finds it through the data dir anyway. The installed server
+  is the host's `tasket`, which the Flatpak starts on the host, so the folder is one for
+  every server and the manifest is unchanged.
+- **The crate's copy.** The crate parses the entry with a type of its own.
+  `crates/tasket-probe/src/server-entry.json` is a sample both copies test against: a test
+  in `tasket-types` writes a `ServerEntry` and compares, a test in the crate reads it.
+  Neither crate depends on the other.
+- **Finding them.** The Probe's subscription reads the folder every 2 s, on a thread of
+  its own, as it needs no timer from the app's executor and inotify would need a
+  dependency. It keeps the servers whose pid runs (a killed server leaves its file behind)
+  and tells of them on stderr when they change. `TASKET_DATA_DIR` keeps the one whose data
+  dir is the same folder, compared without symlinks.
+- **`scripts/dev check`** warns when the dev server is not listed, or is listed with
+  another data dir.
+- **Tests.** The CLI's start test gives its server a runtime dir of its own, which keeps
+  test servers out of the user's folder, and checks the entry appears and goes when the
+  server stops. Unit tests on both sides cover a server listed by another, killed
+  servers, files half written or broken, and narrowing by another path to the same data
+  dir.
+- **By hand.** The dev server and a second server of this build on a data dir of its own
+  both listed themselves; the installed 0.4.2 lists itself nowhere. The dev app, which
+  `scripts/dev` starts with `TASKET_DATA_DIR`, told of the dev server only, then that no
+  server ran when the dev server stopped, and of it again within 2 s of its start. The
+  second server's file went when it stopped.
+
+Where it differs from the plan above: the crate reads no token yet and skips no server as
+too old. Both wait for the calls of step 2, the token for use and the version for a
+gate. A dev build carries the version of the release before it, so the gate will need
+something a dev server writes too, such as a number for the crate's calls in the entry.
+A list of data dirs given in code is not built either.
+
+Not tried by hand: an app without `TASKET_DATA_DIR`, which lists every server. The dev
+app cannot run without it, as it would work on the installed data dir; bakkit will.
+
+Open: steps 2 to 6.
 
 ### Phase 6: extended support
 

@@ -12,6 +12,9 @@ const NEW_HOST_TASKET: (&str, &str) = (".tasket.", ".new");
 
 const SQLITE_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
+/// [`ServersFolder`]'s name in the runtime dir; the tasket-probe crate has it too.
+const SERVERS_FOLDER: &str = "tasket";
+
 /// Whether this runs inside a Flatpak sandbox, where Flatpak sets `FLATPAK_ID`.
 pub fn in_flatpak() -> bool {
     std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
@@ -236,6 +239,51 @@ impl DataDir {
                 self.host_tasket(),
             ]
             .contains(&path)
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/tasket`, where each running server lists itself in a file named by its
+/// port, a [`ServerEntry`](crate::ServerEntry), so that a client can find every server,
+/// whichever data dir it serves: the tasket-probe crate does (plan, Phase 8). Tasket's own
+/// clients find their server through the data dir. The server runs on the host even for
+/// the Flatpak, so this is the host's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServersFolder(PathBuf);
+
+impl ServersFolder {
+    /// None without an absolute `XDG_RUNTIME_DIR`: there is no folder of the user's own.
+    pub fn locate() -> Option<Self> {
+        let runtime = PathBuf::from(set_var("XDG_RUNTIME_DIR")?);
+        runtime
+            .is_absolute()
+            .then(|| Self(runtime.join(SERVERS_FOLDER)))
+    }
+
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self(path.into())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Readable by the user only, as the runtime dir is.
+    pub fn create(&self) -> io::Result<()> {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&self.0)
+    }
+
+    pub fn entry(&self, port: u16) -> PathBuf {
+        self.0.join(format!("{port}.json"))
+    }
+
+    /// Where [`entry`](Self::entry) is written first and renamed from. The crate reads
+    /// `*.json` only.
+    pub fn entry_partial(&self, port: u16) -> PathBuf {
+        self.0.join(format!("{port}.json.partial"))
     }
 }
 

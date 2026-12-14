@@ -7,9 +7,10 @@
 //! picking, the widget under the pointer is outlined, Alt+Up and Alt+Down move to its
 //! parent and back, a click picks it and Esc stops.
 //!
-//! This is the spike of Phase 8 (step 0): a pick is written to files in
-//! `$XDG_RUNTIME_DIR/tasket-probe/` for judging what it tells an agent. Talking to Tasket's
-//! servers comes in the next steps.
+//! It looks for Tasket's running servers, which list themselves in `$XDG_RUNTIME_DIR/tasket/`,
+//! and tells of them on stderr; `TASKET_DATA_DIR` narrows them to that data dir's. Talking
+//! to them comes in the next steps of Phase 8: until then, a pick is written to files in
+//! `$XDG_RUNTIME_DIR/tasket-probe/` for judging what it tells an agent.
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
 // a release build would ship the picker.
@@ -25,6 +26,8 @@ mod scene;
 mod capture;
 #[cfg(feature = "iced")]
 mod iced_probe;
+#[cfg(feature = "iced")]
+mod servers;
 
 #[cfg(feature = "iced")]
 pub use iced_probe::{Message, Probe};
