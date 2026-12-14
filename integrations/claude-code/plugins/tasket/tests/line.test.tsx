@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, RenderSurface } from 'claude-code'
+import type { On } from 'claude-code'
 
 const AGENT = JSON.stringify({
   name: 'Dax',
@@ -31,36 +31,13 @@ const STATUS_PROPS = {
   maxRows: 5,
   columns: 80,
 } as const
-const CELL = {
-  plugin: 'tasket',
-  surface: 'desktop',
-  component: 'BesidePrompt',
-  props: {
-    maxColumns: 30,
-    floatRows: 10,
-    floatColumns: 80,
-    isWorking: false,
-    view: {},
-  },
-} as const
+const DESKTOP_BAND = { ...BAND, surface: 'desktop' } as const
 
 // Each hook stands for the engine beneath the plugin; `stdout` is what the
-// `tasket statusline --json` child prints, and `pinned` what was last given to
-// `$.ui.status`.
-const beneath = (
-  on: On,
-  stdout: string,
-  surfaces: readonly RenderSurface[] = ['desktop'],
-) => {
+// `tasket statusline --json` child prints.
+const beneath = (on: On, stdout: string) => {
   const clock = mock.clock(on)
-  const pinned: (string | undefined)[] = []
   const ran: (readonly string[])[] = []
-  on('ui.status', (_, e) => {
-    pinned.push(e.text)
-
-    return { value: undefined }
-  })
-  on('session.surfaces', () => ({ value: surfaces }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abc' }))
   on('process.run', (_, e) => {
@@ -77,11 +54,11 @@ const beneath = (
     }
   })
 
-  return { clock, pinned, ran }
+  return { clock, ran }
 }
 
 test('the terminal row is drawn once, above no one or under another status line', async ($, on) => {
-  const { clock, pinned, ran } = beneath(on, AGENT, ['terminal'])
+  const { clock, ran } = beneath(on, AGENT)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await clock.settle()
 
@@ -112,67 +89,18 @@ test('the terminal row is drawn once, above no one or under another status line'
     await other.unmount()
   }
 
-  // The row has it all: nothing is pinned, no band above the prompt.
-  expect(pinned.every(text => text === undefined)).toBe(true)
+  // The row has it all: no band above the prompt.
   const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await band.find({ type: 'Text', text: /Dax/ })).toBeUndefined()
   await band.unmount()
 })
 
-test('the desktop app greets by name beside the prompt and pins the rest', async ($, on) => {
-  const { clock, pinned } = beneath(on, AGENT)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await clock.settle()
-
-  const cell = await $.ui.mount(CELL)
-  expect((await cell.find({ type: 'Text', text: /Hi/ }))?.text).toBe("Hi, I'm")
-  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
-  await cell.unmount()
-
-  expect(pinned.at(-1)).toBe('working on shop-web · 2 queued')
-
-  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await band.find({ type: 'Text', text: /Dax/ })).toBeUndefined()
-  await band.unmount()
-})
-
-test('a cell too narrow for the greeting is left to the engine', async ($, on) => {
+test('the desktop app, VS Code and the mobile apps hold the whole line above the prompt', async ($, on) => {
   const { clock } = beneath(on, AGENT)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  const cell = await $.ui.mount({
-    ...CELL,
-    props: { ...CELL.props, maxColumns: 8 },
-  })
-  expect(await cell.find({ type: 'Text', text: /Dax/ })).toBeUndefined()
-  await cell.unmount()
-})
-
-test('without an agent the cell says so and nothing is pinned', async ($, on) => {
-  const { clock, pinned } = beneath(on, OFFLINE)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await clock.settle()
-
-  // The words fit a cell of their own width.
-  const cell = await $.ui.mount({
-    ...CELL,
-    props: { ...CELL.props, maxColumns: 'Tasket offline'.length },
-  })
-  expect((await cell.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
-    'Tasket offline',
-  )
-  await cell.unmount()
-
-  expect(pinned.every(text => text === undefined)).toBe(true)
-})
-
-test('VS Code and the mobile apps hold the whole line above the prompt', async ($, on) => {
-  const { clock, pinned } = beneath(on, AGENT, ['mobile'])
-  await $.session.start({ cwd: '/', surface: 'mobile', isInteractive: true })
-  await clock.settle()
-
-  for (const surface of ['vscode', 'mobile'] as const) {
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
     const band = await $.ui.mount({ ...BAND, surface })
 
     expect((await band.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
@@ -181,16 +109,31 @@ test('VS Code and the mobile apps hold the whole line above the prompt', async (
     )
     await band.unmount()
   }
-
-  expect(pinned.every(text => text === undefined)).toBe(true)
 })
 
-test('a terminal beside the desktop app keeps the rest from being pinned', async ($, on) => {
-  const { clock, pinned } = beneath(on, AGENT, ['terminal', 'desktop'])
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+test('without an agent the row says so', async ($, on) => {
+  const { clock } = beneath(on, OFFLINE)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  expect(pinned.every(text => text === undefined)).toBe(true)
+  const band = await $.ui.mount(DESKTOP_BAND)
+  expect((await band.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
+    'Tasket offline',
+  )
+  await band.unmount()
+})
+
+test('a survey keeps the band', async ($, on) => {
+  const { clock } = beneath(on, AGENT)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  const band = await $.ui.mount({
+    ...DESKTOP_BAND,
+    props: { ...BAND.props, hasSurvey: true },
+  })
+  expect(await band.find({ type: 'Text', text: /Dax/ })).toBeUndefined()
+  await band.unmount()
 })
 
 test('output that is no line reads as unavailable', async ($, on) => {
@@ -198,18 +141,16 @@ test('output that is no line reads as unavailable', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  const cell = await $.ui.mount(CELL)
-  expect((await cell.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
+  const band = await $.ui.mount(DESKTOP_BAND)
+  expect((await band.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
     'Tasket unavailable',
   )
-  await cell.unmount()
+  await band.unmount()
 })
 
 test('a line that changes is drawn anew at the next poll', async ($, on) => {
   let stdout = AGENT
   const clock = mock.clock(on)
-  on('ui.status', () => ({ value: undefined }))
-  on('session.surfaces', () => ({ value: ['desktop'] as const }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abc' }))
   on('process.run', () => ({
@@ -224,18 +165,18 @@ test('a line that changes is drawn anew at the next poll', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  const cell = await $.ui.mount(CELL)
-  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
+  const band = await $.ui.mount(DESKTOP_BAND)
+  expect((await band.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
 
   stdout = OFFLINE
   await clock.advance(5000)
   await clock.settle()
-  await cell.redraw()
+  await band.redraw()
 
-  expect((await cell.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
+  expect((await band.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
     'Tasket offline',
   )
-  await cell.unmount()
+  await band.unmount()
 })
 
 test('a slow answer does not replace a newer one', async ($, on) => {
@@ -259,8 +200,6 @@ test('a slow answer does not replace a newer one', async ($, on) => {
     })
   }
   const clock = mock.clock(on)
-  on('ui.status', () => ({ value: undefined }))
-  on('session.surfaces', () => ({ value: ['desktop'] as const }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abc' }))
   on(
@@ -290,16 +229,14 @@ test('a slow answer does not replace a newer one', async ($, on) => {
   })
   await clock.settle()
 
-  const cell = await $.ui.mount(CELL)
-  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
-  await cell.unmount()
+  const band = await $.ui.mount(DESKTOP_BAND)
+  expect((await band.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
+  await band.unmount()
 })
 
 test('an agent registered a moment after the start is named within a second', async ($, on) => {
   let stdout = JSON.stringify({ name: null, detail: '' })
   const clock = mock.clock(on)
-  on('ui.status', () => ({ value: undefined }))
-  on('session.surfaces', () => ({ value: ['desktop'] as const }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'abc' }))
   on('process.run', () => ({
@@ -314,18 +251,18 @@ test('an agent registered a moment after the start is named within a second', as
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  const cell = await $.ui.mount(CELL)
-  expect((await cell.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
+  const band = await $.ui.mount(DESKTOP_BAND)
+  expect((await band.find({ type: 'Text', text: /Tasket/ }))?.text).toBe(
     'Tasket',
   )
 
   stdout = AGENT
   await clock.advance(1000)
   await clock.settle()
-  await cell.redraw()
+  await band.redraw()
 
-  expect((await cell.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
-  await cell.unmount()
+  expect((await band.find({ type: 'Text', text: /Dax/ }))?.text).toBe('Dax')
+  await band.unmount()
 })
 
 test('Tasket is told of each turn of the session, not of a subagent', async ($, on) => {

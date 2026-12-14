@@ -331,14 +331,19 @@ every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
   same content as the command's. While a `statusLine` entry still runs
   `tasket statusline`, its output (one row that starts with the word `Tasket`) is dropped
   so the row shows once; another tool's status line keeps its rows above.
-- **Desktop app:** the cell beside the message box (`BesidePrompt`) reads
-  `Hi, I'm <name>`, or `Tasket offline` without an agent, and what follows the name is
-  pinned with `$.ui.status`, which the app shows in the footer row under the message box
-  with the plugin's name before it. A module cannot change that label.
-- **VS Code and the mobile apps** have no such cell: the whole line goes in the row above
-  the prompt (`AbovePrompt`). The pinned text is the session's, not a surface's, so it is
-  set only while a desktop app is attached and no terminal, which has the whole line in
-  its row already.
+- **Desktop app, VS Code and the mobile apps:** the whole line goes in the row above the
+  prompt (`AbovePrompt`).
+- **The desktop app's cell is no longer used.** Until 2026-12-14 the cell beside the
+  message box (`BesidePrompt`) read `Hi, I'm <name>`, and what follows the name was
+  pinned with `$.ui.status`, which the app showed in the footer row under the message
+  box. On that day the user saw neither. A probe module in a desktop session (app
+  19.9903.1, Claude Code 2.1.345, a maximized window with 116 columns of chat) recorded
+  what the app asked for: the cell with `maxColumns` 1 each time, over several minutes,
+  and the row above the prompt, which the app drew. The greeting needs 12 columns, so the
+  module left the cell out, as it does when it does not fit. The line was gone before the
+  app restarted into that version, on 19.9903.0 with 2.1.341; why the room shrank is not
+  known. The row cannot stand in only while the cell does not fit: the cell's hook alone
+  learns the room, and a drawing hook writes no state, so it cannot tell the row's hook.
 - `tasket install` writes the path of `tasket` into the module, as into the command hooks.
   `scripts/dev-check` reads it there too.
 - The SessionStart hook registers the agent a moment after the module starts, so the
@@ -377,10 +382,9 @@ every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
   `settings.json` still had the `statusLine` entry, drew one row, the module's. The dev
   install then took the entry out as its one change, and the next session drew the row
   all the same, in one run with the name in it from the first row drawn, 0.6 s after the
-  start. The desktop layout was seen by the user in the prototype this was ported from;
-  VS Code and the mobile apps are covered by the tests alone.
-- Not checked: a session shown in the desktop app and on a phone at once has the text
-  pinned for both, and the phone may then show it beside the row above its prompt.
+  start. VS Code and the mobile apps are covered by the tests alone.
+- Not checked: Tasket's own row in the desktop app. The probe's row was seen there on
+  2026-12-14, the module's own is covered by the tests alone.
 - Not checked: a Claude Code that knows no hooks modules. The plugin has only run on
   2.1.336 to 2.1.341, which all have them; `claude plugin validate` of 2.1.336 passes the
   plugin. An older one may ignore `modules` in `hooks.json` and `types` in `plugin.json`,

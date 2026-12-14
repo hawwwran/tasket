@@ -54,24 +54,6 @@ const segments = (shown: Line) =>
         tail: shown.detail === '' ? '' : `· ${shown.detail}`,
       }
 
-// The desktop app has a cell beside the message box for the name, so what
-// follows the name is pinned as its status text. `$.ui.status` is the
-// session's, with no surface to ask about: a terminal has the whole line in its
-// status row, VS Code and the mobile apps in the row above the prompt, and
-// pinned there it would be said twice.
-const pin = async ($: EngineInterface) => {
-  const surfaces = await $.session.surfaces()
-  const shown = await read($, line)
-  const hasCellAlone =
-    surfaces.includes('desktop') && !surfaces.includes('terminal')
-
-  $.ui.status(
-    hasCellAlone && shown !== null && shown.name !== null && shown.detail !== ''
-      ? shown.detail
-      : undefined,
-  )
-}
-
 const ask = async ($: EngineInterface): Promise<Line> => {
   try {
     const stdin = JSON.stringify({ session_id: await $.session.id() })
@@ -114,12 +96,9 @@ const refresh = async ($: EngineInterface) => {
   if (shown?.name !== fresh.name || shown.detail !== fresh.detail) {
     await update($, line, () => fresh)
   }
-
-  // Also on an unchanged line: a reload starts with nothing pinned.
-  await pin($)
 }
 
-// Nobody awaits a poll: what it could not write or pin is logged, not thrown.
+// Nobody awaits a poll: what it could not write is logged, not thrown.
 const poll = ($: EngineInterface) => {
   refresh($).catch((error: unknown) => {
     $.ui.log(`tasket: ${String(error)}`, { to: 'debug' })
@@ -195,15 +174,15 @@ export const register: Register = on => {
     )
   })
 
-  // VS Code and the mobile apps have no cell beside the prompt: the whole line
-  // goes in the row above it.
+  // Everywhere but in a terminal the whole line goes in the row above the
+  // prompt. The desktop app has a cell beside its message box too
+  // (`BesidePrompt`), which held the name until the app gave it one column
+  // (seen on 2026-12-14). The row cannot stand in only then: a drawing hook
+  // writes no state, so the cell's hook cannot say that it left the cell out.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const shown = await read($, line)
     const isElsewhere =
-      e.surface === 'terminal' ||
-      e.surface === 'desktop' ||
-      shown === null ||
-      e.props.hasSurvey
+      e.surface === 'terminal' || shown === null || e.props.hasSurvey
 
     if (isElsewhere) {
       return next(e)
@@ -219,34 +198,6 @@ export const register: Register = on => {
         <Text dimColor wrap="truncate-end">
           {tail}
         </Text>
-      </Box>
-    )
-  })
-
-  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
-    const shown = await read($, line)
-
-    if (e.surface === 'terminal' || shown === null) {
-      return next(e)
-    }
-
-    // A cell keeps a steady width, so it holds the name and leaves the rest
-    // to the pinned text, whose label already says Tasket: hence the greeting.
-    const { head, name } = segments(shown)
-    const label = shown.name === null ? head : "Hi, I'm"
-
-    const columns = name === '' ? label.length : label.length + 1 + name.length
-
-    if (e.props.maxColumns < columns) {
-      return next(e)
-    }
-
-    const { Box, Text } = $.ui.resolve(e)
-
-    return (
-      <Box gap={1}>
-        <Text dimColor>{label}</Text>
-        <Text weight="bold">{name}</Text>
       </Box>
     )
   })
