@@ -200,7 +200,7 @@ pub(crate) async fn show(client: &Client, id: TaskId, files: &Path) -> anyhow::R
     if let Some(done_when) = &task.done_when {
         say!("\nDone when: {done_when}");
     }
-    if let Some(capture) = &task.context {
+    if let Some(capture) = task.context.as_ref().and_then(tasket_types::Context::page) {
         // The page wrote these: no escape sequences or line breaks reach the terminal.
         say!(
             "\nPage: {}",

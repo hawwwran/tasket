@@ -5,15 +5,28 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tasket_core::{CoreError, Store};
-use tasket_types::{ApiError, Event};
+use tasket_types::{ApiError, ConnectedApp, Event, NewCapture};
 use tokio::sync::{broadcast, watch};
 
+use crate::apps::Apps;
 use crate::pairing::Pairings;
 
 /// Events a slow stream may fall behind by before it is told to reload.
 const EVENT_BUFFER: usize = 1024;
-/// Focus requests an app's stream may fall behind by; a lagging one still focuses once.
-const FOCUS_BUFFER: usize = 4;
+/// Signals a desktop app's stream may fall behind by. A lagging one gets the apps as they
+/// are then; a focus request or a pick it missed is lost.
+const SIGNAL_BUFFER: usize = 16;
+
+/// What only the desktop app's event stream brings, with no id and never stored.
+#[derive(Debug, Clone)]
+pub(crate) enum AppSignal {
+    /// Bring the window forward: another start of the app asked for it.
+    Focus,
+    /// The apps with tasket-probe that wait for requests, after one came or went.
+    Apps(Vec<ConnectedApp>),
+    /// What the user picked in such an app, to be filed.
+    Picked(Box<NewCapture>),
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -28,9 +41,10 @@ pub struct AppState {
     pub(crate) stopping: watch::Receiver<bool>,
     /// Off unless `serve` turns it on, so tests show nothing on the desktop.
     pub(crate) notifications: bool,
-    /// Asks the desktop app to bring its window forward. Each app's event stream holds
-    /// a receiver, so the receivers tell whether an app runs.
-    pub(crate) app_focus: broadcast::Sender<()>,
+    /// To the desktop app. Each app's event stream holds a receiver, so the receivers tell
+    /// whether an app runs.
+    pub(crate) app_signals: broadcast::Sender<AppSignal>,
+    pub(crate) apps: Arc<Apps>,
 }
 
 impl AppState {
@@ -51,7 +65,8 @@ impl AppState {
             port,
             stopping,
             notifications: false,
-            app_focus: broadcast::channel(FOCUS_BUFFER).0,
+            app_signals: broadcast::channel(SIGNAL_BUFFER).0,
+            apps: Arc::default(),
         })
     }
 

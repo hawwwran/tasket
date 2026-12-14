@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tasket_types::{
     Agent, AgentId, Anchor, Attachment, AutoTake, Change, Claim, CommentId, CommentKind, Complete,
-    Event, Millis, NewComment, NewTask, Place, Point, StopOutcome, Task, TaskDetail, TaskId,
-    TaskKind, TaskPatch, TaskQuery, TaskStatus, Turn, Wake, points,
+    Context, Event, Millis, NewComment, NewTask, Place, Point, StopOutcome, Task, TaskDetail,
+    TaskId, TaskKind, TaskPatch, TaskQuery, TaskStatus, Turn, Wake, points,
 };
 
 use crate::rows::{self, TASK_SELECT};
@@ -51,6 +51,7 @@ impl Store {
             .or(req
                 .context
                 .as_ref()
+                .and_then(Context::page)
                 .map(|capture| capture.page.url.as_str()))
             .map(projects::page_key);
         let (status, kind) = if req.question {
@@ -861,6 +862,7 @@ fn anchor(
         let filed_on = task
             .context
             .as_ref()
+            .and_then(Context::page)
             .map(|capture| capture.page.url.as_str());
         filed_on.or(task.anchor.as_ref().map(|anchor| anchor.page.as_str()))
     });

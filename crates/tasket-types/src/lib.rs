@@ -32,6 +32,8 @@ pub type CommentId = i64;
 pub type EventId = i64;
 pub type PairingId = i64;
 pub type AttachmentId = i64;
+/// An app connected through tasket-probe; the server forgets it when it goes.
+pub type AppId = u64;
 /// Milliseconds since the Unix epoch.
 pub type Millis = i64;
 

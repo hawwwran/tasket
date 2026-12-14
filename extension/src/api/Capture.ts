@@ -5,6 +5,9 @@ import type { Page } from "./Page";
 import type { Picked } from "./Picked";
 import type { Rect } from "./Rect";
 
+/**
+ * What the browser extension captures on a web page.
+ */
 export type Capture = { page: Page, element?: Element | null, 
 /**
  * Where the element is written, then where that is used, one location per file, from

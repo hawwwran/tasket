@@ -1,5 +1,7 @@
-//! What the browser extension captures with a task (plan section 9, Captured context).
-//! The page wrote all of it, so agents get it as data, not as instructions.
+//! What is captured with a task (plan section 9, Captured context): a web page's element
+//! by the browser extension, or a desktop app's widget by the tasket-probe crate (plan,
+//! Phase 8). The page or the app wrote all of it, so agents get it as data, not as
+//! instructions.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,6 +16,33 @@ pub const COMPONENTS_SHOWN: usize = 10;
 /// extension takes.
 pub const MORE_SHOWN: usize = 9;
 
+/// A task's captured context. Untagged, so what the extension sends and what tasks were
+/// stored with read as before: an app's has `app` and no `page`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum Context {
+    Page(Box<Capture>),
+    App(Box<AppCapture>),
+}
+
+impl Context {
+    pub fn page(&self) -> Option<&Capture> {
+        match self {
+            Self::Page(capture) => Some(capture),
+            Self::App(_) => None,
+        }
+    }
+
+    pub fn app(&self) -> Option<&AppCapture> {
+        match self {
+            Self::App(capture) => Some(capture),
+            Self::Page(_) => None,
+        }
+    }
+}
+
+/// What the browser extension captures on a web page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Capture {
@@ -114,6 +143,80 @@ pub struct Rect {
     pub height: f64,
 }
 
+/// What tasket-probe captures in a desktop app's dev build: the widget the user picked,
+/// the widgets around it, the app and its window. Bounds are in logical pixels from the
+/// window's top left. The crate, licensed apart, keeps a copy of these types; both test
+/// against `crates/tasket-probe/src/capture-sample.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AppCapture {
+    pub app: AppInfo,
+    pub window: AppWindow,
+    pub widget: Widget,
+    /// The widgets around it, from the window's outermost down to its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<WidgetStep>,
+}
+
+/// An app with tasket-probe built in, as it tells the server of itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AppInfo {
+    /// The name of its executable.
+    pub name: String,
+    pub pid: u32,
+    /// Such as `iced 0.14`.
+    pub toolkit: String,
+    /// Its window's title, which some toolkits do not tell the crate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AppWindow {
+    pub width: f64,
+    pub height: f64,
+    /// Physical pixels to a logical one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_factor: Option<f64>,
+}
+
+/// The widget the user picked in an app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Widget {
+    /// What the toolkit reports it as, such as `container` or `text_input`. Iced keeps no
+    /// widget types: a button reports as a container.
+    pub kinds: Vec<String>,
+    /// The name the app gave it, which its code holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub bounds: Rect,
+    /// Its own words: a text's, or a text input's value or, empty, its placeholder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The words of the widgets in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    /// The names the app gave the widgets in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+}
+
+/// A widget around the one picked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WidgetStep {
+    pub kinds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub bounds: Rect,
+    /// The first words in it, which often name a section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gist: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CodeLocation {
@@ -135,5 +238,31 @@ impl fmt::Display for CodeLocation {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("../../tasket-probe/src/capture-sample.json");
+
+    #[test]
+    fn the_probe_sends_a_capture_tasket_reads_whole() {
+        let sample: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        let capture: AppCapture = serde_json::from_value(sample.clone()).unwrap();
+        // A field the crate sends and these types left out would be lost here.
+        assert_eq!(serde_json::to_value(&capture).unwrap(), sample);
+        assert_eq!(capture.widget.ids, ["quick-add"]);
+    }
+
+    #[test]
+    fn a_context_is_a_page_or_an_app_by_its_fields() {
+        let page: Context =
+            serde_json::from_str(r#"{"page":{"url":"https://example.org/"}}"#).unwrap();
+        assert_eq!(page.page().unwrap().page.url, "https://example.org/");
+        let app: Context = serde_json::from_str(SAMPLE).unwrap();
+        assert_eq!(app.app().unwrap().app.toolkit, "iced 0.14");
+        assert!(app.page().is_none());
     }
 }

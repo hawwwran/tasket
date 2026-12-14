@@ -13,8 +13,8 @@ use tasket_install::{
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Choice, Client, CodeLocation,
-    Comment, CommentKind, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked, Point,
-    Project, Settings, Source, Task, TaskDetail, TaskStatus, Turn,
+    Comment, CommentKind, Context, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked,
+    Point, Project, Settings, Source, Task, TaskDetail, TaskStatus, Turn,
 };
 
 use crate::app::{App, Message, Pasted, Screen, Shortcut};
@@ -209,7 +209,7 @@ pub(crate) fn detail() -> TaskDetail {
         Some((1, "Paul")),
     );
     task.body = "Remove the **...** in the button.\n\nIt reads *Save...* on the cart page.".into();
-    task.context = Some(Capture {
+    task.context = Some(Context::Page(Box::new(Capture {
         page: Page {
             url: "http://localhost:5173/cart".into(),
             title: Some("Cart".into()),
@@ -238,7 +238,7 @@ pub(crate) fn detail() -> TaskDetail {
             components: Vec::new(),
         }],
         region: None,
-    });
+    })));
     TaskDetail {
         task,
         comments: vec![Comment {

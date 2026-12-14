@@ -446,7 +446,8 @@ class TaskView implements View {
     if (!inForm && task.points?.length) said.append(listed(task.points));
     if (task.done_when) said.append(fact("Done when", task.done_when));
     const anchor = task.anchor;
-    const capture = task.context;
+    // A task filed in a desktop app shows here without where it was picked.
+    const capture = task.context && "page" in task.context ? task.context : null;
     if (capture || anchor) {
       const page = capture?.page.url ?? anchor!.page;
       const element = capture?.element?.selector ?? anchor?.element;

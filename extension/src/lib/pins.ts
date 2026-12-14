@@ -44,7 +44,8 @@ export interface Overlays {
 /** The tasks about elements, as pins; one about a region alone has nowhere to sit. */
 export function pinsOf(tasks: Task[]): Pin[] {
   return tasks.flatMap((task) => {
-    const context = task.context;
+    // A task filed in a desktop app has no element on a page.
+    const context = task.context && "page" in task.context ? task.context : null;
     const selectors = [context?.element, ...(context?.more ?? []).map((more) => more.element)]
       .filter((element) => !!element)
       .map((element) => element.selector);

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, Millis, News, Pick, Point,
-    SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus, UnknownValue,
+    AgentId, AppCapture, AppId, AppInfo, AttachmentId, AutoTake, Client, CommentId, Context,
+    Millis, News, Pick, Point, SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus,
+    UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -86,6 +87,42 @@ pub struct ServerEntry {
     pub port: u16,
     pub pid: u32,
     pub version: String,
+    /// [`PROBE_CALLS`] of the server that wrote it.
+    pub probe: u32,
+}
+
+/// The calls the server answers for tasket-probe (`/apps`), counted up when they change so
+/// that the crate skips a server that does not know them. Not the version: a dev build
+/// carries the version of the release before it.
+pub const PROBE_CALLS: u32 = 1;
+
+/// The longest `GET /apps/{id}/requests` waits for a request before it answers that there
+/// is none. The crate waits longer for the answer, so the server sees the app still there.
+pub const APP_WAIT_SECS: u64 = 25;
+
+/// An app with tasket-probe built in, while it waits for Tasket's requests (`GET /apps`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectedApp {
+    pub id: AppId,
+    pub app: AppInfo,
+}
+
+/// Reply of `GET /apps/{id}/requests`: what Tasket asks of the app, after a wait of up to
+/// [`APP_WAIT_SECS`] when nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRequests {
+    /// Start picking a widget.
+    pub pick: bool,
+}
+
+/// Body of `POST /apps/{id}/captures`, and what the desktop app's event stream brings in
+/// `picked` for the user to file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewCapture {
+    pub capture: AppCapture,
+    /// Uploaded first, such as the screenshot cut to the widget.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentId>,
 }
 
 /// Body of every error answer.
@@ -113,7 +150,7 @@ pub struct NewTask {
     pub project: Option<String>,
     pub source: Source,
     #[serde(default)]
-    pub context: Option<Capture>,
+    pub context: Option<Context>,
     /// Uploads the task takes; none may be on another task.
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
@@ -471,6 +508,7 @@ mod tests {
             port: 7787,
             pid: 4242,
             version: "0.5.0".into(),
+            probe: PROBE_CALLS,
         };
         let sample: serde_json::Value =
             serde_json::from_str(include_str!("../../tasket-probe/src/server-entry.json")).unwrap();

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AttachmentId, AutoTake, Capture, Client, CommentId, CommentKind, Millis, PairingId,
+    AgentId, AttachmentId, AutoTake, Client, CommentId, CommentKind, Context, Millis, PairingId,
     Point, Source, TaskId, TaskKind, TaskStatus, Turn, USER_NAME,
 };
 
@@ -50,8 +50,8 @@ pub struct Task {
     pub position: f64,
     pub created_by: Author,
     pub source: Source,
-    /// What the browser extension captured with the task.
-    pub context: Option<Capture>,
+    /// What the browser extension or tasket-probe captured with the task.
+    pub context: Option<Context>,
     /// The agent's one-line summary when it completed the task. The user's comment on the
     /// done task reopens it and keeps the summary, as the earlier result: see `reopened`.
     pub result: Option<String>,

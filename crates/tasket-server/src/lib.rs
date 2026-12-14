@@ -5,6 +5,7 @@
 //! token (the data dir's, or a paired extension's own) on everything but `/health`,
 //! the page at `/` and `/pair`.
 
+mod apps;
 mod attachments;
 mod extract;
 mod files;
@@ -24,7 +25,7 @@ use std::time::Duration;
 use axum::Router;
 use tasket_core::{Store, now};
 use tasket_types::paths::DataDir;
-use tasket_types::{ServerEntry, ServerInfo};
+use tasket_types::{PROBE_CALLS, ServerEntry, ServerInfo};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -87,6 +88,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     let mut state = AppState::new(store, token, port, stop_rx, config.data.attachments())?;
     state.notifications = config.notifications;
     tokio::spawn(housekeeping(state.clone()));
+    tokio::spawn(apps::sweep(state.clone()));
 
     let info = ServerInfo {
         port,
@@ -100,6 +102,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
         port,
         pid: info.pid,
         version: info.version.clone(),
+        probe: PROBE_CALLS,
     };
     let listed = files::list(&entry);
     tracing::info!(port, data = %config.data.path().display(), "Tasket server ready");

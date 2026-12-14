@@ -1,0 +1,58 @@
+{
+  "app": {
+    "name": "tasket-app",
+    "pid": 4242,
+    "toolkit": "iced 0.14",
+    "title": "Tasket"
+  },
+  "window": {
+    "width": 1240.0,
+    "height": 800.0,
+    "scale_factor": 1.0
+  },
+  "widget": {
+    "kinds": [
+      "container"
+    ],
+    "bounds": {
+      "x": 257.0,
+      "y": 14.0,
+      "width": 963.0,
+      "height": 32.5
+    },
+    "texts": [
+      "New task: what should change?",
+      "\\u{E009}",
+      "Add task"
+    ],
+    "ids": [
+      "quick-add"
+    ]
+  },
+  "path": [
+    {
+      "kinds": [
+        "container"
+      ],
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 1240.0,
+        "height": 800.0
+      },
+      "gist": "Tasket"
+    },
+    {
+      "kinds": [
+        "container"
+      ],
+      "bounds": {
+        "x": 237.0,
+        "y": 0.0,
+        "width": 1003.0,
+        "height": 58.5
+      },
+      "gist": "New task: what should change?"
+    }
+  ]
+}

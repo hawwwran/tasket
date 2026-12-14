@@ -20,13 +20,14 @@ use tasket_types::{
     Task, TaskDetail, TaskId, TaskKind, TaskPatch, TaskQuery, TurnRequest, Wake,
 };
 
+use crate::apps;
 use crate::attachments;
 use crate::extract::{Body, Params, Segments};
 use crate::guard::Caller;
 use crate::notify;
 use crate::pairing::{self, CODE_LIFETIME};
 use crate::secret;
-use crate::state::{AppState, Failure};
+use crate::state::{AppSignal, AppState, Failure};
 use crate::stream;
 
 type Reply<T> = Result<Json<T>, Failure>;
@@ -75,6 +76,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/settings", get(settings).patch(update_settings))
         .route("/events", get(stream::events))
         .route("/app/focus", post(app_focus))
+        .route("/apps", get(apps::list).post(apps::register))
+        .route("/apps/{id}/requests", get(apps::requests))
+        .route("/apps/{id}/pick", post(apps::pick))
+        .route("/apps/{id}/captures", post(apps::capture))
         .fallback(|| async { Failure::not_found("no such route") })
 }
 
@@ -95,7 +100,7 @@ async fn update_settings(
 /// `tasket open` and a second `tasket-app` ask here before they open a window.
 async fn app_focus(State(state): State<AppState>) -> Json<AppFocus> {
     Json(AppFocus {
-        running: state.app_focus.send(()).is_ok(),
+        running: state.app_signals.send(AppSignal::Focus).is_ok(),
     })
 }
 

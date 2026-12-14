@@ -160,6 +160,7 @@ mod tests {
             port: 7790,
             pid,
             version: "0.5.0".into(),
+            probe: tasket_types::PROBE_CALLS,
         }
     }
 

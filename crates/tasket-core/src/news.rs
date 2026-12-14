@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, Transaction, params};
 use tasket_types::{
-    AgentId, Anchor, CommentKind, Inbox, News, Question, Task, TaskBrief, TaskId, TaskKind,
+    AgentId, Anchor, CommentKind, Context, Inbox, News, Question, Task, TaskBrief, TaskId, TaskKind,
 };
 
 use crate::rows::{self, COMMENT_COLUMNS, TASK_SELECT};
@@ -197,13 +197,17 @@ fn questions(conn: &Connection) -> Result<Vec<Question>> {
 
 fn question(conn: &Connection, task: Task) -> Result<Question> {
     // The element the task was filed on, unless the question names another.
-    let filed_on = task.context.as_ref().map(|capture| Anchor {
-        page: capture.page.url.clone(),
-        element: capture
-            .element
-            .as_ref()
-            .map(|element| element.selector.clone()),
-    });
+    let filed_on = task
+        .context
+        .as_ref()
+        .and_then(Context::page)
+        .map(|capture| Anchor {
+            page: capture.page.url.clone(),
+            element: capture
+                .element
+                .as_ref()
+                .map(|element| element.selector.clone()),
+        });
     if task.kind == TaskKind::Question {
         return Ok(Question {
             text: task.body.clone(),

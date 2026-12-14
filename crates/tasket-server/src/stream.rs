@@ -6,8 +6,10 @@
 //! connection resumes with `Last-Event-ID` (or `?after=`); `reload` tells it that
 //! events it missed are gone, so it loads everything again.
 //!
-//! The desktop app follows it with `?app=true`, which also brings it `focus`, with no id
-//! and never stored: another start of the app asks it to bring its window forward.
+//! The desktop app follows it with `?app=true`, which also brings it signals with no id,
+//! never stored: `focus`, when another start of the app asks it to bring its window
+//! forward; `apps`, the apps with tasket-probe, right after `ready` and whenever one comes
+//! or goes; `picked`, what the user picked in one of them.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -24,9 +26,10 @@ use tasket_types::{Event, EventId, PairingId};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::watch;
 
+use crate::apps::Apps;
 use crate::extract::Params;
 use crate::guard::Caller;
-use crate::state::{AppState, Failure};
+use crate::state::{AppSignal, AppState, Failure};
 
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
@@ -62,12 +65,18 @@ pub(crate) async fn events(
         queue.push_back(Out::Ready(last));
     }
     let is_app = resume.app && matches!(caller, Caller::User);
+    // Subscribed before the list is taken, as for the store: an app that registers in
+    // between comes in a later `apps`.
+    let signals = is_app.then(|| state.app_signals.subscribe());
+    if is_app {
+        queue.push_back(Out::Signal(AppSignal::Apps(state.apps.list())));
+    }
     let feed = Feed {
         paired: match caller {
             Caller::Paired(id) => Some(id),
             Caller::Open | Caller::User => None,
         },
-        focus: is_app.then(|| state.app_focus.subscribe()),
+        signals,
         stopping: state.stopping.clone(),
         state,
         live,
@@ -82,7 +91,7 @@ enum Out {
     Ready(EventId),
     Change(Event),
     Reload(EventId),
-    Focus,
+    Signal(AppSignal),
 }
 
 impl Out {
@@ -92,7 +101,14 @@ impl Out {
             Self::Change(event) => (event.change.stream_name(), event.id, json(event)),
             Self::Reload(last) => ("reload", *last, json(&Mark { last: *last })),
             // No id: a client resuming after it must not skip a change.
-            Self::Focus => return sse::Event::default().event("focus").data("{}"),
+            Self::Signal(signal) => {
+                let (name, data) = match signal {
+                    AppSignal::Focus => ("focus", "{}".to_owned()),
+                    AppSignal::Apps(apps) => ("apps", json(apps)),
+                    AppSignal::Picked(picked) => ("picked", json(picked)),
+                };
+                return sse::Event::default().event(name).data(data);
+            }
         };
         sse::Event::default()
             .event(name)
@@ -110,8 +126,8 @@ struct Feed {
     /// The pairing whose extension opened the stream. The guard checks a token only when
     /// a request arrives, so the stream checks before each event it sends.
     paired: Option<PairingId>,
-    /// The app's stream only.
-    focus: Option<broadcast::Receiver<()>>,
+    /// The desktop app's stream only.
+    signals: Option<broadcast::Receiver<AppSignal>>,
     live: broadcast::Receiver<Event>,
     stopping: watch::Receiver<bool>,
     queue: VecDeque<Out>,
@@ -128,7 +144,9 @@ async fn next(mut feed: Feed) -> Option<(Result<sse::Event, Infallible>, Feed)> 
         }
         tokio::select! {
             () = shutdown(&mut feed.stopping) => return None,
-            () = focus_asked(&mut feed.focus) => feed.queue.push_back(Out::Focus),
+            signals = signalled(&mut feed.signals, &feed.state.apps) => {
+                feed.queue.extend(signals.into_iter().map(Out::Signal));
+            }
             received = feed.live.recv() => match received {
                 Ok(event) if event.id <= feed.last => {}
                 Ok(event) => {
@@ -147,15 +165,19 @@ async fn next(mut feed: Feed) -> Option<(Result<sse::Event, Infallible>, Feed)> 
     }
 }
 
-async fn focus_asked(focus: &mut Option<broadcast::Receiver<()>>) {
-    match focus {
-        // Lagged is a focus request too; the sender lives as long as the server.
-        Some(focus) => {
-            if let Err(RecvError::Closed) = focus.recv().await {
-                std::future::pending::<()>().await;
-            }
-        }
-        None => std::future::pending::<()>().await,
+async fn signalled(
+    signals: &mut Option<broadcast::Receiver<AppSignal>>,
+    apps: &Apps,
+) -> Vec<AppSignal> {
+    let Some(signals) = signals else {
+        return std::future::pending().await;
+    };
+    match signals.recv().await {
+        Ok(signal) => vec![signal],
+        // What it missed may hold no focus request; the apps it can have as they are.
+        Err(RecvError::Lagged(_)) => vec![AppSignal::Apps(apps.list())],
+        // The sender lives as long as the server.
+        Err(RecvError::Closed) => std::future::pending().await,
     }
 }
 

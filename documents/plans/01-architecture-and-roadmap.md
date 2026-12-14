@@ -529,7 +529,7 @@ user's reply, newest last.
 
 | Table | Fields |
 |---|---|
-| `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: page and element capture), result summary, created/claimed/finished/updated timestamps, kind (`task`, or `question` for a question of its own), anchor (JSON: the page and element a question of its own is about), seen_comment and handed_comment (the last comment the user has seen, and the last handed to its agent) |
+| `tasks` | id (integer, shown as #14), title, body (markdown, the user's words), done_when (optional acceptance check), status (`queued`, `in_progress`, `blocked`, `done`, `cancelled`), assignee agent, project, position (queue order), created_by (user or agent), source (`app`, `browser`, `cli`, `mcp`), context (JSON: a web page's element capture, or a desktop app's widget capture from tasket-probe, told apart by their fields), result summary, created/claimed/finished/updated timestamps, kind (`task`, or `question` for a question of its own), anchor (JSON: the page and element a question of its own is about), seen_comment and handed_comment (the last comment the user has seen, and the last handed to its agent) |
 | `comments` | id (shown as c31), task, author (user or agent), body, kind (`note`, `question`, `answer`), created, reply_to (an earlier comment of the same task), anchor (JSON: the page and element a question is about, when not the task's own), done (the summary a task was completed with; its kind is `note`), points (JSON: what a question asks the user to decide, Phase 7c) |
 | `attachments` | id, task (none until a task or a comment of it takes the upload), comment (the comment that took it; none for the task's own), name (as its sender gave it, for showing), mime type (an image's as its bytes say; for any other file the type its sender gave), size, width and height (an image's, in pixels), created; the file is `attachments/<task>/<id>-<name>`, and `attachments/new/<id>-<name>` until it is taken |
 | `agents` | id, name, client (`claude-code`, `codex`, `other`), session key, cwd, project, note, auto_take (`named`, `named_and_project`), paused (bool), turn (`busy`, `idle`, `waiting` for the user; set by the hooks, section 6), news_handed (the stops in a row that handed it news), last_seen, created, ended |
@@ -624,6 +624,12 @@ not stored.
 - `GET, POST /projects` (`?url=` gives the project the page belongs to);
   `PATCH /projects/{name}` (its URL prefixes, or a page whose prefix moves to it)
 - `POST /app/focus` (asks a running app to raise its window; see section 10)
+- `POST /apps` (an app with tasket-probe registers: its name, pid, toolkit and window
+  title); `GET /apps`; `GET /apps/{id}/requests` (waits up to 25 s for a request, `pick`
+  so far; an app is listed while it waits, and forgotten when a wait is cut off or a
+  minute after its last); `POST /apps/{id}/pick` (Tasket desktop asks the app to pick);
+  `POST /apps/{id}/captures` (what the user picked, with the screenshot uploaded first,
+  for Tasket desktop to file). The data dir's token only (Phase 8)
 - `GET, PATCH /settings` (the server's settings, `autodelete_days` so far; the data dir's
   token only, as pairings are)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
@@ -632,7 +638,9 @@ not stored.
   added after v0.3.0 goes out under an event name of its own, as `task_deleted` does: a
   client skips an event whose name it does not know, while a `change` of a kind it
   cannot read ends its stream. A client that old keeps a deleted task in its list until
-  it loads again.
+  it loads again. The desktop app's stream (`?app=true`) also brings `focus`, `apps` (the
+  apps with tasket-probe, after `ready` and whenever one comes or goes) and `picked`, with
+  no id and never stored
 
 ### MCP tools
 

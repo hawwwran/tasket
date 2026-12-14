@@ -353,6 +353,7 @@ async fn a_paired_extension_gets_the_token_and_is_answered() {
         (Method::POST, "/pair/codes"),
         (Method::GET, "/pairings"),
         (Method::POST, "/app/focus"),
+        (Method::POST, "/apps"),
         (Method::GET, "/settings"),
         (Method::PATCH, "/settings"),
     ] {
@@ -1084,7 +1085,7 @@ async fn a_second_start_reaches_the_running_app() {
         .unwrap()
         .into_body()
         .into_data_stream();
-    assert!(next_frame(&mut stream).await.contains("event: ready"));
+    frame_with(&mut stream, "event: apps").await;
     assert_eq!(call(&app, focus()).await.1, json!({"running": true}));
     let asked = next_frame(&mut stream).await;
     assert!(asked.contains("event: focus"), "{asked:?}");
@@ -1103,6 +1104,78 @@ async fn next_frame(
         text.push_str(std::str::from_utf8(&chunk).unwrap());
     }
     text
+}
+
+/// The frames up to and with the first that holds `wanted`; frames can come together.
+async fn frame_with(
+    body: &mut (impl futures_util::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
+    wanted: &str,
+) -> String {
+    let mut text = String::new();
+    while !text.contains(wanted) {
+        text.push_str(&next_frame(body).await);
+    }
+    text
+}
+
+#[tokio::test]
+async fn an_app_with_the_probe_is_listed_asked_to_pick_and_heard_from() {
+    let app = app();
+    let mut stream = app
+        .clone()
+        .oneshot(request(Method::GET, "/events?app=true", None))
+        .await
+        .unwrap()
+        .into_body()
+        .into_data_stream();
+    let none = frame_with(&mut stream, "event: apps").await;
+    assert!(none.contains("data: []"), "{none:?}");
+
+    let bakkit = json!({"name": "bakkit", "pid": 7, "toolkit": "iced 0.14"});
+    let (status, registered) =
+        call(&app, request(Method::POST, "/apps", Some(bakkit.clone()))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(registered, json!({"id": 1, "app": bakkit}));
+    let came = frame_with(&mut stream, "event: apps").await;
+    assert!(came.contains("\"bakkit\""), "{came:?}");
+    assert_eq!(
+        call(&app, request(Method::GET, "/apps", None)).await.1,
+        json!([registered])
+    );
+
+    // Asked while the app was not waiting: its next wait answers at once.
+    let (status, _) = call(&app, request(Method::POST, "/apps/1/pick", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let waited = call(&app, request(Method::GET, "/apps/1/requests", None)).await;
+    assert_eq!(waited, (StatusCode::OK, json!({"pick": true})));
+
+    let capture: Value =
+        serde_json::from_str(include_str!("../../tasket-probe/src/capture-sample.json")).unwrap();
+    let sent = json!({"capture": capture, "attachments": []});
+    let (status, taken) = call(&app, request(Method::POST, "/apps/1/captures", Some(sent))).await;
+    assert_eq!((status, taken), (StatusCode::OK, json!({"running": true})));
+    let picked = frame_with(&mut stream, "event: picked").await;
+    assert!(picked.contains("quick-add"), "{picked:?}");
+
+    let (status, unknown) = call(&app, request(Method::GET, "/apps/9/requests", None)).await;
+    assert_eq!(
+        (status, &unknown["code"]),
+        (StatusCode::NOT_FOUND, &json!("unknown_app"))
+    );
+
+    // The app quits while it waits: the wait is dropped and the app forgotten.
+    let mut waiting = app
+        .clone()
+        .oneshot(request(Method::GET, "/apps/1/requests", None));
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(50), &mut waiting).await;
+    assert!(cut.is_err(), "the wait answered with nothing asked");
+    drop(waiting);
+    let gone = frame_with(&mut stream, "event: apps").await;
+    assert!(gone.contains("data: []"), "{gone:?}");
+    assert_eq!(
+        call(&app, request(Method::GET, "/apps", None)).await.1,
+        json!([])
+    );
 }
 
 #[tokio::test]

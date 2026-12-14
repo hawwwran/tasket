@@ -15,8 +15,8 @@ use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
     Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, CommentKind,
-    ImageType, MORE_SHOWN, NewComment, Pick, Point, Task, TaskDetail, TaskId, TaskKind, TaskPatch,
-    TaskStatus, task_folder,
+    Context, ImageType, MORE_SHOWN, NewComment, Pick, Point, Task, TaskDetail, TaskId, TaskKind,
+    TaskPatch, TaskStatus, task_folder,
 };
 
 use crate::app::{Action, Message as AppMessage, Pasted, Shortcut};
@@ -976,6 +976,7 @@ fn standing(task: &Task) -> String {
     if let Some(page) = task
         .context
         .as_ref()
+        .and_then(Context::page)
         .and_then(|capture| capture.page.title.as_ref())
     {
         filed.push_str(&format!(" from {page}"));
@@ -1052,7 +1053,7 @@ fn fact<'a>(t: T, name: &'a str, said: &'a str) -> Element<'a, AppMessage> {
 
 /// The page and element the browser extension captured, a name and a value per line.
 fn captured<'a>(t: T, detail: &'a TaskDetail) -> Option<Column<'a, AppMessage>> {
-    let capture = detail.task.context.as_ref()?;
+    let capture = detail.task.context.as_ref()?.page()?;
     let line = |name: &'a str, value: String, mono: bool| {
         let value = text(value).size(t.size.body).color(t.ink);
         row![
