@@ -11,7 +11,8 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is planned and comes next. Phase 6, extended
+Phase 8, picking in Rust desktop apps, comes next; its spike was built and tried on
+2026-12-14 (results in section 12). Phase 6, extended
 support, comes after it: the other platforms and browsers, Brave's live test included,
 Codex's live test and its wake through `codex queue`, which is not built yet, and the
 source locations' live test (Phase 5). Facts about Claude Code, Codex and the libraries
@@ -2391,9 +2392,9 @@ that is possible; that stays an option for later.
   assertions while a toolkit feature is on: a release build that switches the app's
   feature on by mistake fails instead of shipping the picker, and a release build of this
   workspace, which builds the crate without a toolkit, still works.
-- An Iced app adds four things: a `Probe` in its state, a message variant for it, its
-  subscription, and its `wrap` around the root element in `view`. An egui app calls it
-  once per frame.
+- An Iced app adds five things: a `Probe` in its state, a message variant for it, its arm
+  in `update`, its subscription, and its `wrap` around the root element in `view`. An
+  egui app calls it once per frame.
 
 **Getting it**
 
@@ -2452,9 +2453,9 @@ that is possible; that stays an option for later.
 - The crate registers the app with each server it reaches: its name, window title, pid and
   toolkit. The server forgets the app when its connection ends.
 - *Pick element* in Tasket desktop, beside the app in a list of the connected apps, puts
-  the app into pick mode. So does a key the crate catches in the app; the spike picks one
-  that apps do not use for themselves. Started in the app while several servers are
-  connected, the crate asks which of them, naming each by its data dir.
+  the app into pick mode. So does a key the crate catches in the app: Ctrl+Shift+C, the
+  spike's choice, which inspects an element in Chrome. Started in the app while several
+  servers are connected, the crate asks which of them, naming each by its data dir.
 - In pick mode the crate outlines the widget under the pointer and keeps the app's own
   clicks from it. A click picks the widget; Esc ends the mode.
 - The capture: the widget's text, its path of containers and texts down from the window,
@@ -2519,6 +2520,78 @@ files a task; an agent started with `scripts/dev claude` gets the button's text,
 screenshot and changes the right code. With `TASKET_DATA_DIR` set, bakkit talks to that
 server only. bakkit's release build holds nothing of the crate, and fails to build if the
 feature is switched on.
+
+### Phase 8 results
+
+The spike (step 0) was built and tried on 2026-12-14, in Tasket's own dev app run through
+`scripts/dev`: Iced 0.14.0 with tiny-skia, under XWayland, at a scale factor of 1. The
+user picked a widget by hand twice; nothing else can click in an Iced window, which has no
+accessibility tree.
+
+- **The crate.** `crates/tasket-probe` 0.1.0, MIT OR Apache-2.0 with license files of its
+  own, `publish = false` until step 4. Its feature `iced` brings Iced 0.14.0 with
+  `advanced` only, `png` 0.18.1 (the version `image` already brings into the lock) and
+  serde; without a toolkit feature it compiles to nothing. With `iced` on, a release
+  build stops at the crate's `compile_error!`, as `cargo check --release -p tasket-app
+  --features tasket` showed.
+- **In an app.** Tasket's app takes it behind a feature `tasket`. Under
+  `#[cfg(feature = "tasket")]` it adds the `Probe` to its state and makes it in `boot`, a
+  message variant and its arm in `update`, the subscription, and `wrap` around what `view`
+  returns.
+- **Picking.** Ctrl+Shift+C starts and stops it, Chrome's key for inspecting an element.
+  The crate's widget sees the key before the app's widgets, so a text box with the focus
+  does not get it. The widget under the pointer is outlined in the extension's colour with
+  a label (`container 963×33  New task: what should change?`). Alt+Up and Alt+Down move
+  to the widget around it and back, past those exactly as large; a click picks it, Esc
+  ends. While picking, the app gets no clicks and no keys: `keyboard::listen` hears only
+  what no widget took. The pointer still hovers and the wheel still scrolls.
+- **The widget tree.** At each pointer move while picking, the crate runs the app's
+  widgets through an `Operation` of its own and builds a tree of what they report:
+  containers (Iced's button, row, column, stack and container all report as one),
+  scrollables with how far they scrolled, text inputs, focusables and texts. Inside a
+  scrollable, bounds move by its offset and are clipped to it. The widget picked is the
+  innermost under the pointer; of overlapping layers, the one that leads deepest wins,
+  so a toast layer that fills the window and lets the pointer through does not hide the
+  page.
+- **The capture.** JSON with the app (its executable's name, pid and toolkit), the
+  window's size and scale factor, the widget (kinds, the name the app gave it, bounds, its
+  own words, and the words and names of the widgets in it), and the widgets around it,
+  each with its first words. Widgets nested as large as each other are one step there.
+  A character of an icon font is written as `\u{E009}`, as Tasket's code spells it. The
+  screenshot is `window::screenshot` of the window opened last, with the widget still
+  outlined, and its crop keeps the extension's margin of 32 px. The spike writes them to
+  `$XDG_RUNTIME_DIR/tasket-probe/<pid>-<ms>/`; step 2 sends them to the server instead.
+
+What a capture tells, from a pick of the new-task row in Lanes: the words "New task: what
+should change?" and "Add task", the paperclip as `\u{E009}` and the text box's name
+`quick-add`. Each leads to the code at the first search (`lanes.rs`, `queue.rs`), as an
+element's text does on a web page without the Vite plugin. The path, three steps, says
+where the row sits (the main area, its header) but names nothing there: Iced keeps no
+widget types, and the app named none of those containers. A first pick, before the
+crate joined widgets as large as each other, had eight steps for the same three.
+
+Found by the spike, for the steps to come:
+
+- Iced reports no words for a `pick_list` (the row's "For the backlog" is in the
+  screenshot only), for `rich_text` or for `markdown`, which draws task bodies. Such a
+  widget carries its bounds, its path and the screenshot alone.
+- An empty text input reports its placeholder as its text (`TextInput::text` in
+  iced_widget 0.14.2), and the capture cannot tell the two apart.
+- Iced 0.14 gives no accessor for a widget's `Id`: the crate reads the name out of its
+  `Debug` form and leaves a generated id out.
+- No window title: Iced has no getter for it, so the app has to hand it to the crate
+  (step 2).
+- The window opened last is the one shot. An app with several windows needs the window
+  the pick happened in (step 2).
+- Overlays, such as a menu or a pick list's open list, are not in the tree: the crate
+  wraps the root element, and Iced operates on overlays apart from it.
+- Built alone with `iced`, the crate fails in winit ("platform not supported"): it brings
+  Iced without a windowing backend so that the app chooses one. In this workspace it is
+  linted and tested with `--features tasket-app/tasket`, which builds it as the app does.
+  `cargo package` verifies it without features, which compiles none of it, so step 4
+  needs a check that builds it with `iced` as an app would.
+
+Open: steps 1 to 6.
 
 ### Phase 6: extended support
 
@@ -2601,8 +2674,9 @@ Ideas, not planned yet:
     2026-12-16 the only such release is the yanked 0.2.18 (spike 5). Move to 0.2.19 then.
   - Check the lock files after every resolve. Iced pulls in a large tree (winit, cosmic-text,
     zbus; about 200 crates on Linux even without wgpu), so its lock check matters most.
-- **Rust gate:** `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`. Cargo
-  runs with `-j 2`.
+- **Rust gate:** `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`, and
+  clippy again with `--features tasket-app/tasket`, which builds `tasket-probe` with Iced
+  as an app does (Phase 8 results). Cargo runs with `-j 2`.
 - **Identifiers:** app id `com.hawwwran.tasket`. Git identity set per repo (hawwwran).
 - **Naming:** the employer's name stays out of the repo. The motivating web app is
   described here only by its stack.

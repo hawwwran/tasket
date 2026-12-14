@@ -20,8 +20,13 @@ image.workspace = true
 serde_json.workspace = true
 tasket-client.workspace = true
 tasket-install.workspace = true
+# The picker, so that Tasket's own widgets can be picked in a dev build (plan, Phase 8).
+tasket-probe = { workspace = true, features = ["iced"], optional = true }
 tasket-types = { workspace = true, features = ["paths"] }
 tokio.workspace = true
+
+[features]
+tasket = ["dep:tasket-probe"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

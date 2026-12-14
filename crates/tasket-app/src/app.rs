@@ -57,6 +57,8 @@ pub(crate) struct App {
     /// The new build of an update starts once this app ends, so it ends even when another
     /// start asks for its window.
     leaving: bool,
+    #[cfg(feature = "tasket")]
+    probe: tasket_probe::Probe,
 }
 
 enum Connection {
@@ -179,6 +181,8 @@ pub(crate) enum Message {
     /// Ends the app once the requests under way are through: the new build of an update
     /// waits for it.
     Leave,
+    #[cfg(feature = "tasket")]
+    Probe(tasket_probe::Message),
 }
 
 /// What the views ask of the server. A new task and a comment take the files that wait
@@ -253,6 +257,8 @@ impl App {
             pending: 0,
             closing: false,
             leaving: false,
+            #[cfg(feature = "tasket")]
+            probe: tasket_probe::Probe::new(),
         };
         let check = app.integrations.check();
         let look = app.update.check();
@@ -320,6 +326,8 @@ impl App {
         if self.integrations.code_live() {
             subscriptions.push(iced::time::every(CODE_TICK).map(|_| Message::Tick));
         }
+        #[cfg(feature = "tasket")]
+        subscriptions.push(self.probe.subscription().map(Message::Probe));
         Subscription::batch(subscriptions)
     }
 
@@ -612,6 +620,8 @@ impl App {
                     }
                 }
             }
+            #[cfg(feature = "tasket")]
+            Message::Probe(message) => self.probe.update(message).map(Message::Probe),
         }
     }
 
@@ -901,6 +911,13 @@ impl App {
     }
 
     pub(crate) fn view(&self, _window: window::Id) -> Element<'_, Message> {
+        let content = self.window_view();
+        #[cfg(feature = "tasket")]
+        let content = self.probe.wrap(content, Message::Probe);
+        content
+    }
+
+    fn window_view(&self) -> Element<'_, Message> {
         let t = self.tokens();
         if let Some(removed) = self.integrations.removed_view(t) {
             return paper(t, removed).into();

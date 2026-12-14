@@ -20,14 +20,14 @@ start at login, Claude Code, Codex, and the browser extension in Chrome.
 
 ## Picking widgets in your Rust app
 
-Planned (Phase 8 of the plan), not built or published yet; the names below are the plan's
-and may change while it is built.
+Planned (Phase 8 of the plan) and not published yet. Its spike picks widgets in Tasket's
+own dev build but talks to no server; the names below are the spike's and may change.
 
 What the browser extension does on a web page, `tasket-probe` will do in a Rust desktop
-app: start *Pick element* from Tasket, click a widget in your app's window, and file a task
-with the widget's text, its place in the window and a screenshot. It is for Iced 0.14
-first, then egui. It is licensed MIT OR Apache-2.0, apart from the rest of Tasket, so any
-app can take it.
+app: start *Pick element* from Tasket or press Ctrl+Shift+C in your app, click a widget in
+your app's window, and file a task with the widget's text, its place in the window and a
+screenshot. It is for Iced 0.14 first, then egui. It is licensed MIT OR Apache-2.0, apart
+from the rest of Tasket, so any app can take it.
 
 It goes into dev builds only. Each Tasket release publishes it to a Cargo registry on
 hwnhub; name the registry once, in your app's `.cargo/config.toml`, with an alias for the
@@ -51,12 +51,12 @@ tasket-probe = { version = "0.1", registry = "hwnhub", features = ["iced"], opti
 tasket = ["dep:tasket-probe"]
 ```
 
-In an Iced app it takes four additions, each under the feature:
+In an Iced app it takes five additions, each under the feature:
 
 ```rust
 struct App {
     #[cfg(feature = "tasket")]
-    probe: tasket_probe::Probe,
+    probe: tasket_probe::Probe, // tasket_probe::Probe::new() where the state is made
     // ...
 }
 
@@ -98,11 +98,13 @@ is set up so that it cannot touch the installed one. `scripts/dev help` lists th
 The browser extension and the Vite plugin have their own READMEs:
 [extension](extension/README.md), [integrations/vite-plugin](integrations/vite-plugin/README.md).
 
-Rust code passes `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
-The Claude Code plugin's hooks module, which draws the agent's line, has its tests:
+Rust code passes `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`, and
+clippy again with `--features tasket-app/tasket`, which builds `tasket-probe` with Iced as
+an app does. The Claude Code plugin's hooks module, which draws the agent's line, has its tests:
 `claude plugin test integrations/claude-code/plugins/tasket`, and
 `claude plugin validate` takes the same folder.
 
 ## License
 
-AGPL-3.0-only, apart from `tasket-probe`, which will be MIT OR Apache-2.0.
+AGPL-3.0-only, apart from `tasket-probe`, which is MIT OR Apache-2.0, with its license
+files in `crates/tasket-probe`.

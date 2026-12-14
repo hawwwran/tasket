@@ -3781,6 +3781,7 @@ dependencies = [
  "serde_json",
  "tasket-client",
  "tasket-install",
+ "tasket-probe",
  "tasket-types",
  "tempfile",
  "tokio",
@@ -3854,6 +3855,16 @@ dependencies = [
  "tasket-types",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "tasket-probe"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "png",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
