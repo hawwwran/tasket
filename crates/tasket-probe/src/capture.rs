@@ -22,12 +22,23 @@ pub(crate) struct Capture {
     path: Vec<Step>,
 }
 
+/// The app, as a capture names it and as the crate registers it with a server.
 #[derive(Debug, Clone, Serialize)]
-struct App {
+pub(crate) struct App {
     /// The name of its executable.
     name: String,
     pid: u32,
     toolkit: &'static str,
+}
+
+impl App {
+    pub(crate) fn this(toolkit: &'static str) -> Self {
+        Self {
+            name: executable(),
+            pid: std::process::id(),
+            toolkit,
+        }
+    }
 }
 
 /// In logical pixels, as all bounds are.
@@ -140,11 +151,7 @@ impl Capture {
             join(&mut widget.kinds, &mut widget.id, outer.kinds, outer.id);
         }
         Some(Self {
-            app: App {
-                name: executable(),
-                pid: std::process::id(),
-                toolkit,
-            },
+            app: App::this(toolkit),
             window: Window {
                 width: window.0,
                 height: window.1,
@@ -280,10 +287,14 @@ mod tests {
         assert_eq!(json["window"]["width"], 400.0);
         assert_eq!(capture.label(), "container 80×30  Set up");
 
-        let words = Capture::new(&scene, &path, (400.0, 300.0), "iced 0.14").unwrap();
+        in_sample(&json);
+
+        let mut words = Capture::new(&scene, &path, (400.0, 300.0), "iced 0.14").unwrap();
+        words.set_scale_factor(1.5);
         let json = serde_json::to_value(&words).unwrap();
         assert_eq!(json["widget"]["text"], "Set up");
         assert!(json["widget"].get("texts").is_none());
+        in_sample(&json);
         assert!(Capture::new(&scene, &[], (400.0, 300.0), "iced 0.14").is_none());
     }
 
@@ -334,6 +345,7 @@ mod tests {
         assert_eq!(json["widget"]["id"], "attach");
         assert_eq!(json["widget"]["kinds"], serde_json::json!(["container"]));
         assert_eq!(json["widget"]["texts"], serde_json::json!(["\\u{E009}"]));
+        in_sample(&json);
 
         let row = Capture::new(&scene, &path[..3], (400.0, 300.0), "iced 0.14").unwrap();
         let json = serde_json::to_value(&row).unwrap();
@@ -346,6 +358,40 @@ mod tests {
             json["widget"]["texts"],
             serde_json::json!(["New task", "\\u{E009}"])
         );
+        in_sample(&json);
+    }
+
+    /// Every field of `sent` is in the sample, which a test in Tasket's `tasket-types`
+    /// reads whole: Tasket reads all the crate sends.
+    fn in_sample(sent: &serde_json::Value) {
+        fn fields(value: &serde_json::Value, at: &str, into: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (name, inner) in map {
+                        let at = format!("{at}.{name}");
+                        fields(inner, &at, into);
+                        into.push(at);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        fields(item, &format!("{at}[]"), into);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("capture-sample.json")).unwrap();
+        let (mut known, mut sending) = (Vec::new(), Vec::new());
+        fields(&sample, "", &mut known);
+        fields(sent, "", &mut sending);
+        for field in sending {
+            assert!(
+                known.contains(&field),
+                "{field} is not in capture-sample.json"
+            );
+        }
     }
 
     #[test]

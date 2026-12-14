@@ -7,10 +7,12 @@
 //! picking, the widget under the pointer is outlined, Alt+Up and Alt+Down move to its
 //! parent and back, a click picks it and Esc stops.
 //!
-//! It looks for Tasket's running servers, which list themselves in `$XDG_RUNTIME_DIR/tasket/`,
-//! and tells of them on stderr; `TASKET_DATA_DIR` narrows them to that data dir's. Talking
-//! to them comes in the next steps of Phase 8: until then, a pick is written to files in
-//! `$XDG_RUNTIME_DIR/tasket-probe/` for judging what it tells an agent.
+//! It finds Tasket's running servers, which list themselves in `$XDG_RUNTIME_DIR/tasket/`
+//! (`TASKET_DATA_DIR` narrows them to that data dir's), and registers the app with each,
+//! reading the token from its data dir. A server can then ask the app to pick, and the
+//! pick goes back to it with a screenshot of the widget. A pick started with the key goes
+//! to the one server found; with several, it is written to files in
+//! `$XDG_RUNTIME_DIR/tasket-probe/` until the crate asks which (Phase 8, step 3).
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
 // a release build would ship the picker.
@@ -25,7 +27,11 @@ mod scene;
 #[cfg(feature = "iced")]
 mod capture;
 #[cfg(feature = "iced")]
+mod http;
+#[cfg(feature = "iced")]
 mod iced_probe;
+#[cfg(feature = "iced")]
+mod link;
 #[cfg(feature = "iced")]
 mod servers;
 

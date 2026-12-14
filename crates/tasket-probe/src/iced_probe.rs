@@ -5,11 +5,9 @@
 
 use std::any::Any;
 use std::fmt::Display;
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
@@ -17,7 +15,7 @@ use iced::advanced::text::{self, Renderer as _, Text};
 use iced::advanced::widget::operation::{Focusable, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, overlay};
-use iced::futures::channel::mpsc;
+use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::window::{self, Screenshot};
 use iced::{
@@ -25,9 +23,10 @@ use iced::{
     Subscription, Task, Vector, alignment, mouse,
 };
 
-use crate::capture::Capture;
+use crate::capture::{App, Capture};
+use crate::link::{self, Link, Note, Tell};
 use crate::scene::{Builder, Kind, Rect, Scene};
-use crate::servers::{Found, Search};
+use crate::servers::Search;
 
 const TOOLKIT: &str = "iced 0.14";
 /// The colour of the extension's picker.
@@ -36,14 +35,17 @@ const LABEL_SIZE: f32 = 11.0;
 /// Kept around the widget in the cropped screenshot, in logical pixels, as the extension
 /// keeps 32 CSS pixels.
 const MARGIN: f32 = 32.0;
-/// How often the servers folder is read. It holds a file or two, and inotify would need a
-/// dependency.
-const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// The picker's state, kept in the app's state in a dev build.
 #[derive(Debug, Default)]
 pub struct Probe {
     mode: Mode,
+    /// The servers the app is registered with.
+    links: Vec<Link>,
+    /// Where the pick goes, by its link's serial: the server that asked for it. None for one
+    /// started in the app with several servers, which is written to files until the crate
+    /// asks which (Phase 8, step 3).
+    to: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -64,9 +66,12 @@ enum Inner {
     Toggle,
     Stop,
     Picked(Arc<Capture>),
-    Shot(Arc<Capture>, Screenshot),
+    /// With where it goes, taken when the widget was picked: another server may ask for a
+    /// pick while the screenshot is taken.
+    Shot(Arc<Capture>, Screenshot, Option<u64>),
     Written(Result<PathBuf, String>),
-    Found(Found),
+    Sent(Result<String, String>),
+    Note(Note),
 }
 
 impl Probe {
@@ -81,10 +86,15 @@ impl Probe {
                     Mode::Picking => Mode::Off,
                     Mode::Off | Mode::Shooting(_) => Mode::Picking,
                 };
+                self.to = match self.links.as_slice() {
+                    [only] if self.mode == Mode::Picking => Some(only.serial),
+                    _ => None,
+                };
                 Task::none()
             }
             Inner::Stop => {
                 self.mode = Mode::Off;
+                self.to = None;
                 Task::none()
             }
             Inner::Picked(capture) => {
@@ -93,23 +103,36 @@ impl Probe {
                     Point::new(bounds.x, bounds.y),
                     Size::new(bounds.width, bounds.height),
                 ));
+                let to = self.to.take();
                 // The window opened last: one window is all the spike knows of.
                 window::latest().then(move |window| {
                     let capture = capture.clone();
                     match window {
                         Some(window) => window::screenshot(window)
-                            .map(move |shot| Message(Inner::Shot(capture.clone(), shot))),
+                            .map(move |shot| Message(Inner::Shot(capture.clone(), shot, to))),
                         None => Task::done(Message(Inner::Written(Err(
                             "the app has no window to take a screenshot of".into(),
                         )))),
                     }
                 })
             }
-            Inner::Shot(capture, shot) => {
+            Inner::Shot(capture, shot, to) => {
                 self.shot();
-                Task::perform(write(capture, shot), |written| {
-                    Message(Inner::Written(written))
-                })
+                match self
+                    .links
+                    .iter()
+                    .find(|link| Some(link.serial) == to)
+                    .cloned()
+                {
+                    Some(link) => {
+                        Task::perform(off_thread(move || send(&link, &capture, &shot)), |sent| {
+                            Message(Inner::Sent(sent))
+                        })
+                    }
+                    None => Task::perform(write(capture, shot), |written| {
+                        Message(Inner::Written(written))
+                    }),
+                }
             }
             Inner::Written(written) => {
                 self.shot();
@@ -119,11 +142,38 @@ impl Probe {
                 }
                 Task::none()
             }
-            Inner::Found(found) => {
-                eprintln!("tasket-probe: {found}");
+            Inner::Sent(sent) => {
+                match sent {
+                    Ok(told) => eprintln!("tasket-probe: {told}"),
+                    Err(err) => eprintln!("tasket-probe: the pick was not sent: {err}"),
+                }
                 Task::none()
             }
+            Inner::Note(note) => self.heard(note),
         }
+    }
+
+    fn heard(&mut self, note: Note) -> Task<Message> {
+        match note {
+            Note::Found(found) => eprintln!("tasket-probe: {found}"),
+            Note::Linked(link) => {
+                eprintln!(
+                    "tasket-probe: Tasket at {} can ask this app to pick",
+                    link.data_dir.display()
+                );
+                self.links.retain(|linked| linked.serial != link.serial);
+                self.links.push(link);
+            }
+            Note::Unlinked { serial } => self.links.retain(|link| link.serial != serial),
+            Note::Pick { serial } => {
+                self.mode = Mode::Picking;
+                self.to = Some(serial);
+                // The user turns from Tasket to this window to pick in it.
+                return window::latest()
+                    .then(|window| window.map_or_else(Task::none, window::gain_focus));
+            }
+        }
+        Task::none()
     }
 
     /// Takes the outline down once the screenshot is taken, unless picking started again
@@ -134,9 +184,10 @@ impl Probe {
         }
     }
 
-    /// Looks for Tasket's servers while the app runs, and tells of them when they change.
+    /// Looks for Tasket's servers while the app runs, registers the app with each, and
+    /// passes on what they ask.
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::run(watch).map(|found| Message(Inner::Found(found)))
+        Subscription::run(watch).map(|note| Message(Inner::Note(note)))
     }
 
     /// Puts the picker around the app's root element.
@@ -157,33 +208,42 @@ impl Probe {
     }
 }
 
-/// Looks on a thread of its own, which needs no timer from the app's executor, and sends
-/// what it finds when that changes. The thread ends at its next look once the app has
-/// dropped the subscription.
-fn watch() -> mpsc::Receiver<Found> {
-    let (mut sender, receiver) = mpsc::channel(1);
-    let search = Search::from_env();
+/// Watches on a thread of its own; it ends once the app has dropped the subscription.
+fn watch() -> mpsc::UnboundedReceiver<Note> {
+    let (sender, receiver) = mpsc::unbounded();
     let spawned = std::thread::Builder::new()
         .name("tasket-probe".into())
-        .spawn(move || {
-            let mut told = None;
-            while !sender.is_closed() {
-                let found = search.look();
-                if told.as_ref() != Some(&found) {
-                    match sender.try_send(found.clone()) {
-                        Ok(()) => told = Some(found),
-                        Err(err) if err.is_disconnected() => return,
-                        // The app has not taken the last one yet: the next look sends it.
-                        Err(_) => {}
-                    }
-                }
-                std::thread::sleep(LOOK_EVERY);
-            }
-        });
+        .spawn(move || link::watch(&Search::from_env(), &App::this(TOOLKIT), &Notes(sender)));
     if let Err(err) = spawned {
         eprintln!("tasket-probe: cannot look for Tasket servers: {err}");
     }
     receiver
+}
+
+#[derive(Clone)]
+struct Notes(mpsc::UnboundedSender<Note>);
+
+impl Tell for Notes {
+    fn tell(&self, note: Note) -> bool {
+        self.0.unbounded_send(note).is_ok()
+    }
+
+    fn deaf(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
+/// Runs blocking `work`, such as the crate's HTTP, off the app's executor.
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (done, outcome) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    outcome
+        .await
+        .unwrap_or_else(|_| Err("the thread doing it stopped".into()))
 }
 
 struct Wrap<'a, M, Theme> {
@@ -614,11 +674,11 @@ fn rectangle(rect: Rect) -> Rectangle {
     )
 }
 
-/// The capture as JSON, the window's screenshot and the widget's, cut out with a margin.
-async fn write(capture: Arc<Capture>, shot: Screenshot) -> Result<PathBuf, String> {
-    let mut capture = Capture::clone(&capture);
+/// The capture with the screenshot's scale factor, and the widget cut out of the
+/// screenshot with a margin, as the extension cuts an element.
+fn cut(capture: &Capture, shot: &Screenshot) -> Result<(Capture, Screenshot), String> {
+    let mut capture = capture.clone();
     capture.set_scale_factor(shot.scale_factor);
-    let folder = folder()?;
     let scale = shot.scale_factor;
     let bounds = capture.bounds();
     let edge = |logical: f32, most: u32| ((logical * scale).round().max(0.0) as u32).min(most);
@@ -632,10 +692,24 @@ async fn write(capture: Arc<Capture>, shot: Screenshot) -> Result<PathBuf, Strin
         width: right.saturating_sub(left),
         height: bottom.saturating_sub(top),
     };
-    let cut = shot
+    let widget = shot
         .crop(region)
         .map_err(|err| format!("cutting the widget out of the screenshot: {err}"))?;
-    save_png(&folder.join("widget.png"), &cut)?;
+    Ok((capture, widget))
+}
+
+fn send(link: &Link, capture: &Capture, shot: &Screenshot) -> Result<String, String> {
+    let (capture, widget) = cut(capture, shot)?;
+    let png = encode(&widget).map_err(|err| format!("encoding the screenshot: {err}"))?;
+    let capture = serde_json::to_value(&capture).map_err(|err| err.to_string())?;
+    link.send(&capture, &png)
+}
+
+/// The capture as JSON, the window's screenshot and the widget's.
+async fn write(capture: Arc<Capture>, shot: Screenshot) -> Result<PathBuf, String> {
+    let (capture, widget) = cut(&capture, &shot)?;
+    let folder = folder()?;
+    save_png(&folder.join("widget.png"), &widget)?;
     save_png(&folder.join("window.png"), &shot)?;
     let json = serde_json::to_vec_pretty(&capture).map_err(|err| err.to_string())?;
     let path = folder.join("capture.json");
@@ -665,15 +739,19 @@ fn folder() -> Result<PathBuf, String> {
 
 fn save_png(path: &Path, shot: &Screenshot) -> Result<(), String> {
     let failed = |err: &dyn Display| format!("writing {}: {err}", path.display());
-    let file = File::create(path).map_err(|err| failed(&err))?;
-    let mut encoder = png::Encoder::new(BufWriter::new(file), shot.size.width, shot.size.height);
+    let png = encode(shot).map_err(|err| failed(&err))?;
+    std::fs::write(path, png).map_err(|err| failed(&err))
+}
+
+fn encode(shot: &Screenshot) -> Result<Vec<u8>, png::EncodingError> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, shot.size.width, shot.size.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|err| failed(&err))?;
-    writer
-        .write_image_data(&shot.rgba)
-        .map_err(|err| failed(&err))?;
-    writer.finish().map_err(|err| failed(&err))
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&shot.rgba)?;
+    writer.finish()?;
+    Ok(png)
 }
 
 #[cfg(test)]

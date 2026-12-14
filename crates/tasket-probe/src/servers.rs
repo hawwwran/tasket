@@ -10,6 +10,8 @@ use serde::Deserialize;
 /// Tasket's `paths::ServersFolder`, in the runtime dir.
 const FOLDER: &str = "tasket";
 const DATA_DIR_ENV: &str = "TASKET_DATA_DIR";
+/// Tasket's `PROBE_CALLS`: the version of the calls this crate makes.
+const CALLS: u32 = 1;
 
 /// A copy of Tasket's `ServerEntry`: the crate depends on no crate of Tasket's, which are
 /// licensed apart. Both test against `server-entry.json`.
@@ -19,12 +21,18 @@ struct Entry {
     port: u16,
     pid: u32,
     version: String,
+    /// None from a server of step 1, which answers none of the calls.
+    #[serde(default)]
+    probe: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Server {
     pub(crate) data_dir: PathBuf,
     pub(crate) port: u16,
+    /// What `/health` must answer, so that the token goes to the server listed and not to
+    /// a program that took the port of one that was killed.
+    pub(crate) pid: u32,
     pub(crate) version: String,
 }
 
@@ -43,6 +51,15 @@ pub(crate) enum Found {
         servers: Vec<Server>,
         only: Option<PathBuf>,
     },
+}
+
+impl Found {
+    pub(crate) fn servers(&self) -> &[Server] {
+        match self {
+            Self::NoFolder => &[],
+            Self::Servers { servers, .. } => servers,
+        }
+    }
 }
 
 impl Search {
@@ -71,8 +88,9 @@ impl Search {
     }
 }
 
-/// The servers listed in `folder` whose process still runs, by port: a server that was
-/// killed leaves its file behind. With `only`, the one serving that data dir.
+/// The servers listed in `folder` whose process still runs and that answer this crate's
+/// calls, by port: a server that was killed leaves its file behind. With `only`, the one
+/// serving that data dir.
 fn servers_in(folder: &Path, only: Option<&Path>, running: impl Fn(u32) -> bool) -> Vec<Server> {
     let Ok(files) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -86,7 +104,7 @@ fn servers_in(folder: &Path, only: Option<&Path>, running: impl Fn(u32) -> bool)
             }
             serde_json::from_slice::<Entry>(&std::fs::read(&path).ok()?).ok()
         })
-        .filter(|entry| running(entry.pid))
+        .filter(|entry| entry.probe == CALLS && running(entry.pid))
         .filter(|entry| {
             only.as_ref()
                 .is_none_or(|dir| canonical(&entry.data_dir) == *dir)
@@ -94,6 +112,7 @@ fn servers_in(folder: &Path, only: Option<&Path>, running: impl Fn(u32) -> bool)
         .map(|entry| Server {
             data_dir: entry.data_dir,
             port: entry.port,
+            pid: entry.pid,
             version: entry.version,
         })
         .collect();
@@ -158,11 +177,12 @@ mod tests {
         assert_eq!(entry.port, 7787);
         assert_eq!(entry.pid, 4242);
         assert_eq!(entry.version, "0.5.0");
+        assert_eq!(entry.probe, CALLS);
     }
 
     fn list(folder: &Path, file: &str, data_dir: &Path, port: u16, pid: u32) {
         let entry = serde_json::json!({
-            "data_dir": data_dir, "port": port, "pid": pid, "version": "0.5.0",
+            "data_dir": data_dir, "port": port, "pid": pid, "version": "0.5.0", "probe": CALLS,
         });
         std::fs::write(folder.join(file), entry.to_string()).unwrap();
     }
@@ -182,6 +202,9 @@ mod tests {
         // Still being written.
         list(&folder, "7791.json.partial", &canonical(&dev), 7791, 1);
         std::fs::write(folder.join("7792.json"), "{\"port\": 7").unwrap();
+        // A server of step 1, which knows none of the calls.
+        let old = r#"{"data_dir": "/old", "port": 7793, "pid": 1, "version": "0.4.2"}"#;
+        std::fs::write(folder.join("7793.json"), old).unwrap();
         let running = |pid| pid != 3;
 
         let ports = |only: Option<&Path>| -> Vec<u16> {

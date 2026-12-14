@@ -14,12 +14,14 @@
     "kinds": [
       "container"
     ],
+    "id": "new-task",
     "bounds": {
       "x": 257.0,
       "y": 14.0,
       "width": 963.0,
       "height": 32.5
     },
+    "text": "New task: what should change?",
     "texts": [
       "New task: what should change?",
       "\\u{E009}",
@@ -46,6 +48,7 @@
       "kinds": [
         "container"
       ],
+      "id": "header",
       "bounds": {
         "x": 237.0,
         "y": 0.0,
