@@ -1,7 +1,9 @@
 //! The picker for Iced 0.14. `Probe` lives in the app's state, and `Probe::wrap` puts a
 //! widget around the app's root element. While picking, that widget outlines the widget
 //! under the pointer and keeps the app's own clicks and keys from it; the pointer still
-//! hovers and the wheel still scrolls, so the user can reach what they mean to pick.
+//! hovers and the wheel still scrolls, so the user can reach what they mean to pick. When
+//! the key finds several servers, the same widget first lists them for the user to choose
+//! where the pick goes.
 
 use std::any::Any;
 use std::fmt::Display;
@@ -16,10 +18,11 @@ use iced::advanced::widget::operation::{Focusable, Scrollable, TextInput};
 use iced::advanced::widget::{self, Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, overlay};
 use iced::futures::channel::{mpsc, oneshot};
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::key::{Code, Named, Physical};
+use iced::keyboard::{self, Key};
 use iced::window::{self, Screenshot};
 use iced::{
-    Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size,
+    Border, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Shadow, Size,
     Subscription, Task, Vector, alignment, mouse,
 };
 
@@ -35,6 +38,14 @@ const LABEL_SIZE: f32 = 11.0;
 /// Kept around the widget in the cropped screenshot, in logical pixels, as the extension
 /// keeps 32 CSS pixels.
 const MARGIN: f32 = 32.0;
+/// The list of servers.
+const ASK: &str = "Send the pick to which Tasket?";
+const HOW: &str = "A number or a click chooses; Esc cancels.";
+const LIST_TEXT: f32 = 13.0;
+const ROW_HEIGHT: f32 = 28.0;
+const LIST_PADDING: f32 = 14.0;
+const INK: Color = Color::from_rgb8(0x1b, 0x1f, 0x2a);
+const MUTED: Color = Color::from_rgb8(0x6b, 0x70, 0x7d);
 
 /// The picker's state, kept in the app's state in a dev build.
 #[derive(Debug, Default)]
@@ -42,9 +53,8 @@ pub struct Probe {
     mode: Mode,
     /// The servers the app is registered with.
     links: Vec<Link>,
-    /// Where the pick goes, by its link's serial: the server that asked for it. None for one
-    /// started in the app with several servers, which is written to files until the crate
-    /// asks which (Phase 8, step 3).
+    /// Where the pick goes, by its link's serial: the server that asked for it, or the one
+    /// the user chose. None while no server is linked: the pick is written to files.
     to: Option<u64>,
 }
 
@@ -52,6 +62,8 @@ pub struct Probe {
 enum Mode {
     #[default]
     Off,
+    /// The key found several servers: the user chooses which one the pick goes to.
+    Choosing,
     Picking,
     /// Picked: the widget stays outlined until the screenshot is taken.
     Shooting(Rectangle),
@@ -65,6 +77,8 @@ pub struct Message(Inner);
 enum Inner {
     Toggle,
     Stop,
+    /// The server the user chose from the list, by its link's serial.
+    Chose(u64),
     Picked(Arc<Capture>),
     /// With where it goes, taken when the widget was picked: another server may ask for a
     /// pick while the screenshot is taken.
@@ -82,14 +96,20 @@ impl Probe {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message.0 {
             Inner::Toggle => {
-                self.mode = match self.mode {
-                    Mode::Picking => Mode::Off,
-                    Mode::Off | Mode::Shooting(_) => Mode::Picking,
+                (self.mode, self.to) = match (self.mode, self.links.as_slice()) {
+                    (Mode::Choosing | Mode::Picking, _) => (Mode::Off, None),
+                    (Mode::Off | Mode::Shooting(_), []) => (Mode::Picking, None),
+                    (Mode::Off | Mode::Shooting(_), [only]) => (Mode::Picking, Some(only.serial)),
+                    (Mode::Off | Mode::Shooting(_), _) => (Mode::Choosing, None),
                 };
-                self.to = match self.links.as_slice() {
-                    [only] if self.mode == Mode::Picking => Some(only.serial),
-                    _ => None,
-                };
+                Task::none()
+            }
+            Inner::Chose(serial) => {
+                // A server's own request may have started picking meanwhile.
+                if self.mode == Mode::Choosing {
+                    self.mode = Mode::Picking;
+                    self.to = Some(serial);
+                }
                 Task::none()
             }
             Inner::Stop => {
@@ -164,7 +184,12 @@ impl Probe {
                 self.links.retain(|linked| linked.serial != link.serial);
                 self.links.push(link);
             }
-            Note::Unlinked { serial } => self.links.retain(|link| link.serial != serial),
+            Note::Unlinked { serial } => {
+                self.links.retain(|link| link.serial != serial);
+                if self.mode == Mode::Choosing && self.links.is_empty() {
+                    self.mode = Mode::Off;
+                }
+            }
             Note::Pick { serial } => {
                 self.mode = Mode::Picking;
                 self.to = Some(serial);
@@ -200,12 +225,126 @@ impl Probe {
         M: 'a,
         Theme: 'a,
     {
+        let choices = if self.mode == Mode::Choosing {
+            let servers = self
+                .links
+                .iter()
+                .map(|link| (link.serial, link.port, &*link.data_dir));
+            choices(servers, home().as_deref())
+        } else {
+            Vec::new()
+        };
         Element::new(Wrap {
             content: content.into(),
             on: Box::new(on),
             mode: self.mode,
+            choices,
         })
     }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// A row of the list of servers.
+#[derive(Debug, Clone, PartialEq)]
+struct Choice {
+    /// Its link's.
+    serial: u64,
+    line: String,
+}
+
+/// The servers in port order, so that each keeps its number while the same servers run,
+/// named by their data dirs, from `~` in the home folder. No more than the nine that a
+/// digit key chooses.
+fn choices<'a>(
+    servers: impl IntoIterator<Item = (u64, u16, &'a Path)>,
+    home: Option<&Path>,
+) -> Vec<Choice> {
+    let mut servers: Vec<_> = servers.into_iter().collect();
+    servers.sort_by_key(|&(serial, port, _)| (port, serial));
+    servers
+        .into_iter()
+        .take(9)
+        .enumerate()
+        .map(|(index, (serial, port, data_dir))| {
+            let shown = match home.and_then(|home| data_dir.strip_prefix(home).ok()) {
+                Some(inside) => Path::new("~").join(inside).display().to_string(),
+                None => data_dir.display().to_string(),
+            };
+            Choice {
+                serial,
+                line: format!("{}  {shown}  (port {port})", index + 1),
+            }
+        })
+        .collect()
+}
+
+/// The list of servers in the middle of the window: where its parts are drawn, and so
+/// where a click lands.
+struct List {
+    bounds: Rectangle,
+    ask: Rectangle,
+    rows: Vec<Rectangle>,
+    how: Rectangle,
+}
+
+impl List {
+    fn new(choices: &[Choice], window: Rectangle) -> Self {
+        let longest = choices
+            .iter()
+            .map(|choice| choice.line.chars().count())
+            .chain([ASK.len(), HOW.len()])
+            .max()
+            .unwrap_or_default();
+        // Monospace glyphs are about 0.6 of their size wide; every line is measured so.
+        let wide = longest as f32 * LIST_TEXT * 0.62 + 2.0 * LIST_PADDING;
+        let width = wide.min(window.width - 16.0).max(0.0);
+        let line = (LIST_TEXT * 1.6).round();
+        let height = 2.0 * LIST_PADDING + 2.0 * line + 12.0 + ROW_HEIGHT * choices.len() as f32;
+        let x = window.x + ((window.width - width) / 2.0).max(0.0);
+        let y = window.y + ((window.height - height) / 2.0).max(0.0);
+        let inner = width - 2.0 * LIST_PADDING;
+        let at = |top: f32, tall: f32| {
+            Rectangle::new(Point::new(x + LIST_PADDING, top), Size::new(inner, tall))
+        };
+        let first = y + LIST_PADDING + line + 6.0;
+        Self {
+            bounds: Rectangle::new(Point::new(x, y), Size::new(width, height)),
+            ask: at(y + LIST_PADDING, line),
+            rows: (0..choices.len())
+                .map(|index| at(first + ROW_HEIGHT * index as f32, ROW_HEIGHT))
+                .collect(),
+            how: at(first + ROW_HEIGHT * choices.len() as f32 + 6.0, line),
+        }
+    }
+
+    fn row_at(&self, point: Point) -> Option<usize> {
+        self.rows.iter().position(|row| row.contains(point))
+    }
+}
+
+/// Which row a digit key chooses, from 0. By the key's place: on a Czech layout the
+/// digit row types letters without Shift.
+fn number(key: Physical) -> Option<usize> {
+    const DIGITS: [(Code, Code); 9] = [
+        (Code::Digit1, Code::Numpad1),
+        (Code::Digit2, Code::Numpad2),
+        (Code::Digit3, Code::Numpad3),
+        (Code::Digit4, Code::Numpad4),
+        (Code::Digit5, Code::Numpad5),
+        (Code::Digit6, Code::Numpad6),
+        (Code::Digit7, Code::Numpad7),
+        (Code::Digit8, Code::Numpad8),
+        (Code::Digit9, Code::Numpad9),
+    ];
+    let Physical::Code(code) = key else {
+        return None;
+    };
+    DIGITS
+        .iter()
+        .position(|&(top, pad)| code == top || code == pad)
 }
 
 /// Watches on a thread of its own; it ends once the app has dropped the subscription.
@@ -250,6 +389,8 @@ struct Wrap<'a, M, Theme> {
     content: Element<'a, M, Theme>,
     on: Box<dyn Fn(Message) -> M + 'a>,
     mode: Mode,
+    /// The list of servers, while choosing.
+    choices: Vec<Choice>,
 }
 
 /// The widget's own state, which outlives the view it is built in.
@@ -261,6 +402,8 @@ struct State {
     /// A press held back while picking, whose release is held back too: it comes once
     /// picking has ended, and a widget that acts on release would take it as a click.
     held: bool,
+    /// The row of the list of servers under the pointer.
+    hovered: Option<usize>,
 }
 
 #[derive(PartialEq)]
@@ -370,7 +513,7 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
             shell.capture_event();
             return;
         }
-        let passes = self.mode != Mode::Picking
+        let passes = !matches!(self.mode, Mode::Choosing | Mode::Picking)
             || matches!(
                 event,
                 Event::Window(_)
@@ -391,6 +534,13 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
             );
         }
         let state = tree.state.downcast_mut::<State>();
+        if self.mode == Mode::Choosing {
+            self.choose(state, event, layout.bounds(), cursor, shell);
+            if !passes {
+                shell.capture_event();
+            }
+            return;
+        }
         if self.mode != Mode::Picking {
             *state = State {
                 held: state.held,
@@ -451,8 +601,16 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        if self.mode == Mode::Picking {
-            return mouse::Interaction::Crosshair;
+        match self.mode {
+            Mode::Picking => return mouse::Interaction::Crosshair,
+            Mode::Choosing => {
+                let list = List::new(&self.choices, layout.bounds());
+                return match cursor.position().and_then(|point| list.row_at(point)) {
+                    Some(_) => mouse::Interaction::Pointer,
+                    None => mouse::Interaction::Idle,
+                };
+            }
+            Mode::Off | Mode::Shooting(_) => {}
         }
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
@@ -484,6 +642,19 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
         );
         let state = tree.state.downcast_ref::<State>();
         let (bounds, label) = match (self.mode, &state.target) {
+            (Mode::Choosing, _) => {
+                let list = List::new(&self.choices, layout.bounds());
+                renderer.with_layer(*viewport, |renderer| {
+                    draw_list(
+                        renderer,
+                        &list,
+                        &self.choices,
+                        state.hovered,
+                        layout.bounds(),
+                    );
+                });
+                return;
+            }
             (Mode::Picking, Some(target)) => (target.bounds, Some(target.label.as_str())),
             // The screenshot shows the widget outlined, as the extension's does.
             (Mode::Shooting(bounds), _) => (bounds, None),
@@ -524,6 +695,124 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
             translation,
         )
     }
+}
+
+impl<M, Theme> Wrap<'_, M, Theme> {
+    /// What the user does with the list of servers. A click off the list closes it, as
+    /// Esc does.
+    fn choose(
+        &self,
+        state: &mut State,
+        event: &Event,
+        window: Rectangle,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, M>,
+    ) {
+        let list = List::new(&self.choices, window);
+        let hovered = cursor.position().and_then(|point| list.row_at(point));
+        let chosen = match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Escape),
+                ..
+            }) => Some(None),
+            Event::Keyboard(keyboard::Event::KeyPressed { physical_key, .. }) => {
+                number(*physical_key)
+                    .and_then(|row| self.choices.get(row))
+                    .map(Some)
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                state.held = true;
+                Some(hovered.and_then(|row| self.choices.get(row)))
+            }
+            _ => None,
+        };
+        match chosen {
+            Some(Some(choice)) => shell.publish((self.on)(Message(Inner::Chose(choice.serial)))),
+            Some(None) => shell.publish((self.on)(Message(Inner::Stop))),
+            None => {}
+        }
+        if hovered != state.hovered {
+            state.hovered = hovered;
+            shell.request_redraw();
+        }
+    }
+}
+
+/// Over the window dimmed, as a dialog stands.
+fn draw_list(
+    renderer: &mut Renderer,
+    list: &List,
+    choices: &[Choice],
+    hovered: Option<usize>,
+    window: Rectangle,
+) {
+    renderer.fill_quad(
+        Quad {
+            bounds: window,
+            ..Quad::default()
+        },
+        Color::from_rgba8(0, 0, 0, 0.25),
+    );
+    renderer.fill_quad(
+        Quad {
+            bounds: list.bounds,
+            border: Border {
+                color: ACCENT,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba8(0, 0, 0, 0.3),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+            ..Quad::default()
+        },
+        Color::WHITE,
+    );
+    print(renderer, ASK, Font::DEFAULT, INK, list.ask);
+    for (index, (choice, row)) in choices.iter().zip(&list.rows).enumerate() {
+        if hovered == Some(index) {
+            renderer.fill_quad(
+                Quad {
+                    bounds: *row,
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Border::default()
+                    },
+                    ..Quad::default()
+                },
+                Color { a: 0.12, ..ACCENT },
+            );
+        }
+        let text = Rectangle {
+            x: row.x + 6.0,
+            width: (row.width - 6.0).max(0.0),
+            ..*row
+        };
+        print(renderer, &choice.line, Font::MONOSPACE, INK, text);
+    }
+    print(renderer, HOW, Font::DEFAULT, MUTED, list.how);
+}
+
+/// One line of the list, on the left of `bounds` and cut at its edge.
+fn print(renderer: &mut Renderer, line: &str, font: Font, color: Color, bounds: Rectangle) {
+    renderer.fill_text(
+        Text {
+            content: line.to_owned(),
+            bounds: bounds.size(),
+            size: Pixels(LIST_TEXT),
+            line_height: text::LineHeight::default(),
+            font,
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Center,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        },
+        Point::new(bounds.x, bounds.y + bounds.height / 2.0),
+        color,
+        bounds,
+    );
 }
 
 /// Ctrl+Shift+C, the key that inspects an element in Chrome's developer tools.
@@ -757,6 +1046,118 @@ fn encode(shot: &Screenshot) -> Result<Vec<u8>, png::EncodingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn linked(ports: &[u16]) -> Probe {
+        let mut probe = Probe::new();
+        for (serial, port) in (1..).zip(ports) {
+            let _ = probe.heard(Note::Linked(Link::stand_in(serial, *port, "/data")));
+        }
+        probe
+    }
+
+    fn press(probe: &mut Probe, inner: Inner) {
+        let _ = probe.update(Message(inner));
+    }
+
+    #[test]
+    fn the_key_picks_for_the_one_server_and_asks_which_of_several() {
+        let mut none = linked(&[]);
+        press(&mut none, Inner::Toggle);
+        assert_eq!((none.mode, none.to), (Mode::Picking, None), "to files");
+
+        let mut one = linked(&[7788]);
+        press(&mut one, Inner::Toggle);
+        assert_eq!((one.mode, one.to), (Mode::Picking, Some(1)));
+
+        let mut two = linked(&[7788, 7797]);
+        press(&mut two, Inner::Toggle);
+        assert_eq!((two.mode, two.to), (Mode::Choosing, None));
+        press(&mut two, Inner::Chose(2));
+        assert_eq!((two.mode, two.to), (Mode::Picking, Some(2)));
+        press(&mut two, Inner::Toggle);
+        assert_eq!((two.mode, two.to), (Mode::Off, None));
+
+        press(&mut two, Inner::Toggle);
+        press(&mut two, Inner::Stop);
+        assert_eq!(two.mode, Mode::Off, "Esc");
+        press(&mut two, Inner::Toggle);
+        press(&mut two, Inner::Toggle);
+        assert_eq!(two.mode, Mode::Off, "the key again");
+
+        // The list goes when no server is left to choose.
+        press(&mut two, Inner::Toggle);
+        let _ = two.heard(Note::Unlinked { serial: 1 });
+        assert_eq!(two.mode, Mode::Choosing);
+        let _ = two.heard(Note::Unlinked { serial: 2 });
+        assert_eq!(two.mode, Mode::Off);
+    }
+
+    #[test]
+    fn a_server_that_asks_while_the_list_is_open_gets_the_pick() {
+        let mut probe = linked(&[7788, 7797]);
+        press(&mut probe, Inner::Toggle);
+        let _ = probe.heard(Note::Pick { serial: 2 });
+        press(&mut probe, Inner::Chose(1));
+        assert_eq!((probe.mode, probe.to), (Mode::Picking, Some(2)));
+    }
+
+    #[test]
+    fn servers_are_listed_in_port_order_by_their_data_dirs() {
+        let servers = [
+            (5, 7797, Path::new("/home/me/.tasket-dev/data")),
+            (2, 7788, Path::new("/srv/tasket")),
+        ];
+        assert_eq!(
+            choices(servers, Some(Path::new("/home/me"))),
+            [
+                Choice {
+                    serial: 2,
+                    line: "1  /srv/tasket  (port 7788)".into()
+                },
+                Choice {
+                    serial: 5,
+                    line: "2  ~/.tasket-dev/data  (port 7797)".into()
+                },
+            ]
+        );
+        let many = (0..12).map(|port| (port, 7000 + port as u16, Path::new("/d")));
+        assert_eq!(choices(many, None).len(), 9, "one for each digit key");
+    }
+
+    #[test]
+    fn a_click_chooses_the_row_drawn_under_it() {
+        let rows: Vec<Choice> = choices(
+            [
+                (1, 7788, Path::new("/a")),
+                (2, 7797, Path::new("/b")),
+                (3, 7799, Path::new("/c")),
+            ],
+            None,
+        );
+        let window = Rectangle::new(Point::ORIGIN, Size::new(800.0, 600.0));
+        let list = List::new(&rows, window);
+        for (index, row) in list.rows.iter().enumerate() {
+            assert_eq!(list.row_at(row.center()), Some(index));
+            assert!(list.bounds.contains(row.center()));
+        }
+        assert_eq!(list.row_at(list.ask.center()), None);
+        assert_eq!(list.row_at(list.how.center()), None);
+        assert_eq!(list.row_at(Point::new(5.0, 5.0)), None);
+        assert!(list.how.y >= list.rows[2].y + list.rows[2].height);
+
+        // A window narrower than the list keeps it inside.
+        let narrow = Rectangle::new(Point::new(0.0, 0.0), Size::new(200.0, 150.0));
+        let list = List::new(&rows, narrow);
+        assert!(list.bounds.x >= 0.0 && list.bounds.x + list.bounds.width <= 200.0);
+    }
+
+    #[test]
+    fn digits_choose_by_their_place_on_the_keyboard() {
+        assert_eq!(number(Physical::Code(Code::Digit1)), Some(0));
+        assert_eq!(number(Physical::Code(Code::Numpad9)), Some(8));
+        assert_eq!(number(Physical::Code(Code::Digit0)), None);
+        assert_eq!(number(Physical::Code(Code::KeyA)), None);
+    }
 
     #[test]
     fn only_a_name_the_app_gave_is_kept() {

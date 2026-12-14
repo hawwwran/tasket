@@ -11,8 +11,9 @@
 //! (`TASKET_DATA_DIR` narrows them to that data dir's), and registers the app with each,
 //! reading the token from its data dir. A server can then ask the app to pick, and the
 //! pick goes back to it with a screenshot of the widget. A pick started with the key goes
-//! to the one server found; with several, it is written to files in
-//! `$XDG_RUNTIME_DIR/tasket-probe/` until the crate asks which (Phase 8, step 3).
+//! to the one server found. With several, the key first lists them over the window by
+//! their data dirs, and a number or a click chooses; with none, the pick is written to
+//! files in `$XDG_RUNTIME_DIR/tasket-probe/`.
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
 // a release build would ship the picker.

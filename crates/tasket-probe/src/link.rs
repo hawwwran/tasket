@@ -218,6 +218,20 @@ fn listed(server: &Server) -> Result<(), String> {
     }
 }
 
+/// A link to no server, for tests of the app's side.
+#[cfg(test)]
+impl Link {
+    pub(crate) fn stand_in(serial: u64, port: u16, data_dir: &str) -> Self {
+        Self {
+            serial,
+            port,
+            data_dir: data_dir.into(),
+            id: serial,
+            token: String::new(),
+        }
+    }
+}
+
 impl Link {
     /// Whether the server asks the app to pick; None when it forgot the app.
     fn wait(&self) -> Result<Option<bool>, String> {

@@ -2482,7 +2482,12 @@ that is possible; that stays an option for later.
 - *Pick element* in Tasket desktop, beside the app in a list of the connected apps, puts
   the app into pick mode. So does a key the crate catches in the app: Ctrl+Shift+C, the
   spike's choice, which inspects an element in Chrome. Started in the app while several
-  servers are connected, the crate asks which of them, naming each by its data dir.
+  servers are connected, the crate asks which of them before picking: a list over the
+  dimmed window names each by its data dir and port, numbered in port order so that a
+  server keeps its number while the same servers run. A digit key, by its place on the
+  keyboard as a Czech layout types letters there, or a click chooses; Esc, the key again
+  or a click off the list closes it. With no server connected, the pick is written to
+  files under the runtime dir.
 - In pick mode the crate outlines the widget under the pointer and keeps the app's own
   clicks from it. A click picks the widget; Esc ends the mode.
 - The capture: the widget's text, its path of containers and texts down from the window,
