@@ -11,8 +11,9 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 3 were
-built and tried on 2026-12-14 (results in section 12).
+Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 4 were
+built and tried on 2026-12-14 (results in section 12); the crate is published with the
+next release.
 Phase 6, extended support, comes after it: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -2743,7 +2744,44 @@ example did in step 3.
   crate on Wayland: Tasket's own app runs on X11, the example on Wayland itself, where
   the outline, the list and the screenshot worked.
 
-Open: steps 4 to 6.
+**Step 4**, built on 2026-12-14 and tried without a release:
+
+- **hwnhub's side** was there already: `publish-crate.sh` and `lib/crate.py` in hwnhub's
+  `main`, which check a `.crate` (a name crates.io would take, dependencies from crates.io
+  or the registry itself, a published version never replaced) and write it and its index
+  line under `cargo/` on `gh-pages`. Nothing is published yet: `gh-pages` has no `cargo/`.
+- **Tasket's side.** `scripts/publish-probe`, which the release runs after the extension
+  in the same hwnhub clone, so the crate goes out with the channel's push and a dry run
+  stops before it as before. It packages the crate with `cargo package --locked`: the
+  build that checks the package resolves nothing the workspace's lock lacks (its 364
+  packages were all in it). A version found in the registry is compared with what would
+  be packaged now (section "Getting it" above). The crate's manifest names the
+  repository, as `cargo package` asks.
+- **Tried** in throwaway clones of hwnhub and of Tasket: 0.1.0 went into the registry as a
+  commit on `gh-pages`; a second run found it unchanged and published nothing; a committed
+  change to `src/lib.rs` under 0.1.0 stopped with that file named; 0.1.1 went in beside
+  it. The registry's files, served over HTTP on localhost with `config.json` pointing
+  there, gave the crate to an app made like bakkit: seeded with Tasket's lock, it took
+  only `tasket-probe` from the registry and built with `--locked` on Rust 1.100.0.
+
+Seen while trying it, and left to the user:
+
+- The crate inherits the workspace's exact pins (`iced =0.14.0`, `serde =1.0.229`,
+  `serde_json =1.0.154`, `png =0.18.1`), and an app has to resolve to the same versions.
+  bakkit does today. But crates.io has since yanked serde, serde_core and serde_derive
+  1.0.229, and Cargo picks a yanked version only when a lock holds it already, so a new
+  app could not take the crate. The newer releases are under 14 days old. Either the
+  crate asks for ranges (`serde = "1"`, `iced = "0.14"`) while Tasket's lock stays
+  exact, or each move of a pin needs a new crate version.
+- Also yanked in the workspace's lock, with no RustSec advisory for any of them:
+  pin-project-lite 0.2.18 and owned_ttf_parser 0.25.1.
+- The crate inherits `rust-version = "1.100"`, so an app on an older toolchain cannot
+  build it. bakkit pins 1.100.0 too.
+
+Not done: a release, which publishes 0.1.0, and bakkit taking it from the real registry
+(this phase's "Done when").
+
+Open: steps 5 and 6, a release, and the pins above.
 
 ### Phase 6: extended support
 
