@@ -11,13 +11,13 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is under way: its spike and step 1 were built and
-tried on 2026-12-14 (results in section 12). Phase 6, extended
-support, comes after it: the other platforms and browsers, Brave's live test included,
-Codex's live test and its wake through `codex queue`, which is not built yet, and the
-source locations' live test (Phase 5). Facts about Claude Code, Codex and the libraries
-were checked against their docs and registries on 2026-12-07 and 2026-12-08; the
-sources are linked where a decision depends on them.
+Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 and 2 were
+built on 2026-12-14 (results in section 12); step 2's pick by hand is still to try.
+Phase 6, extended support, comes after it: the other platforms and browsers, Brave's
+live test included, Codex's live test and its wake through `codex queue`, which is not
+built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
+Codex and the libraries were checked against their docs and registries on 2026-12-07 and
+2026-12-08; the sources are linked where a decision depends on them.
 
 ## 1. What Tasket is for
 
@@ -2659,7 +2659,57 @@ A list of data dirs given in code is not built either.
 Not tried by hand: an app without `TASKET_DATA_DIR`, which lists every server. The dev
 app cannot run without it, as it would work on the installed data dir; bakkit will.
 
-Open: steps 2 to 6.
+**Step 2**, built on 2026-12-14 in four commits, and tried that night without a user at
+the screen:
+
+- **Server.** An app registers with `POST /apps` and is listed while it waits on
+  `GET /apps/{id}/requests`, which answers within 25 s. A wait cut off forgets the app at
+  once; one that stops asking goes after a minute. `POST /apps/{id}/pick` wakes the wait
+  with a pick request. `POST /apps/{id}/captures` takes the capture and the ids of its
+  uploads, refuses an upload that is missing (404) or a task's already (409), and sends
+  the capture with the uploads' records on the desktop app's stream as `picked`. The same
+  stream carries `apps`, the list of linked apps. A task's context is a page's capture or
+  an app's, told apart by their fields, so stored tasks and the extension's requests read
+  as before. Server entries carry `probe: 1`, the version of these calls, as a dev build
+  carries the version of the release before it, and the crate skips an entry without it.
+- **The crate.** A thread per server registers the app and waits for its requests. The
+  HTTP is written by hand over std's `TcpStream`, as a client library would bring an
+  async runtime or a dozen crates into every app's dev build. The token is read from the
+  data dir only after `/health` answers with the name and pid the entry listed, since the
+  port of a killed server may be another program's. A pick asked for in Tasket desktop
+  goes back to the server that asked; one started with Ctrl+Shift+C goes to the one server
+  found, and with several it is still written to files until step 3.
+- **Tasket desktop.** While an app is linked, a crosshair button beside the paperclip
+  picks in it; with several apps it is a list, with the pid after a name two of them
+  share. A pick closes an open task, switches the queue to open tasks (Roll call's Done
+  list has no box), and brings the window forward by reopening it, as a focus request
+  does. The box then takes the keyboard, the widget stands above the files as a chip that
+  × takes off, and the screenshot waits among the files. The task filed takes both; one
+  that fails to file gives them back. A task from an app ends its facts line with "in
+  <app>" and shows the app, the widget, its words and names, the widgets around it and its
+  place in the window, where a page's task shows the page.
+- **Agents.** The brief names the app and the widget in place of the page and element
+  (section 6 shows it), and `tasket show` prints a shorter form. Iced keeps no source
+  locations, so the widgets' names and words are what an agent searches the code for.
+- **Tests.** The server's probe test runs the whole exchange, the 404 and the 409
+  included. The crate's tests run its HTTP against a canned server, the health check
+  refusing another program, and a pick sent with its screenshot. View tests cover the
+  button and the list, a pick filling the box in both layouts (Roll call from its Done
+  tab), and the task view of a task from a pick. The brief and `tasket show` have tests
+  of their own.
+- **Tried.** Against the dev server, built with the probe: the dev app registered and was
+  gone from `GET /apps` within 0.2 s of being killed, so the server notices a closed
+  connection at once. A stand-in for an app's probe, a script, registered beside it, got
+  the pick request the desktop's list sends, uploaded its screenshot and sent the
+  capture; the server handed it to the running desktop app. A task filed with that
+  capture read as planned in `tasket show` and through the dev MCP bridge's `task` tool.
+
+Not tried: a pick by hand in a real window, and the desktop's side of it on screen (the
+button, the window coming forward, the chip and the screenshot). The probe picks only
+with a pointer, and nothing else can click in an Iced window. The view tests draw each of
+these, and the trial left a stand-in's pick waiting in the dev app's box.
+
+Open: steps 3 to 6, and the by-hand pick above.
 
 ### Phase 6: extended support
 
