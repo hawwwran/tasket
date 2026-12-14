@@ -8,8 +8,8 @@ use anyhow::{Context, bail};
 use clap::Args;
 use tasket_client::Client;
 use tasket_types::{
-    AgentPatch, AgentQuery, AgentView, Attachment, AttachmentId, AutoTake, CommentKind, InboxQuery,
-    MAX_FILE, MAX_TASK_ATTACHMENTS, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
+    AgentPatch, AgentQuery, AgentView, AppCapture, Attachment, AttachmentId, AutoTake, CommentKind,
+    InboxQuery, MAX_FILE, MAX_TASK_ATTACHMENTS, MORE_SHOWN, Millis, NewComment, NewTask, PairingId,
     ProjectQuery, Source, Task, TaskId, TaskKind, TaskQuery, TaskStatus, Turn, UNKNOWN_TYPE,
     points,
 };
@@ -226,6 +226,12 @@ pub(crate) async fn show(client: &Client, id: TaskId, files: &Path) -> anyhow::R
                 region.x,
                 region.y
             );
+        }
+    }
+    if let Some(capture) = task.context.as_ref().and_then(tasket_types::Context::app) {
+        say!("");
+        for line in picked_in_app(capture) {
+            say!("{line}");
         }
     }
     // A summary filed as a comment stands in the discussion below.
@@ -579,5 +585,54 @@ fn ago(at: Millis) -> String {
         1..=59 => format!("{minutes} min ago"),
         60..=2879 => format!("{} h ago", minutes / 60),
         _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+/// The widget picked in an app that a task was filed from. The app wrote these: no
+/// escape sequences or line breaks reach the terminal.
+fn picked_in_app(capture: &AppCapture) -> Vec<String> {
+    let clean = |text: &str| text.replace(char::is_control, " ");
+    let mut lines = vec![
+        format!(
+            "App: {} ({})",
+            clean(&capture.app.name),
+            clean(&capture.app.toolkit)
+        ),
+        format!("Widget: {}", clean(&capture.widget.to_string())),
+    ];
+    if let Some(words) = &capture.widget.text {
+        lines.push(format!("Reads: {}", clean(words)));
+    }
+    if !capture.path.is_empty() {
+        let around: Vec<String> = capture
+            .path
+            .iter()
+            .rev()
+            .map(|step| clean(&step.to_string()))
+            .collect();
+        lines.push(format!("Inside: {}", around.join(" < ")));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_in_an_app_shows_its_widget_and_what_is_around_it() {
+        let mut capture: AppCapture =
+            serde_json::from_str(include_str!("../../tasket-probe/src/capture-sample.json"))
+                .unwrap();
+        capture.widget.text = Some("New\x1b[31m task".into());
+        assert_eq!(
+            picked_in_app(&capture),
+            [
+                "App: tasket-app (iced 0.14)",
+                "Widget: container \"new-task\"",
+                "Reads: New [31m task",
+                "Inside: container \"header\" < container",
+            ]
+        );
     }
 }
