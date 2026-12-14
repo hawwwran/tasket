@@ -392,6 +392,11 @@ every surface, so the plugin ships `hooks/line.tsx` and draws the line itself:
 - Not covered: sessions open during an upgrade run the earlier plugin, which has no
   module, and lose the line with the entry until they restart or `/reload-plugins`, as
   install says when it is done.
+- Not covered: the desktop app's new-chat screen shows no name. The app starts Claude
+  Code ahead of the first message, but the session starts when that message is sent, and
+  only then does the SessionStart hook register the agent. Seen on 2026-12-11 with
+  2.1.341: the process ran 75 s before the send, the hook at the send. How long after the
+  send the name is drawn was not measured there.
 - Not checked: a fullscreen terminal with another tool's status line of several rows,
   where Claude Code may cut the rows at its limit and Tasket's, drawn last, with them.
 
