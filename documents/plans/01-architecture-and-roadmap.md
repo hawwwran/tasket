@@ -12,7 +12,7 @@ left. Phase 7c, questions with choices, is built the same day and not tried with
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
 Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 and 2 were
-built on 2026-12-14 (results in section 12); step 2's pick by hand is still to try.
+built and tried on 2026-12-14 (results in section 12).
 Phase 6, extended support, comes after it: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -2659,8 +2659,7 @@ A list of data dirs given in code is not built either.
 Not tried by hand: an app without `TASKET_DATA_DIR`, which lists every server. The dev
 app cannot run without it, as it would work on the installed data dir; bakkit will.
 
-**Step 2**, built on 2026-12-14 in four commits, and tried that night without a user at
-the screen:
+**Step 2**, built and tried on 2026-12-14 in four commits:
 
 - **Server.** An app registers with `POST /apps` and is listed while it waits on
   `GET /apps/{id}/requests`, which answers within 25 s. A wait cut off forgets the app at
@@ -2703,13 +2702,12 @@ the screen:
   the pick request the desktop's list sends, uploaded its screenshot and sent the
   capture; the server handed it to the running desktop app. A task filed with that
   capture read as planned in `tasket show` and through the dev MCP bridge's `task` tool.
+- **By hand.** The user picked a widget in the dev app from its own Pick element button
+  and found the desktop's side as planned: the window coming forward, the chip and the
+  screenshot under the box, and the task filed from them. Only the user can do this part,
+  as the probe picks with a pointer and nothing else can click in an Iced window.
 
-Not tried: a pick by hand in a real window, and the desktop's side of it on screen (the
-button, the window coming forward, the chip and the screenshot). The probe picks only
-with a pointer, and nothing else can click in an Iced window. The view tests draw each of
-these, and the trial left a stand-in's pick waiting in the dev app's box.
-
-Open: steps 3 to 6, and the by-hand pick above.
+Open: steps 3 to 6.
 
 ### Phase 6: extended support
 
