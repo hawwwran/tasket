@@ -65,6 +65,7 @@ pub(crate) enum Icon {
     Folder = 0xE007,
     Bin = 0xE008,
     Clip = 0xE009,
+    Pick = 0xE00A,
 }
 
 impl Icon {

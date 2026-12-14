@@ -5,7 +5,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tasket_core::{CoreError, Store};
-use tasket_types::{ApiError, ConnectedApp, Event, NewCapture};
+use tasket_types::{ApiError, AppPick, ConnectedApp, Event};
 use tokio::sync::{broadcast, watch};
 
 use crate::apps::Apps;
@@ -25,7 +25,7 @@ pub(crate) enum AppSignal {
     /// The apps with tasket-probe that wait for requests, after one came or went.
     Apps(Vec<ConnectedApp>),
     /// What the user picked in such an app, to be filed.
-    Picked(Box<NewCapture>),
+    Picked(Box<AppPick>),
 }
 
 #[derive(Clone)]

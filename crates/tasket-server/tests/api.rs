@@ -1120,7 +1120,8 @@ async fn frame_with(
 
 #[tokio::test]
 async fn an_app_with_the_probe_is_listed_asked_to_pick_and_heard_from() {
-    let app = app();
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_at(dir.path().join("attachments"));
     let mut stream = app
         .clone()
         .oneshot(request(Method::GET, "/events?app=true", None))
@@ -1151,11 +1152,27 @@ async fn an_app_with_the_probe_is_listed_asked_to_pick_and_heard_from() {
 
     let capture: Value =
         serde_json::from_str(include_str!("../../tasket-probe/src/capture-sample.json")).unwrap();
-    let sent = json!({"capture": capture, "attachments": []});
-    let (status, taken) = call(&app, request(Method::POST, "/apps/1/captures", Some(sent))).await;
+    let (status, shot) = call(&app, upload_as("?name=widget.png", None, png(963, 33))).await;
+    assert_eq!(status, StatusCode::CREATED, "{shot}");
+    let sent = json!({"capture": capture, "attachments": [shot["id"]]});
+    let captures = "/apps/1/captures";
+    let (status, taken) = call(&app, request(Method::POST, captures, Some(sent))).await;
     assert_eq!((status, taken), (StatusCode::OK, json!({"running": true})));
+    // The upload comes with its record, for the desktop app to show.
     let picked = frame_with(&mut stream, "event: picked").await;
     assert!(picked.contains("quick-add"), "{picked:?}");
+    assert!(picked.contains(r#""name":"widget.png""#), "{picked:?}");
+
+    // An upload that is not there, or that a task took, goes with no pick.
+    let gone = json!({"capture": capture, "attachments": [99]});
+    let (status, _) = call(&app, request(Method::POST, captures, Some(gone))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let task = json!({"body": "Tidy the header", "source": "app", "attachments": [shot["id"]]});
+    let (status, _) = call(&app, request(Method::POST, "/tasks", Some(task))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let again = json!({"capture": capture, "attachments": [shot["id"]]});
+    let (status, _) = call(&app, request(Method::POST, captures, Some(again))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, unknown) = call(&app, request(Method::GET, "/apps/9/requests", None)).await;
     assert_eq!(

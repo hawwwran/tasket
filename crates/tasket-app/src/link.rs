@@ -26,7 +26,7 @@ pub(crate) enum Signal {
 }
 
 /// Follows `GET /events` as the desktop app, which also brings the `focus` requests of
-/// a second start.
+/// a second start, the apps with tasket-probe and what was picked in them.
 pub(crate) fn events(data: &DataDir) -> Subscription<Signal> {
     Subscription::run_with(data.clone(), follow)
 }
@@ -59,7 +59,7 @@ async fn stream_once(
         match &item {
             StreamItem::Ready(last) | StreamItem::Reload(last) => *after = Some(*last),
             StreamItem::Change(event) => *after = Some(event.id),
-            StreamItem::Focus => {}
+            StreamItem::Focus | StreamItem::Apps(_) | StreamItem::Picked(_) => {}
         }
         if out.send(Signal::Item(item)).await.is_err() {
             return Ok(());

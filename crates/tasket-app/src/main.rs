@@ -4,6 +4,7 @@
 
 mod agents;
 mod app;
+mod apps;
 mod attach;
 mod chat;
 mod choices;

@@ -14,9 +14,9 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Task as Command, border};
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId, CommentKind,
-    Context, ImageType, MORE_SHOWN, NewComment, Pick, Point, Task, TaskDetail, TaskId, TaskKind,
-    TaskPatch, TaskStatus, task_folder,
+    AppCapture, Attachment, AttachmentId, Author, COMPONENTS_SHOWN, Change, Comment, CommentId,
+    CommentKind, Context, ImageType, MORE_SHOWN, NewComment, Pick, Point, Task, TaskDetail, TaskId,
+    TaskKind, TaskPatch, TaskStatus, task_folder,
 };
 
 use crate::app::{Action, Message as AppMessage, Pasted, Shortcut};
@@ -35,8 +35,10 @@ use crate::ui::{self, Icon, SPACING, ago, caption, muted};
 const REPLY: &str = "reply";
 /// What the task says after the name of an attachment whose file is not on the disk.
 const NO_FILE: &str = ": its file is not in Tasket's folder";
-/// The width of the names beside what the browser captured.
+/// The width of the names beside what the browser captured or an app picked.
 const CAPTURE_LABELS: f32 = 68.0;
+/// The widgets around one picked in an app that its task shows, innermost first.
+const AROUND_SHOWN: usize = 3;
 
 pub(crate) struct State {
     id: TaskId,
@@ -973,13 +975,14 @@ fn standing(task: &Task) -> String {
     if let Author::Agent { name, .. } = &task.created_by {
         filed.push_str(&format!(" by {name}"));
     }
-    if let Some(page) = task
-        .context
-        .as_ref()
-        .and_then(Context::page)
-        .and_then(|capture| capture.page.title.as_ref())
-    {
-        filed.push_str(&format!(" from {page}"));
+    match task.context.as_ref() {
+        Some(Context::Page(capture)) => {
+            if let Some(page) = &capture.page.title {
+                filed.push_str(&format!(" from {page}"));
+            }
+        }
+        Some(Context::App(capture)) => filed.push_str(&format!(" in {}", capture.app.name)),
+        None => {}
     }
     format!("{whose}, {state}. {filed}.")
 }
@@ -1051,9 +1054,9 @@ fn fact<'a>(t: T, name: &'a str, said: &'a str) -> Element<'a, AppMessage> {
         .into()
 }
 
-/// The page and element the browser extension captured, a name and a value per line.
+/// The page and element the browser extension captured, or the widget picked in an app,
+/// a name and a value per line.
 fn captured<'a>(t: T, detail: &'a TaskDetail) -> Option<Column<'a, AppMessage>> {
-    let capture = detail.task.context.as_ref()?.page()?;
     let line = |name: &'a str, value: String, mono: bool| {
         let value = text(value).size(t.size.body).color(t.ink);
         row![
@@ -1065,6 +1068,10 @@ fn captured<'a>(t: T, detail: &'a TaskDetail) -> Option<Column<'a, AppMessage>> 
             },
         ]
         .align_y(Alignment::Center)
+    };
+    let capture = match detail.task.context.as_ref()? {
+        Context::Page(capture) => capture,
+        Context::App(capture) => return Some(app_lines(capture, line)),
     };
     let mut lines = column![line("Page", capture.page.url.clone(), false)].spacing(3);
     if let Some(element) = &capture.element {
@@ -1091,6 +1098,55 @@ fn captured<'a>(t: T, detail: &'a TaskDetail) -> Option<Column<'a, AppMessage>> 
         lines = lines.push(line("Region", area, false));
     }
     Some(lines)
+}
+
+fn app_lines<'a>(
+    capture: &AppCapture,
+    line: impl Fn(&'a str, String, bool) -> iced::widget::Row<'a, AppMessage>,
+) -> Column<'a, AppMessage> {
+    let mut app = format!("{}, {}", capture.app.name, capture.app.toolkit);
+    if let Some(title) = &capture.app.title {
+        app.push_str(&format!(": {title}"));
+    }
+    let widget = &capture.widget;
+    let mut lines = column![
+        line("App", app, false),
+        line("Widget", widget.to_string(), true)
+    ]
+    .spacing(3);
+    if let Some(words) = widget
+        .text
+        .clone()
+        .or_else(|| (!widget.texts.is_empty()).then(|| widget.texts.join(", ")))
+    {
+        lines = lines.push(line("Reads", words, false));
+    }
+    if !widget.ids.is_empty() {
+        lines = lines.push(line("Holds", widget.ids.join(", "), true));
+    }
+    let around: Vec<String> = capture
+        .path
+        .iter()
+        .rev()
+        .take(AROUND_SHOWN)
+        .map(|step| match &step.gist {
+            Some(gist) => format!("{step} ({gist})"),
+            None => step.to_string(),
+        })
+        .collect();
+    if !around.is_empty() {
+        lines = lines.push(line("In", around.join(" in "), false));
+    }
+    let size = format!(
+        "{:.0}x{:.0} at {:.0},{:.0} in a {:.0}x{:.0} window",
+        widget.bounds.width,
+        widget.bounds.height,
+        widget.bounds.x,
+        widget.bounds.y,
+        capture.window.width,
+        capture.window.height
+    );
+    lines.push(line("Place", size, false))
 }
 
 fn open_link(uri: &markdown::Uri) {

@@ -1,6 +1,7 @@
 //! What a box takes beside its words (plan, Phase 7b): files chosen with the paperclip,
-//! dropped on the window or pasted, and a pasted picture. They wait in a line under the
-//! box, each with a button that takes it off again, and are uploaded when the box is sent.
+//! dropped on the window or pasted, a pasted picture, and the screenshot of a widget picked
+//! in an app (Phase 8). They wait in a line under the box, each with a button that takes
+//! it off again, and are uploaded when the box is sent.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use iced::widget::{Row, button, container, row, text};
 use iced::{Alignment, Color, Element, Padding, Task};
 use tasket_client::Client;
 use tasket_types::paths::in_flatpak;
-use tasket_types::{AttachmentId, MAX_FILE, TaskId};
+use tasket_types::{Attachment, AttachmentId, MAX_FILE, TaskId};
 
 use crate::app::Message as AppMessage;
 use crate::theme::{self, MONO, T};
@@ -40,6 +41,9 @@ enum Source {
     File(PathBuf),
     /// A pasted picture, which is nowhere but here.
     Held(Arc<[u8]>),
+    /// On the server already, as the screenshot of a pick: the server drops it after a day
+    /// unless a task takes it.
+    Uploaded(AttachmentId),
 }
 
 #[derive(Debug, Default)]
@@ -132,6 +136,18 @@ impl State {
             files.push(Waiting { from, name, size });
         }
         Ok(())
+    }
+
+    /// Puts the uploads of a pick under a box, in place of those of the pick before.
+    pub(crate) fn uploaded(&mut self, slot: Slot, uploads: &[Attachment]) {
+        let files = self.waiting.entry(slot).or_default();
+        files.retain(|file| !matches!(file.from, Source::Uploaded(_)));
+        files.extend(uploads.iter().map(|upload| Waiting {
+            from: Source::Uploaded(upload.id),
+            name: upload.name.clone().unwrap_or_default(),
+            size: u64::try_from(upload.size).unwrap_or(0),
+        }));
+        self.waiting.retain(|_, files| !files.is_empty());
     }
 
     /// Puts a file dropped on the window under a box.
@@ -333,6 +349,10 @@ pub(crate) async fn upload(
     let mut ids = Vec::with_capacity(files.len());
     for Waiting { from, name, .. } in files {
         let bytes = match from {
+            Source::Uploaded(id) => {
+                ids.push(id);
+                continue;
+            }
             Source::Held(bytes) => bytes.to_vec(),
             Source::File(path) => {
                 match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
@@ -488,6 +508,35 @@ mod tests {
             state.pasted(slot, picture(&huge)).err().as_deref(),
             Some("Over 10 MiB, which Tasket does not take: pasted.png")
         );
+    }
+
+    #[test]
+    fn a_new_pick_brings_its_screenshot_in_place_of_the_last_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let shot = |id| Attachment {
+            id,
+            task: None,
+            comment: None,
+            name: Some("widget.png".into()),
+            mime: "image/png".into(),
+            size: 2048,
+            width: None,
+            height: None,
+            created_at: 1,
+        };
+        let mut state = State::default();
+        state.uploaded(Slot::New, &[shot(4)]);
+        let log = file(folder.path(), "build.log", 10);
+        state.add(Slot::New, vec![log]).unwrap();
+        state.uploaded(Slot::New, &[shot(5)]);
+        let waiting = state.take(Slot::New);
+        let what: Vec<_> = waiting.iter().map(|file| (&file.from, file.size)).collect();
+        assert_eq!(what.len(), 2);
+        assert!(matches!(what[0], (Source::File(_), 10)), "{what:?}");
+        assert_eq!(what[1], (&Source::Uploaded(5), 2048));
+        // A pick without uploads leaves no line.
+        state.uploaded(Slot::New, &[]);
+        assert!(!state.has(Slot::New));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use reqwest::Method;
 use serde::Deserialize;
-use tasket_types::{CHANGE_EVENT, Event, EventId, TASK_DELETED_EVENT};
+use tasket_types::{AppPick, CHANGE_EVENT, ConnectedApp, Event, EventId, TASK_DELETED_EVENT};
 
 use crate::{Client, ClientError, Result, failure};
 
@@ -22,6 +22,10 @@ pub enum StreamItem {
     Reload(EventId),
     /// Another start of the app asks this one to bring its window forward.
     Focus,
+    /// The apps with tasket-probe that Tasket can ask to pick, after one came or went.
+    Apps(Vec<ConnectedApp>),
+    /// What the user picked in such an app, for a new task.
+    Picked(Box<AppPick>),
 }
 
 /// Data of `ready` and `reload`.
@@ -38,7 +42,7 @@ pub struct EventStream {
 
 impl Client {
     /// Opens the stream, resuming after `after` when given. `app` marks it as the
-    /// desktop app's, which also brings it `Focus`.
+    /// desktop app's, which also brings it `Focus`, `Apps` and `Picked`.
     pub async fn events(&self, after: Option<EventId>, app: bool) -> Result<EventStream> {
         // Not the shared client: its request timeout would cut the stream off.
         let http = reqwest::Client::builder()
@@ -120,6 +124,12 @@ fn parse(frame: &str) -> Result<Option<StreamItem>> {
             serde_json::from_str(&data).map_err(|err| decode("change", err))?,
         )),
         Some("focus") => Some(StreamItem::Focus),
+        Some("apps") => Some(StreamItem::Apps(
+            serde_json::from_str(&data).map_err(|err| decode("apps", err))?,
+        )),
+        Some("picked") => Some(StreamItem::Picked(
+            serde_json::from_str(&data).map_err(|err| decode("picked", err))?,
+        )),
         _ => None,
     })
 }
@@ -168,6 +178,29 @@ mod tests {
                 change: Change::TaskDeleted { task: 14 },
             }))
         );
+    }
+
+    #[test]
+    fn the_apps_and_what_was_picked_in_one_come_to_the_desktop_app() {
+        let apps = parse(
+            "event: apps\ndata: [{\"id\":2,\"app\":{\"name\":\"bakkit\",\"pid\":7,\"toolkit\":\"iced 0.14\"}}]\n\n",
+        )
+        .unwrap();
+        let Some(StreamItem::Apps(apps)) = apps else {
+            panic!("{apps:?}");
+        };
+        assert_eq!((apps[0].id, apps[0].app.name.as_str()), (2, "bakkit"));
+        let capture = include_str!("../../tasket-probe/src/capture-sample.json");
+        let shot = r#"{"id":12,"task":null,"name":"widget.png","mime":"image/png","size":2048,"created_at":1}"#;
+        let frame = format!(
+            "event: picked\ndata: {{\"capture\":{},\"attachments\":[{shot}]}}\n\n",
+            capture.replace('\n', "")
+        );
+        let Some(StreamItem::Picked(pick)) = parse(&frame).unwrap() else {
+            panic!("{frame}");
+        };
+        assert_eq!(pick.capture.widget.id.as_deref(), Some("new-task"));
+        assert_eq!(pick.attachments[0].name.as_deref(), Some("widget.png"));
     }
 
     #[test]

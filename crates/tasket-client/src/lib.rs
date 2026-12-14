@@ -13,11 +13,12 @@ use reqwest::{Method, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, Attachment, AttachmentId,
-    Claim, Client as AgentClient, Complete, CutRequest, Health, Inbox, InboxQuery, NewComment,
-    NewProject, NewTask, News, NextRequest, PairCode, Pairing, PairingId, ProcessQuery, Project,
-    ProjectPatch, ProjectQuery, RegisterAgent, ServerInfo, Settings, SettingsPatch, StopOutcome,
-    StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery, TurnRequest, UploadQuery, Wake,
+    AgentId, AgentPatch, AgentQuery, AgentView, ApiError, AppFocus, AppId, Attachment,
+    AttachmentId, Claim, Client as AgentClient, Complete, ConnectedApp, CutRequest, Health, Inbox,
+    InboxQuery, NewComment, NewProject, NewTask, News, NextRequest, PairCode, Pairing, PairingId,
+    ProcessQuery, Project, ProjectPatch, ProjectQuery, RegisterAgent, ServerInfo, Settings,
+    SettingsPatch, StopOutcome, StopRequest, Task, TaskDetail, TaskId, TaskPatch, TaskQuery,
+    TurnRequest, UploadQuery, Wake,
 };
 
 /// The server is local: when it does not answer this fast, it does not run.
@@ -116,6 +117,11 @@ impl Client {
     /// Asks a running desktop app to bring its window forward.
     pub async fn focus_app(&self) -> Result<AppFocus> {
         reply(self.request(Method::POST, &["app", "focus"])).await
+    }
+
+    /// Asks an app with tasket-probe to let the user pick a widget in it.
+    pub async fn pick_in_app(&self, id: AppId) -> Result<ConnectedApp> {
+        reply(self.request(Method::POST, &["apps", &id.to_string(), "pick"])).await
     }
 
     pub async fn tasks(&self, query: &TaskQuery) -> Result<Vec<Task>> {

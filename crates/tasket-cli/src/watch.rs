@@ -136,7 +136,8 @@ impl Watcher {
                         say!("{}", brief::wake(&task));
                     }
                 }
-                Some(StreamItem::Focus) => {}
+                // The desktop app's stream alone brings these.
+                Some(StreamItem::Focus | StreamItem::Apps(_) | StreamItem::Picked(_)) => {}
             }
         }
     }

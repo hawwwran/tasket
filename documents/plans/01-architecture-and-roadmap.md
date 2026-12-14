@@ -628,8 +628,9 @@ not stored.
   title); `GET /apps`; `GET /apps/{id}/requests` (waits up to 25 s for a request, `pick`
   so far; an app is listed while it waits, and forgotten when a wait is cut off or a
   minute after its last); `POST /apps/{id}/pick` (Tasket desktop asks the app to pick);
-  `POST /apps/{id}/captures` (what the user picked, with the screenshot uploaded first,
-  for Tasket desktop to file). The data dir's token only (Phase 8)
+  `POST /apps/{id}/captures` (what the user picked, with the screenshot uploaded first
+  and not taken by a task yet, for Tasket desktop to file). The data dir's token only
+  (Phase 8)
 - `GET, PATCH /settings` (the server's settings, `autodelete_days` so far; the data dir's
   token only, as pairings are)
 - `GET /events` (server-sent events): `ready` once the stream is live, then a `change` with
@@ -639,8 +640,9 @@ not stored.
   client skips an event whose name it does not know, while a `change` of a kind it
   cannot read ends its stream. A client that old keeps a deleted task in its list until
   it loads again. The desktop app's stream (`?app=true`) also brings `focus`, `apps` (the
-  apps with tasket-probe, after `ready` and whenever one comes or goes) and `picked`, with
-  no id and never stored
+  apps with tasket-probe, after `ready` and whenever one comes or goes) and `picked` (the
+  capture with the records of its uploads, which the new task takes), with no id and
+  never stored
 
 ### MCP tools
 

@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::State;
+use tasket_core::CoreError;
 use tasket_types::{
-    APP_WAIT_SECS, AppFocus, AppId, AppInfo, AppRequests, ConnectedApp, NewCapture,
+    APP_WAIT_SECS, AppFocus, AppId, AppInfo, AppPick, AppRequests, ConnectedApp, NewCapture,
 };
 use tokio::sync::{Notify, watch};
 
@@ -207,15 +208,37 @@ pub(crate) async fn pick(
 }
 
 /// Hands what the user picked to the desktop app, which brings its window forward with it.
+/// The uploads go with their records, for the app to show them waiting under the box of
+/// the new task, which takes them.
 pub(crate) async fn capture(
     State(state): State<AppState>,
     Segments(id): Segments<AppId>,
-    Body(capture): Body<NewCapture>,
+    Body(NewCapture {
+        capture,
+        attachments,
+    }): Body<NewCapture>,
 ) -> Result<Json<AppFocus>, Failure> {
     state.apps.connected(id).ok_or_else(unknown)?;
+    let attachments = state
+        .run(move |store| {
+            let records = attachments.into_iter().map(|id| store.attachment(id));
+            let records = records.collect::<Result<Vec<_>, _>>()?;
+            match records.iter().find(|record| record.task.is_some()) {
+                Some(taken) => Err(CoreError::Conflict(format!(
+                    "attachment {} is a task's already",
+                    taken.id
+                ))),
+                None => Ok(records),
+            }
+        })
+        .await?;
+    let pick = AppPick {
+        capture,
+        attachments,
+    };
     let running = state
         .app_signals
-        .send(AppSignal::Picked(Box::new(capture)))
+        .send(AppSignal::Picked(Box::new(pick)))
         .is_ok();
     Ok(Json(AppFocus { running }))
 }

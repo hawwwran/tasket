@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentId, AppCapture, AppId, AppInfo, AttachmentId, AutoTake, Client, CommentId, Context,
-    Millis, News, Pick, Point, SessionSource, Source, TaskBrief, TaskDetail, TaskId, TaskStatus,
-    UnknownValue,
+    AgentId, AppCapture, AppId, AppInfo, Attachment, AttachmentId, AutoTake, Client, CommentId,
+    Context, Millis, News, Pick, Point, SessionSource, Source, TaskBrief, TaskDetail, TaskId,
+    TaskStatus, UnknownValue,
 };
 
 /// Reply of `POST /pair/codes`: what the user types into the extension's options.
@@ -115,14 +115,21 @@ pub struct AppRequests {
     pub pick: bool,
 }
 
-/// Body of `POST /apps/{id}/captures`, and what the desktop app's event stream brings in
-/// `picked` for the user to file.
+/// Body of `POST /apps/{id}/captures`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewCapture {
     pub capture: AppCapture,
-    /// Uploaded first, such as the screenshot cut to the widget.
+    /// Uploaded first, such as the screenshot cut to the widget, and not taken yet.
     #[serde(default)]
     pub attachments: Vec<AttachmentId>,
+}
+
+/// What the user picked in an app, as the desktop app's event stream brings it in
+/// `picked`: the new task the user files takes the capture and the uploads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppPick {
+    pub capture: AppCapture,
+    pub attachments: Vec<Attachment>,
 }
 
 /// Body of every error answer.

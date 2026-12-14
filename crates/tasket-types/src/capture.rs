@@ -217,6 +217,29 @@ pub struct WidgetStep {
     pub gist: Option<String>,
 }
 
+/// Its first kind and the name the app gave it, quoted as the app's code holds it, such as
+/// `container "new-task"`.
+impl fmt::Display for Widget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        named(f, &self.kinds, self.id.as_deref())
+    }
+}
+
+/// As a [`Widget`] reads.
+impl fmt::Display for WidgetStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        named(f, &self.kinds, self.id.as_deref())
+    }
+}
+
+fn named(f: &mut fmt::Formatter<'_>, kinds: &[String], id: Option<&str>) -> fmt::Result {
+    f.write_str(kinds.first().map_or("widget", String::as_str))?;
+    match id {
+        Some(id) => write!(f, " {id:?}"),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CodeLocation {
@@ -254,6 +277,8 @@ mod tests {
         // A field the crate sends and these types left out would be lost here.
         assert_eq!(serde_json::to_value(&capture).unwrap(), sample);
         assert_eq!(capture.widget.ids, ["quick-add"]);
+        assert_eq!(capture.widget.to_string(), r#"container "new-task""#);
+        assert_eq!(capture.path[0].to_string(), "container");
     }
 
     #[test]

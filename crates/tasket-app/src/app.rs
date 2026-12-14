@@ -9,14 +9,16 @@ use iced::widget::{center, container, opaque, stack};
 use iced::{Color, Element, Length, Size, Subscription, Task, Theme, system, window};
 use tasket_client::StreamItem;
 use tasket_types::paths::DataDir;
-use tasket_types::{AgentId, AgentPatch, Change, NewComment, NewTask, TaskId, TaskPatch};
+use tasket_types::{
+    AgentId, AgentPatch, AppId, AppPick, Change, NewComment, NewTask, TaskId, TaskPatch,
+};
 
 use crate::attach::{self, Slot, Waiting};
 use crate::host::Host;
 use crate::link::{self, Signal};
 use crate::model::{Lane, Load, Model, Show, Snapshot};
 use crate::theme::{self, Appearance, Layout, T};
-use crate::{agents, clip, integrations, lanes, prefs, queue, roll, settings, task, update};
+use crate::{agents, apps, clip, integrations, lanes, prefs, queue, roll, settings, task, update};
 
 pub(crate) struct App {
     data: DataDir,
@@ -24,6 +26,9 @@ pub(crate) struct App {
     /// Set while the window closes to open again: on Wayland that is the only way to
     /// bring it forward (plan section 10, One instance).
     reopening: bool,
+    /// A pick came in: the new task's box takes the keyboard once the window is open
+    /// again.
+    type_when_open: bool,
     /// Whether the desktop is in its dark mode, which `appearance` may overrule.
     system_dark: bool,
     appearance: Appearance,
@@ -44,6 +49,8 @@ pub(crate) struct App {
     drafts: HashMap<TaskId, task::Draft>,
     /// The files that wait under the boxes.
     attached: attach::State,
+    /// The apps with tasket-probe that the user can pick in.
+    apps: apps::State,
     connection: Connection,
     /// The last request that failed, until one succeeds.
     problem: Option<String>,
@@ -105,6 +112,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) task: Option<&'a task::State>,
     pub(crate) drafts: &'a HashMap<TaskId, task::Draft>,
     pub(crate) attached: &'a attach::State,
+    pub(crate) apps: &'a apps::State,
     /// The last request that failed.
     pub(crate) problem: Option<&'a str>,
 }
@@ -198,6 +206,8 @@ pub(crate) enum Action {
     Forget(AgentId),
     /// For good, with its comments and its files.
     Delete(TaskId),
+    /// Asks an app with tasket-probe to let the user pick a widget in it.
+    PickIn(AppId),
 }
 
 /// The keys of plan section 10, Keyboard first, as they reach the screen in view.
@@ -236,6 +246,7 @@ impl App {
         let mut app = Self {
             window: Some(id),
             reopening: false,
+            type_when_open: false,
             system_dark: false,
             appearance: prefs::theme(&data),
             layout,
@@ -252,6 +263,7 @@ impl App {
             connection: Connection::Connecting,
             drafts: HashMap::new(),
             attached: attach::State::default(),
+            apps: apps::State::default(),
             problem: None,
             unsent: None,
             pending: 0,
@@ -354,10 +366,16 @@ impl App {
         }
         match message {
             // A tiling desktop may have given it another size than asked for.
-            Message::WindowOpened => match self.window {
-                Some(id) => window::size(id).map(Message::Resized),
-                None => Task::none(),
-            },
+            Message::WindowOpened => {
+                let size = match self.window {
+                    Some(id) => window::size(id).map(Message::Resized),
+                    None => Task::none(),
+                };
+                if !std::mem::take(&mut self.type_when_open) {
+                    return size;
+                }
+                Task::batch([size, iced::widget::operation::focus(queue::QUICK_ADD)])
+            }
             Message::Resized(size) => {
                 self.size = size;
                 Task::none()
@@ -645,7 +663,8 @@ impl App {
     fn give_back(&mut self, action: Action, files: Vec<Waiting>) {
         match action {
             Action::Create(task) => {
-                self.queue.give_back(task.body);
+                let task = *task;
+                self.queue.give_back(task.body, task.context);
                 self.attached.give_back(Slot::New, files);
             }
             // Deleted meanwhile: nothing is left to say it on.
@@ -673,7 +692,8 @@ impl App {
             | Action::Seen(_)
             | Action::PatchAgent(..)
             | Action::Forget(_)
-            | Action::Delete(_) => {}
+            | Action::Delete(_)
+            | Action::PickIn(_) => {}
         }
     }
 
@@ -837,26 +857,57 @@ impl App {
                 self.model.apply(event.change);
                 seen
             }
-            // A start that gave up waiting for this one: it ends all the same.
-            Signal::Item(StreamItem::Focus) if self.leaving => Task::none(),
-            Signal::Item(StreamItem::Focus) => match self.window {
-                Some(id) => {
-                    self.reopening = true;
-                    window::close(id)
-                }
-                // Closed while a request finished, and asked for again: it stays.
-                None => {
-                    self.closing = false;
-                    let (id, opened) = open_window();
-                    self.window = Some(id);
-                    opened.map(|_| Message::WindowOpened)
-                }
-            },
+            Signal::Item(StreamItem::Focus) => self.forward(),
+            Signal::Item(StreamItem::Apps(apps)) => {
+                self.apps.set(apps);
+                Task::none()
+            }
+            Signal::Item(StreamItem::Picked(pick)) => self.picked(*pick),
             Signal::Lost(err) => {
                 self.connection = Connection::Lost(err);
+                self.apps.clear();
                 Task::none()
             }
         }
+    }
+
+    /// Brings the window forward, for another start of the app or for a pick.
+    fn forward(&mut self) -> Task<Message> {
+        // A start that gave up waiting for this one: it ends all the same.
+        if self.leaving {
+            return Task::none();
+        }
+        match self.window {
+            Some(id) => {
+                self.reopening = true;
+                window::close(id)
+            }
+            // Closed while a request finished, and asked for again: it stays.
+            None => {
+                self.closing = false;
+                let (id, opened) = open_window();
+                self.window = Some(id);
+                opened.map(|_| Message::WindowOpened)
+            }
+        }
+    }
+
+    /// The user picked a widget in an app: the box of a new task shows it with its
+    /// screenshot, in a window brought forward for the user to say what to change.
+    fn picked(&mut self, pick: AppPick) -> Task<Message> {
+        if self.leaving {
+            return Task::none();
+        }
+        self.queue.pick(pick.capture);
+        self.attached.uploaded(Slot::New, &pick.attachments);
+        self.close_task();
+        let shown = self.show(Screen::Queue);
+        // Roll call's list of closed tasks has no box for a new one.
+        let open = self
+            .queue
+            .update(queue::Message::Show(Show::Open), &self.model);
+        self.type_when_open = true;
+        Task::batch([shown, open, self.forward()])
     }
 
     fn load(&mut self) -> Task<Message> {
@@ -945,6 +996,7 @@ impl App {
             task: self.task.as_ref(),
             drafts: &self.drafts,
             attached: &self.attached,
+            apps: &self.apps,
             problem: self.unsent.map(|_| STILL_READ).or(self.problem.as_deref()),
         };
         let mut notices = Vec::new();
@@ -1078,6 +1130,7 @@ async fn run(data: DataDir, action: Action, files: Vec<Waiting>) -> Result<(), S
         Action::PatchAgent(id, patch) => client.update_agent(id, &patch).await.map(drop),
         Action::Forget(id) => client.forget_agent(id).await,
         Action::Delete(id) => client.delete_task(id).await,
+        Action::PickIn(id) => client.pick_in_app(id).await.map(drop),
     }
     .map_err(link::text)
 }

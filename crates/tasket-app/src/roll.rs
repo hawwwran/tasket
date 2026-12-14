@@ -273,7 +273,11 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
                 .size(15)
                 .padding(0)
                 .style(t.bare_field()),
-            frame.attached.clip(t, Slot::New),
+            row![]
+                .push(frame.apps.control(t))
+                .push(frame.attached.clip(t, Slot::New))
+                .spacing(2)
+                .align_y(Alignment::Center),
             button(ui::label(t, "Queue it"))
                 .padding(ui::button_padding(t, false))
                 .style(t.primary())
@@ -288,7 +292,7 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
         theme::outline(frame.attached.ground(t, Slot::New), edge, 1.5, 23.0)
     });
     // A column with or without files: the box keeps the keyboard when the first is pasted.
-    let files = frame.attached.line(t, Slot::New);
+    let files = frame.queue.beside(t, frame.attached);
     let files = files.map(|files| container(files).padding(Padding::from([0.0, 18.0]).top(6)));
     column![bar].push(files).into()
 }

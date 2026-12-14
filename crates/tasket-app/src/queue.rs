@@ -1,21 +1,25 @@
 //! The queue (plan section 10, Queue): which tasks are listed, the one the keys act on,
-//! the line a new task is typed in, and the menu that hands a task to someone else. The
-//! layouts draw it (lanes and roll modules); what it holds and does is the same in both.
+//! the line a new task is typed in with what was picked for it in an app, and the menu
+//! that hands a task to someone else. The layouts draw it (lanes and roll modules); what it
+//! holds and does is the same in both.
 
 use iced::advanced::widget::operate;
 use iced::advanced::widget::operation::focusable;
-use iced::widget::{Column, button, column, container, row, scrollable, space};
-use iced::{Alignment, Element, Length, Task};
-use tasket_types::{AgentPatch, Place, TaskId, TaskKind, TaskStatus};
+use iced::widget::{Column, button, column, container, row, scrollable, space, text};
+use iced::{Alignment, Element, Length, Padding, Task};
+use tasket_types::{AgentPatch, AppCapture, Context, NewTask, Place, TaskId, TaskKind, TaskStatus};
 
 use crate::app::{Action, Message as AppMessage, Shortcut};
+use crate::attach::{self, Slot};
 use crate::model::{Filter, Group, Lane, Model, Owner, Show};
 use crate::target::{self, Target};
 use crate::theme::{self, Layout, T};
-use crate::ui::{self, SPACING, heading, muted};
+use crate::ui::{self, Icon, SPACING, heading, muted};
 
 /// The id of the field a new task is typed in, in either layout.
 pub(crate) const QUICK_ADD: &str = "quick-add";
+/// The most of a picked widget's words its chip shows.
+const WORDS_SHOWN: usize = 40;
 
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -26,6 +30,8 @@ pub(crate) struct State {
     target: Option<Target>,
     /// The task whose assign menu is open, and the menu's highlighted entry.
     assigning: Option<(TaskId, usize)>,
+    /// The widget the user picked in an app, which the new task takes as its context.
+    picked: Option<AppCapture>,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +41,8 @@ pub(crate) enum Message {
     /// The field is for this target, and takes the keyboard.
     AddFor(Target),
     Add,
+    /// Takes the widget picked in an app off the new task.
+    Unpick,
     Show(Show),
     Move(TaskId, Place),
     AssignMenu(TaskId),
@@ -52,20 +60,16 @@ impl State {
                 return iced::widget::operation::focus(QUICK_ADD);
             }
             Message::Add => {
-                let body = self.draft.trim().to_owned();
-                if body.is_empty() {
+                let Some(task) = self.new_task(model) else {
                     return Task::none();
-                }
-                let target = self.target(model);
-                self.draft.clear();
+                };
                 // The field lets go of the keyboard, so j and k move in the list again.
                 return Task::batch([
-                    Task::done(AppMessage::Act(Action::Create(Box::new(
-                        target.new_task(body),
-                    )))),
+                    Task::done(AppMessage::Act(Action::Create(Box::new(task)))),
                     operate(focusable::unfocus()),
                 ]);
             }
+            Message::Unpick => self.picked = None,
             // The selection may be filtered out, and keys would act on a hidden task.
             Message::Show(show) => {
                 self.filter.show = show;
@@ -150,10 +154,75 @@ impl State {
         }
     }
 
-    pub(crate) fn give_back(&mut self, draft: String) {
+    /// The new task, which the box and what was picked for it go to. None while
+    /// nothing is typed.
+    fn new_task(&mut self, model: &Model) -> Option<NewTask> {
+        let body = self.draft.trim().to_owned();
+        if body.is_empty() {
+            return None;
+        }
+        let mut task = self.target(model).new_task(body);
+        task.context = self
+            .picked
+            .take()
+            .map(|capture| Context::App(Box::new(capture)));
+        self.draft.clear();
+        Some(task)
+    }
+
+    /// What the user typed and picked for a task that was not filed.
+    pub(crate) fn give_back(&mut self, draft: String, context: Option<Context>) {
         if self.draft.is_empty() {
             self.draft = draft;
         }
+        if self.picked.is_none()
+            && let Some(Context::App(capture)) = context
+        {
+            self.picked = Some(*capture);
+        }
+    }
+
+    /// The user picked a widget in an app: the next new task is about it.
+    pub(crate) fn pick(&mut self, capture: AppCapture) {
+        self.picked = Some(capture);
+    }
+
+    /// What goes with a new task under its box: the widget picked in an app, then the
+    /// files.
+    pub(crate) fn beside<'a>(
+        &'a self,
+        t: T,
+        attached: &'a attach::State,
+    ) -> Option<Element<'a, AppMessage>> {
+        let files = attached.line(t, Slot::New);
+        let Some(capture) = &self.picked else {
+            return files;
+        };
+        let mut said = format!("{}: {}", capture.app.name, capture.widget);
+        let words = capture
+            .widget
+            .text
+            .as_ref()
+            .or(capture.widget.texts.first());
+        if let Some(words) = words {
+            let words: String = words.chars().take(WORDS_SHOWN).collect();
+            said.push_str(&format!(", reads {words}"));
+        }
+        let off = button(ui::icon(Icon::Close, t.size.small - 2.0).color(t.muted))
+            .padding([1.0, 4.0])
+            .style(t.ghost())
+            .on_press(AppMessage::Queue(Message::Unpick));
+        let chip = row![
+            ui::icon(Icon::Pick, t.size.small).color(t.accent),
+            text(said).size(t.size.small).color(t.ink),
+            off
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        let chip = container(chip)
+            .padding(Padding::from([1.0, 2.0]).left(8))
+            .style(move |_| theme::outline(t.accent_tint, t.line, 1.0, 6.0));
+        Some(column![chip].push(files).spacing(6).into())
     }
 
     pub(crate) fn key(&mut self, key: Shortcut, model: &Model) -> Task<AppMessage> {
@@ -357,6 +426,37 @@ pub(crate) fn step(model: &Model, group: &Group, at: usize, up: bool) -> Option<
 mod tests {
     use super::*;
     use crate::view_tests::snapshot;
+
+    #[test]
+    fn a_task_filed_after_a_pick_takes_it_and_gives_it_back_when_not_filed() {
+        let mut model = Model::default();
+        let load = model.start_load();
+        model.finish_load(load, snapshot());
+        let capture: AppCapture =
+            serde_json::from_str(include_str!("../../tasket-probe/src/capture-sample.json"))
+                .unwrap();
+        let mut queue = State::default();
+        queue.pick(capture.clone());
+        assert!(queue.new_task(&model).is_none(), "nothing typed yet");
+        let _ = queue.update(Message::Draft("Make it wider".into()), &model);
+        let task = queue.new_task(&model).unwrap();
+        assert_eq!(task.body, "Make it wider");
+        assert_eq!(task.context.as_ref().and_then(Context::app), Some(&capture));
+        // The next task is about nothing picked, unless the first was not filed.
+        let _ = queue.update(Message::Draft("Another".into()), &model);
+        assert!(queue.new_task(&model).unwrap().context.is_none());
+        queue.give_back(task.body, task.context);
+        assert_eq!(queue.draft(), "Make it wider");
+        assert_eq!(
+            queue
+                .new_task(&model)
+                .unwrap()
+                .context
+                .as_ref()
+                .and_then(Context::app),
+            Some(&capture)
+        );
+    }
 
     #[test]
     fn nothing_moves_past_the_task_in_progress() {

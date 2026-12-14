@@ -71,6 +71,19 @@ ICONS = {
             )
         ],
     ),
+    # Cross hairs, for picking a widget in another app: a ring with four ticks outside it
+    # and a dot in the middle.
+    "pick": (
+        0xE00A,
+        [arc(500, 300, 170, 0, 360, steps=24), [(500, 300)]]
+        + [
+            [
+                (500 + 235 * math.cos(math.radians(angle)), 300 + 235 * math.sin(math.radians(angle))),
+                (500 + 300 * math.cos(math.radians(angle)), 300 + 300 * math.sin(math.radians(angle))),
+            ]
+            for angle in (0, 90, 180, 270)
+        ],
+    ),
 }
 
 

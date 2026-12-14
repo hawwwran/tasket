@@ -12,18 +12,19 @@ use tasket_install::{
 };
 use tasket_types::paths::DataDir;
 use tasket_types::{
-    Agent, AgentView, Attachment, Author, AutoTake, Capture, Change, Choice, Client, CodeLocation,
-    Comment, CommentKind, Context, EXTENSION_ID, Element, Event, Page, PairCode, Pairing, Picked,
-    Point, Project, Settings, Source, Task, TaskDetail, TaskStatus, Turn,
+    Agent, AgentView, AppCapture, AppInfo, AppPick, Attachment, Author, AutoTake, Capture, Change,
+    Choice, Client, CodeLocation, Comment, CommentKind, ConnectedApp, Context, EXTENSION_ID,
+    Element, Event, Page, PairCode, Pairing, Picked, Point, Project, Settings, Source, Task,
+    TaskDetail, TaskStatus, Turn,
 };
 
-use crate::app::{App, Message, Pasted, Screen, Shortcut};
+use crate::app::{Action, App, Message, Pasted, Screen, Shortcut};
 use crate::host::Host;
 use crate::integrations::Part;
 use crate::link::Signal;
 use crate::model::{Lane, Show, Snapshot};
 use crate::theme::{self, Layout};
-use crate::{agents, attach, choices, integrations, queue, settings, task};
+use crate::{agents, apps, attach, choices, integrations, queue, settings, task};
 
 fn agent(id: i64, name: &str, note: Option<&str>, turn: Turn) -> Agent {
     Agent {
@@ -733,6 +734,130 @@ fn files_dragged_over_the_window_are_told_where_a_drop_puts_them() {
     let _ = roll.update(Message::Queue(show));
     over(&mut roll);
     assert!(screen(&roll).find(nowhere).is_ok());
+}
+
+fn connected(apps: &[(u64, &str)]) -> Message {
+    let apps = apps
+        .iter()
+        .map(|&(id, name)| ConnectedApp {
+            id,
+            app: AppInfo {
+                name: name.into(),
+                pid: 4242 + id as u32,
+                toolkit: "iced 0.14".into(),
+                title: None,
+            },
+        })
+        .collect();
+    Message::Stream(Signal::Item(StreamItem::Apps(apps)))
+}
+
+/// What tasket-probe sends of Tasket's own new-task box: the shared sample.
+fn app_capture() -> AppCapture {
+    serde_json::from_str(include_str!("../../tasket-probe/src/capture-sample.json")).unwrap()
+}
+
+fn picked_in_app() -> Message {
+    let shot = Attachment {
+        id: 31,
+        task: None,
+        comment: None,
+        name: Some("widget.png".into()),
+        mime: "image/png".into(),
+        size: 2048,
+        width: Some(1027),
+        height: Some(97),
+        created_at: 1,
+    };
+    let pick = AppPick {
+        capture: app_capture(),
+        attachments: vec![shot],
+    };
+    Message::Stream(Signal::Item(StreamItem::Picked(Box::new(pick))))
+}
+
+const CHIP: &str = r#"tasket-app: container "new-task", reads New task: what should change?"#;
+
+#[test]
+fn pick_element_is_offered_beside_the_paperclip_while_an_app_waits() {
+    let pick = || iced_test::selector::id(apps::PICK);
+    let mut app = loaded();
+    assert!(screen(&app).find(pick()).is_err());
+
+    let _ = app.update(connected(&[(3, "bakkit")]));
+    let mut ui = screen(&app);
+    ui.click(pick()).unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages[..], [Message::Act(Action::PickIn(3))]),
+        "{messages:?}"
+    );
+    keep(&app, "lanes-pick-element");
+
+    // Several are listed by name to choose from.
+    let _ = app.update(connected(&[(3, "bakkit"), (4, "tasket-app")]));
+    assert!(screen(&app).find(pick()).is_ok());
+    keep(&app, "lanes-pick-in-several");
+    let mut roll = loaded_in_roll_call();
+    let _ = roll.update(connected(&[(3, "bakkit")]));
+    assert!(screen(&roll).find(pick()).is_ok());
+    keep(&roll, "roll-pick-element");
+
+    // Without a server, no app waits for one either.
+    let lost = Signal::Lost("the Tasket server ended the event stream".into());
+    let _ = app.update(Message::Stream(lost));
+    assert!(screen(&app).find(pick()).is_err());
+}
+
+#[test]
+fn a_pick_fills_the_new_tasks_box_with_the_widget_and_its_screenshot() {
+    let mut app = loaded();
+    open(&mut app, 14);
+    let _ = app.update(picked_in_app());
+    let mut ui = screen(&app);
+    assert!(ui.find(CHIP).is_ok());
+    assert!(ui.find("widget.png · 2 KiB").is_ok());
+    // The queue is in view with the box, rather than the task that was open.
+    assert!(ui.find("c1").is_err());
+    drop(ui);
+    keep(&app, "lanes-picked");
+
+    // The pick can be taken off, and its screenshot stays to be taken off by itself.
+    let mut ui = screen(&app);
+    ui.click(iced_test::selector::id(queue::QUICK_ADD)).unwrap();
+    drop(ui);
+    let _ = app.update(Message::Queue(queue::Message::Unpick));
+    let mut ui = screen(&app);
+    assert!(ui.find(CHIP).is_err());
+    assert!(ui.find("widget.png · 2 KiB").is_ok());
+
+    // Done, Roll call's list of closed tasks, has no box: the pick brings the one that has.
+    let mut roll = loaded_in_roll_call();
+    let _ = roll.update(Message::Queue(queue::Message::Show(Show::Closed)));
+    let _ = roll.update(picked_in_app());
+    assert!(screen(&roll).find(CHIP).is_ok());
+    keep(&roll, "roll-picked");
+}
+
+#[test]
+fn a_task_filed_from_a_pick_shows_the_app_and_where_the_widget_is() {
+    let mut app = loaded();
+    let mut filed = detail();
+    filed.task.context = Some(Context::App(Box::new(app_capture())));
+    open_with(&mut app, 14, filed);
+    let mut ui = screen(&app);
+    for text in [
+        "tasket-app, iced 0.14: Tasket",
+        r#"container "new-task""#,
+        "New task: what should change?",
+        "quick-add",
+        r#"container "header" (New task: what should change?) in container (Tasket)"#,
+        "963x32 at 257,14 in a 1240x800 window",
+    ] {
+        assert!(ui.find(text).is_ok(), "{text} is not on the window");
+    }
+    drop(ui);
+    keep(&app, "lanes-task-from-an-app");
 }
 
 #[test]

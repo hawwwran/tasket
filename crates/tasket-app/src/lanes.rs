@@ -405,7 +405,12 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
         .padding(ui::button_padding(t, false))
         .style(t.primary())
         .on_press(Message::Queue(queue::Message::Add));
-    let clip = frame.attached.clip(t, Slot::New);
+    // Pick element, while an app with tasket-probe waits, beside the paperclip.
+    let clip = row![]
+        .push(frame.apps.control(t))
+        .push(frame.attached.clip(t, Slot::New))
+        .spacing(2)
+        .align_y(Alignment::Center);
     let add: Element<'a, Message> = match whom {
         // Beside an open task the three do not fit in a line: the task's text keeps a
         // line of its own.
@@ -427,7 +432,7 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
             .into(),
     };
     // A column with or without files: the box keeps the keyboard when the first is pasted.
-    let files = frame.attached.line(t, Slot::New);
+    let files = frame.queue.beside(t, frame.attached);
     let add = column![add].push(files.map(|files| container(files).padding(Padding::ZERO.top(6))));
 
     let (name, about): (String, Option<String>) = match &filter.lane {
