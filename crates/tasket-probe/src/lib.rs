@@ -1,6 +1,7 @@
 //! Picks a widget in the dev build of a Rust desktop app, as Tasket's browser extension
 //! picks an element on a web page (plan, Phase 8). The app builds the crate in behind a
-//! feature of its own, so its release build holds nothing of it.
+//! feature of its own, so its release build holds nothing of it. `examples/pick.rs` is a
+//! small Iced app with the five places an app adds marked.
 //!
 //! On GNOME's Wayland session no program can outline a widget in another program's window
 //! or learn where the pointer is over it, so the app picks for itself: Ctrl+Shift+C starts

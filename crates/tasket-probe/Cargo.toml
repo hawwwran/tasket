@@ -24,4 +24,10 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The example's window: the workspace's Iced, which brings a renderer and the windowing.
+iced.workspace = true
 tempfile.workspace = true
+
+[[example]]
+name = "pick"
+required-features = ["iced"]

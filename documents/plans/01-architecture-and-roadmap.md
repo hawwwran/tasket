@@ -2420,8 +2420,10 @@ that is possible; that stays an option for later.
   feature on by mistake fails instead of shipping the picker, and a release build of this
   workspace, which builds the crate without a toolkit, still works.
 - An Iced app adds five things: a `Probe` in its state, a message variant for it, its arm
-  in `update`, its subscription, and its `wrap` around the root element in `view`. An
-  egui app calls it once per frame.
+  in `update`, its subscription, and its `wrap` around the root element in `view`. The
+  crate's example, `examples/pick.rs`, marks them in a small app of notes, run with
+  `cargo run -p tasket-probe --features iced --example pick`. An egui app calls it once
+  per frame.
 
 **Getting it**
 
