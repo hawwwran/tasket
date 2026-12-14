@@ -11,7 +11,7 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 and 2 were
+Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 3 were
 built and tried on 2026-12-14 (results in section 12).
 Phase 6, extended support, comes after it: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
@@ -2664,7 +2664,8 @@ something a dev server writes too, such as a number for the crate's calls in the
 A list of data dirs given in code is not built either.
 
 Not tried by hand: an app without `TASKET_DATA_DIR`, which lists every server. The dev
-app cannot run without it, as it would work on the installed data dir; bakkit will.
+app cannot run without it, as it would work on the installed data dir; the crate's
+example did in step 3.
 
 **Step 2**, built and tried on 2026-12-14 in four commits:
 
@@ -2714,7 +2715,30 @@ app cannot run without it, as it would work on the installed data dir; bakkit wi
   screenshot under the box, and the task filed from them. Only the user can do this part,
   as the probe picks with a pointer and nothing else can click in an Iced window.
 
-Open: steps 3 to 6.
+**Step 3**, built and tried on 2026-12-14 in two commits:
+
+- **The list of servers.** Ctrl+Shift+C with several servers linked first lists them
+  over the dimmed window, as the Picking section above describes; picking then goes on
+  as when the chosen server asked. A server that asks while the list is open gets the
+  pick, the list closes when no server is left, and a chosen server that stops meanwhile
+  leaves the pick to files. Unit tests cover the key with no, one and several servers,
+  the rows' order and names, that a click lands on the row drawn under it, and the digit
+  keys.
+- **The example.** `crates/tasket-probe/examples/pick.rs`, a small app of notes, marks
+  the five places an Iced app adds. The crate takes the workspace's Iced as a
+  dev-dependency for its window, which leaves the lock as it was and lets the crate build
+  and test on its own with `--features iced`.
+- **By hand.** With a second server of this build on a data dir of its own beside the dev
+  server, the example, started without `TASKET_DATA_DIR`, linked to both. The user saw
+  the list, closed it each of the three ways, and picked once for each server: the pick
+  for the dev server brought its desktop app forward with it, and the one for the other
+  server, which had no desktop app, was taken and said so on the example's stderr. When
+  both stopped, the second server's entry went and the dev server dropped the example
+  at once. This also tries step 1's open case, an app without `TASKET_DATA_DIR`, and the
+  crate on Wayland: Tasket's own app runs on X11, the example on Wayland itself, where
+  the outline, the list and the screenshot worked.
+
+Open: steps 4 to 6.
 
 ### Phase 6: extended support
 
