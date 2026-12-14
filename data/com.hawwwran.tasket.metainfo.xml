@@ -48,6 +48,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.2" date="2026-12-14">
+      <description>
+        <ul>
+          <li>In the Claude desktop app, the agent's Tasket name and the status that follows it are back. They had stopped appearing beside the message box and now show in the row above it, as they already did in VS Code and the mobile apps.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-11">
       <description>
         <ul>
