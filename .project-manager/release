@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
 # Release script for Project Manager: ~/git/project-manager/docs/project-folder.md (spec 1).
 #
-# release: runs the Rust tests, sets the version (Cargo.toml and Cargo.lock, the extension's
-#          package.json, the metainfo's <release>), commits and tags it, builds the Flatpak
-#          and the extension and signs both into a clone of the hwnhub channel; then pushes
-#          main and the tag, makes the GitHub release and pushes the channel.
-# hwnhub:  builds the Flatpak and the extension of an existing tag and publishes them to the
-#          channel again, for a release whose channel push failed after the tag was out.
+# Three parts, each with a version and a tag of its own, so that a change to one releases
+# that one alone (plan, Phase 3b):
+#
+# release:   Tasket. Runs the Rust tests, sets the version (Cargo.toml and Cargo.lock, the
+#            metainfo's <release>), commits and tags it, builds the Flatpak and signs it
+#            into a clone of the hwnhub channel; then pushes main and the tag, makes the
+#            GitHub release and pushes the channel.
+# extension: the Chrome extension, tagged extension/vX.Y.Z. Sets the version in its
+#            package.json, commits and tags it, builds the CRX and signs it into the
+#            channel, where Chrome installs and updates it from; then pushes main, the tag
+#            and the channel.
+# crates:    tasket-probe and tasket-probe-macros, tagged tasket-probe/vX.Y.Z, both at that
+#            version. Runs their tests, sets the version, commits and tags it, and
+#            scripts/publish-probe packages both into the channel's Cargo registry; then
+#            pushes main, the tag and the channel.
+# hwnhub:    builds the Flatpak of an existing Tasket tag and publishes it to the channel
+#            again, for a release whose channel push failed after the tag was out.
 #
 # scripts/build-flatpak builds in a Flatpak installation of its own, and hwnhub's publish.sh,
 # from a fresh clone of hwnhub in the work folder, signs the build with the channel's key.
-# The browser extension's released build is packed as a CRX with hwnhub's lib/crx.py and
-# its own key, and publish-crx.sh puts it beside the Flatpak, where Chrome finds its
-# updates (plan, Phase 3b). scripts/publish-probe puts tasket-probe and tasket-probe-macros
-# into the channel's Cargo registry when a version is not there yet (plan, Phase 8).
-# Modelled on bakkit's release script.
+# The extension is packed as a CRX with hwnhub's lib/crx.py and its own key, and
+# publish-crx.sh puts it beside the Flatpak. Modelled on bakkit's release script.
 set -euo pipefail
 
 REPO="hawwwran/tasket"
@@ -33,23 +41,44 @@ HWNHUB_KEY="022A7AF6D8ECA4A0CFA8B9077A0ABB595C41E61B"
 EXTENSION_KEY="${TASKET_EXTENSION_KEY:-$HOME/.config/hwnhub/chrome/$APP_ID.pem}"
 EXTENSION_RELEASE="extension/release.json"
 
+CRATES=(crates/tasket-probe crates/tasket-probe-macros)
+
 # The Flatpak build keeps its private installation (runtime and SDK at the pinned commits)
 # here between releases: the work folder is removed after each one.
 FLATPAK_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/tasket-release/flatpak"
+
+# For the extension and the crates, when the channel's push failed after the tag was out:
+# a release removed within the hour is made again at the same version, and the channel,
+# which did not get it, takes it then. Later, the hwnhub clone in the work folder, which a
+# failed release keeps, still holds the channel's commit.
+AGAIN="Within the hour, remove the release in Project Manager and make it again; or push gh-pages from"
 
 describe() {
     cat <<'JSON'
 {
   "spec": 1,
   "actions": [
-    {"id": "release", "label": "Release",
-     "summary": "Sets the version, tags it, builds the Flatpak and the Chrome extension, publishes both and a new tasket-probe to the hwnhub channel and makes a GitHub release.",
+    {"id": "release", "label": "Tasket",
+     "summary": "Sets Tasket's version, tags it, builds the Flatpak, publishes it to the hwnhub channel and makes a GitHub release.",
      "tag": "v{version}",
+     "paths": ["!extension/", "!crates/tasket-probe/", "!crates/tasket-probe-macros/"],
      "notes": true,
      "dry_run": true,
      "notes_context": "Tasket is a desktop app for Linux that keeps one task queue for the coding agents (Claude Code sessions) working on the user's projects, with a browser extension to file tasks from a web page. The notes are read by its users, on GitHub and in GNOME Software."},
+    {"id": "extension", "label": "Chrome extension",
+     "summary": "Sets the extension's version, tags it, and builds, signs and publishes it to the hwnhub channel, where Chrome updates it from.",
+     "tag": "extension/v{version}",
+     "paths": ["extension/"],
+     "notes": false,
+     "dry_run": true},
+    {"id": "crates", "label": "Rust crates",
+     "summary": "Sets the version of tasket-probe and tasket-probe-macros, tags it, and publishes both to the hwnhub Cargo registry.",
+     "tag": "tasket-probe/v{version}",
+     "paths": ["crates/tasket-probe/", "crates/tasket-probe-macros/"],
+     "notes": false,
+     "dry_run": true},
     {"id": "hwnhub", "label": "hwnhub channel",
-     "summary": "Builds the Flatpak and the Chrome extension of an existing tag and publishes them and a new tasket-probe to the hwnhub channel.",
+     "summary": "Builds the Flatpak of an existing Tasket tag and publishes it to the hwnhub channel again.",
      "kind": "publish",
      "tag": "v{version}",
      "dry_run": true}
@@ -58,7 +87,8 @@ describe() {
 JSON
 }
 
-# The version of the app the channel serves now; nothing when it is not there yet.
+# The version the channel serves now of the Flatpak (kind flatpak) or of the extension
+# (kind chrome); nothing when it is not there yet.
 channel_version() {
     curl -fsS --max-time 15 "$HWNHUB_URL/apps.json" 2>/dev/null | python3 -c '
 import json, sys
@@ -66,9 +96,31 @@ try:
     apps = json.load(sys.stdin)
 except ValueError:
     sys.exit(0)
-# The entry of the Flatpak: the extension has one of its own, of kind chrome.
 print(next((a["version"] for a in apps
-            if a.get("app_id") == sys.argv[1] and a.get("kind", "flatpak") == "flatpak"), ""))' "$APP_ID" || true
+            if a.get("app_id") == sys.argv[1] and a.get("kind", "flatpak") == sys.argv[2]), ""))' \
+        "$APP_ID" "$1" || true
+}
+
+# Whether GitHub Pages serves $PM_VERSION of the part: flatpak, chrome or crates.
+served() {
+    case "$1" in
+        crates)
+            curl -fsS --max-time 15 "$HWNHUB_URL/cargo/index/ta/sk/tasket-probe" 2>/dev/null |
+                grep -qF "\"vers\":\"$PM_VERSION\""
+            ;;
+        *) [ "$(channel_version "$1")" = "$PM_VERSION" ] ;;
+    esac
+}
+
+# The version a part's own files carry.
+tasket_version() {
+    sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' Cargo.toml
+}
+extension_version() {
+    python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' extension/package.json
+}
+crates_version() {
+    sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' "${CRATES[0]}/Cargo.toml"
 }
 
 check_tools() {
@@ -150,24 +202,35 @@ check_extension_key() {
 
 check() {
     local action="${1:-release}" ready=0 current
-    # What scripts/build-flatpak, the extension's build, publish.sh and publish-crx.sh run.
-    local build_tools=(git gh cargo python3 curl flatpak ostree gpg cpio xz objdump node pnpm openssl)
+    # What scripts/build-flatpak and publish.sh run.
+    local flatpak_tools=(git gh cargo python3 curl flatpak ostree gpg cpio xz objdump openssl)
     case "$action" in
         release)
-            check_tools "${build_tools[@]}" || ready=1
+            check_tools "${flatpak_tools[@]}" || ready=1
             check_pyyaml || ready=1
             check_hwnhub_key || ready=1
+            check_github "$REPO" "$HWNHUB_REPO" || ready=1
+            current=$(tasket_version)
+            ;;
+        extension)
+            # The extension's build, lib/crx.py and publish-crx.sh.
+            check_tools git gh python3 curl node pnpm openssl || ready=1
             check_extension_key || ready=1
             check_github "$REPO" "$HWNHUB_REPO" || ready=1
-            current=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' Cargo.toml)
+            current=$(extension_version)
+            ;;
+        crates)
+            # scripts/publish-probe and publish-crate.sh.
+            check_tools git gh cargo python3 curl || ready=1
+            check_github "$REPO" "$HWNHUB_REPO" || ready=1
+            current=$(crates_version)
             ;;
         hwnhub)
-            check_tools "${build_tools[@]}" || ready=1
+            check_tools "${flatpak_tools[@]}" || ready=1
             check_pyyaml || ready=1
             check_hwnhub_key || ready=1
-            check_extension_key || ready=1
             check_github "$HWNHUB_REPO" || ready=1
-            current=$(channel_version)
+            current=$(channel_version flatpak)
             ;;
         *) echo "::fail Unknown action: $action"; return 1 ;;
     esac
@@ -175,11 +238,10 @@ check() {
     return "$ready"
 }
 
-# Sets the version in Cargo.toml and, through cargo, in Cargo.lock (cargo build --locked
-# refuses a lock that disagrees), and in the extension's package.json; and puts the release
-# with its notes on top of the metainfo's <releases>, where GNOME Software reads "what's
-# new" from.
-bump_version() {
+# Sets Tasket's version in Cargo.toml and, through cargo, in Cargo.lock (cargo build
+# --locked refuses a lock that disagrees); and puts the release with its notes on top of
+# the metainfo's <releases>, where GNOME Software reads "what's new" from.
+bump_tasket() {
     python3 - "$PM_VERSION" "${PM_NOTES_FILE:-}" "$METAINFO" <<'PY'
 import html
 import re
@@ -199,7 +261,6 @@ def replace(path, pattern, replacement):
 
 
 replace("Cargo.toml", r'(^\[workspace\.package\]\nversion = )"[^"]*"$', rf'\1"{version}"')
-replace("extension/package.json", r'^(  "version": )"[^"]*"', rf'\1"{version}"')
 
 
 def markup(line):
@@ -240,14 +301,58 @@ PY
     cargo update --workspace --offline --quiet
 }
 
-# The Flatpak from the clone, signed with the channel's key into a fresh hwnhub clone's
-# gh-pages. Nothing leaves the machine here.
-build_into_channel() {
+bump_extension() {
+    python3 -I - "$PM_VERSION" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path("extension/package.json")
+text, found = re.subn(r'^(  "version": )"[^"]*"', rf'\1"{sys.argv[1]}"', path.read_text(), count=1, flags=re.M)
+if found != 1:
+    sys.exit(f"{path}: no version line found")
+path.write_text(text)
+PY
+}
+
+# Both crates at one version: the macros' marks call the probe's `here`, and an app takes
+# the two together. Their versions are in Cargo.lock too, as workspace members.
+bump_crates() {
+    python3 -I - "$PM_VERSION" "${CRATES[@]/%//Cargo.toml}" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+version = sys.argv[1]
+for name in sys.argv[2:]:
+    path = Path(name)
+    text, found = re.subn(r'^version = "[^"]*"$', f'version = "{version}"', path.read_text(), count=1, flags=re.M)
+    if found != 1:
+        sys.exit(f"{path}: no version line found")
+    path.write_text(text)
+PY
+    cargo update --workspace --offline --quiet
+}
+
+# Commits the version files staged and tags the result. A release removed and made again
+# finds the version set already: no empty commit then.
+commit_and_tag() {
+    git diff --cached --quiet || git commit --quiet -m "Release $PM_TAG"
+    git tag -a "$PM_TAG" -m "$1"
+}
+
+# A fresh clone of the hwnhub channel, which a part is signed or packaged into. Nothing
+# leaves the machine until push_channel.
+fetch_channel() {
     hub="$PM_WORK_DIR/hwnhub"
     echo "::step Fetching the hwnhub channel"
     rm -rf "$hub"
     git clone --quiet "https://github.com/$HWNHUB_REPO.git" "$hub"
+}
 
+# The Flatpak from the clone, signed with the channel's key into the hwnhub clone's
+# gh-pages.
+build_into_channel() {
     echo "::step Building the Flatpak"
     if ! scripts/build-flatpak --out "$FLATPAK_CACHE" </dev/null; then
         echo "::fail Building the Flatpak failed; nothing was pushed"
@@ -273,17 +378,18 @@ build_into_channel() {
         echo "::fail publish.sh made no commit for $APP_ID $PM_VERSION on gh-pages; nothing was pushed"
         exit 1
     fi
-    extension_into_channel
-    probe_into_channel
 }
 
 # The extension's released build, packed and signed with its own key, beside the Flatpak in
-# the hwnhub clone's gh-pages. Nothing leaves the machine here either.
+# the hwnhub clone's gh-pages. publish-crx.sh refuses a version older than the one
+# published, and the published one with other contents.
 extension_into_channel() {
     echo "::step Building the browser extension"
     local crx="$PM_WORK_DIR/$APP_ID-$PM_VERSION.crx" id packed
     id=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$EXTENSION_RELEASE")
-    if ! (cd extension && pnpm install --frozen-lockfile --silent && pnpm exec wxt build --mode release) </dev/null; then
+    # check: the type check of the source and of the e2e tests.
+    if ! (cd extension && pnpm install --frozen-lockfile --silent && pnpm check &&
+        pnpm exec wxt build --mode release) </dev/null; then
         echo "::fail Building the extension failed; nothing was pushed"
         exit 1
     fi
@@ -309,9 +415,8 @@ extension_into_channel() {
     fi
 }
 
-# tasket-probe and its macros into the channel's Cargo registry when a version is not there
-# yet; a changed crate whose version is published stops the release. Nothing leaves the
-# machine.
+# tasket-probe and its macros into the channel's Cargo registry when the version is not
+# there yet; a changed crate whose version is published stops the release.
 probe_into_channel() {
     echo "::step Putting tasket-probe and its macros into the hwnhub registry"
     local said
@@ -322,16 +427,37 @@ probe_into_channel() {
     echo "$said"
 }
 
+# A dry run stops here, before anything leaves the machine.
+dry_run_ends() {
+    [ "${PM_DRY_RUN:-}" = 1 ] || return 1
+    echo "::warn Dry run: $PM_TAG was made in the clone and the channel commit in $PM_WORK_DIR; nothing was pushed"
+}
+
+# $1 goes on the failure for a tag that did not go out after the branch did.
+push_main_and_tag() {
+    echo "::step Pushing $PM_DEFAULT_BRANCH and $PM_TAG"
+    if ! git push --quiet origin "HEAD:$PM_DEFAULT_BRANCH"; then
+        echo "::fail Pushing $PM_DEFAULT_BRANCH failed; nothing was pushed"
+        exit 1
+    fi
+    echo "::commit $(git rev-parse HEAD)"
+    if ! git push --quiet origin "$PM_TAG"; then
+        echo "::fail $PM_DEFAULT_BRANCH is pushed but $PM_TAG is not: push the tag from the clone$1"
+        exit 1
+    fi
+}
+
+# Pushes the channel, then waits until GitHub Pages serves the part ($1, as `served` takes
+# it). $2 says how to publish it again when the push fails.
 push_channel() {
     echo "::step Pushing the hwnhub channel"
     if ! git -C "$hub" push --quiet origin gh-pages; then
-        echo "::fail Pushing gh-pages of $HWNHUB_REPO failed." \
-            "If $PM_TAG is out already, the 'hwnhub channel' action publishes it again"
+        echo "::fail Pushing gh-pages of $HWNHUB_REPO failed. $2"
         exit 1
     fi
     echo "::step Waiting for GitHub Pages to serve $PM_VERSION"
     for _ in $(seq 36); do
-        [ "$(channel_version)" = "$PM_VERSION" ] && return 0
+        served "$1" && return 0
         sleep 5
     done
     echo "::warn $HWNHUB_URL does not serve $PM_VERSION after 3 minutes; GitHub Pages may be slow:" \
@@ -346,12 +472,11 @@ run_release() {
     fi
 
     echo "::step Setting the version to $PM_VERSION"
-    bump_version
-    git add Cargo.toml Cargo.lock extension/package.json "$METAINFO"
-    # A release removed and made again finds the version set already: no empty commit then.
-    git diff --cached --quiet || git commit --quiet -m "Release $PM_TAG"
-    git tag -a "$PM_TAG" -m "$APP_NAME $PM_VERSION"
+    bump_tasket
+    git add Cargo.toml Cargo.lock "$METAINFO"
+    commit_and_tag "$APP_NAME $PM_VERSION"
 
+    fetch_channel
     build_into_channel
 
     local body="$PM_WORK_DIR/release-body.md"
@@ -378,22 +503,10 @@ run_release() {
         fi
     } >"$body"
 
-    if [ "${PM_DRY_RUN:-}" = 1 ]; then
-        echo "::warn Dry run: $PM_TAG was made in the clone and the channel commit in $PM_WORK_DIR; nothing was pushed"
-        return 0
-    fi
+    dry_run_ends && return 0
 
     echo "::point-of-no-return"
-    echo "::step Pushing $PM_DEFAULT_BRANCH and $PM_TAG"
-    if ! git push --quiet origin "HEAD:$PM_DEFAULT_BRANCH"; then
-        echo "::fail Pushing $PM_DEFAULT_BRANCH failed; nothing was pushed"
-        exit 1
-    fi
-    echo "::commit $(git rev-parse HEAD)"
-    if ! git push --quiet origin "$PM_TAG"; then
-        echo "::fail $PM_DEFAULT_BRANCH is pushed but $PM_TAG is not: push the tag from the clone, then make the release"
-        exit 1
-    fi
+    push_main_and_tag ", then make the release"
 
     echo "::step Creating the GitHub release"
     if ! gh release create "$PM_TAG" --repo "$REPO" --title "$APP_NAME $PM_VERSION" --notes-file "$body"; then
@@ -402,30 +515,68 @@ run_release() {
         exit 1
     fi
 
-    push_channel
+    push_channel flatpak "If $PM_TAG is out already, the 'hwnhub channel' action publishes it again"
     echo "::url $(gh release view "$PM_TAG" --repo "$REPO" --json url --jq .url)"
 }
 
-run_hwnhub() {
-    build_into_channel
-    if [ "${PM_DRY_RUN:-}" = 1 ]; then
-        echo "::warn Dry run: the channel commit was made in $PM_WORK_DIR and not pushed"
-        return 0
+run_extension() {
+    # Chrome takes one to four numbers.
+    if ! [[ "$PM_VERSION" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$ ]]; then
+        echo "::fail $PM_VERSION is not a version Chrome takes (one to four numbers); nothing was changed"
+        exit 1
     fi
+    echo "::step Setting the extension's version to $PM_VERSION"
+    bump_extension
+    git add extension/package.json
+    commit_and_tag "$APP_NAME extension $PM_VERSION"
+
+    fetch_channel
+    extension_into_channel
+    dry_run_ends && return 0
+
     echo "::point-of-no-return"
-    push_channel
+    push_main_and_tag ", then push gh-pages from $hub"
+    push_channel chrome "$AGAIN $hub"
+    echo "::url $HWNHUB_URL/"
+}
+
+run_crates() {
+    echo "::step Running the crates' tests"
+    if ! cargo test --locked -j 2 -p tasket-probe --features iced,egui </dev/null ||
+        ! cargo test --locked -j 2 -p tasket-probe-macros </dev/null; then
+        echo "::fail The crates' tests failed; nothing was changed"
+        exit 1
+    fi
+    echo "::step Setting the crates' version to $PM_VERSION"
+    bump_crates
+    git add "${CRATES[@]/%//Cargo.toml}" Cargo.lock
+    commit_and_tag "tasket-probe and tasket-probe-macros $PM_VERSION"
+
+    fetch_channel
+    probe_into_channel
+    dry_run_ends && return 0
+
+    echo "::point-of-no-return"
+    push_main_and_tag ", then push gh-pages from $hub"
+    push_channel crates "$AGAIN $hub"
+    echo "::url $HWNHUB_URL/cargo/index/ta/sk/tasket-probe"
+}
+
+run_hwnhub() {
+    fetch_channel
+    build_into_channel
+    dry_run_ends && return 0
+    echo "::point-of-no-return"
+    push_channel flatpak "Run this action again"
     echo "::url $HWNHUB_URL/"
 }
 
 run() {
     : "${PM_VERSION:?}" "${PM_TAG:?}" "${PM_WORK_DIR:?}" "${PM_SOURCE_DIR:?}"
-    # The extension carries the release's version, and Chrome takes one to four numbers.
-    if ! [[ "$PM_VERSION" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){0,3}$ ]]; then
-        echo "::fail $PM_VERSION is not a version Chrome takes (one to four numbers); nothing was changed"
-        exit 1
-    fi
     case "${1:-}" in
         release) : "${PM_DEFAULT_BRANCH:?}"; run_release ;;
+        extension) : "${PM_DEFAULT_BRANCH:?}"; run_extension ;;
+        crates) : "${PM_DEFAULT_BRANCH:?}"; run_crates ;;
         hwnhub) run_hwnhub ;;
         *) echo "::fail Unknown action: ${1:-}"; exit 2 ;;
     esac

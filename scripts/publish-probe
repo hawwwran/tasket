@@ -6,13 +6,14 @@
 #
 #   scripts/publish-probe --hub DIR --work DIR
 #
-# A crate's version follows its toolkits, not Tasket's, so most releases find it in the
-# registry already. A version not there yet is packaged with `cargo package`, which builds
-# it against this workspace's lock, and handed to the clone's publish-crate.sh, which
-# commits it on gh-pages. A version there already is compared with what would be packaged
-# now: the same files publish nothing, and other files stop the release, as a published
-# version is never replaced and the change would reach no app. Left out of the comparison
-# are .cargo_vcs_info.json, which names the commit packaged from, and Cargo.lock, which an
+# The release script's `crates` action sets the crates' version before it runs this, so a
+# version is in the registry already only when a release is made again. A version not
+# there yet is packaged with `cargo package`, which builds it against this workspace's
+# lock, and handed to the clone's publish-crate.sh, which commits it on gh-pages. A
+# version there already is compared with what would be packaged now: the same files
+# publish nothing, and other files stop the release, as a published version is never
+# replaced and the change would reach no app. Left out of the comparison are
+# .cargo_vcs_info.json, which names the commit packaged from, and Cargo.lock, which an
 # app that takes the crate does not read.
 #
 # A line on stdout for each crate says what was done; everything else goes to stderr.

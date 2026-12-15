@@ -12,9 +12,9 @@ left. Phase 7c, questions with choices, is built the same day and not tried with
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
 Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 6 were
-built and tried by 2026-12-15 (results in section 12); the crates are published with the
-next release, and bakkit taking them from the registry is left. Phase 9, agents using
-Rust desktop apps, is planned to follow it.
+built and tried by 2026-12-15 (results in section 12); the crates' first release, from
+an action of their own, and bakkit taking them from the registry are left. Phase 9,
+agents using Rust desktop apps, is planned to follow it.
 Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -1425,8 +1425,8 @@ then checks that URL for updates every few hours
   `fkhengkdpbohahkncljcfggaegpphmbe`), and has to be backed up: losing it means a new id,
   and every install has to be removed and paired again. `extension/release.json` holds its
   public half and the update URL, which `wxt build --mode release` puts in the manifest.
-- Each release packs the extension as a CRX with hwnhub's `lib/crx.py`, and hwnhub's
-  `publish-crx.sh` puts it and its update manifest on `gh-pages`.
+- Each of its releases packs the extension as a CRX with hwnhub's `lib/crx.py`, and
+  hwnhub's `publish-crx.sh` puts it and its update manifest on `gh-pages`.
 - The app writes the files after one password prompt (`pkexec`), asks the user to restart
   the browsers, then pairs: it shows the code and opens the extension's options page.
 - Brave is covered the same way, with the same password prompt. It is not a Google build,
@@ -1477,15 +1477,27 @@ then checks that URL for updates every few hours
 - Chrome updates the extension from its update URL by itself.
 
 **Release.** `.project-manager/release`, per Project Manager's spec
-(`~/git/project-manager/docs/project-folder.md`), on the model of bakkit's:
+(`~/git/project-manager/docs/project-folder.md`), on the model of bakkit's. Since
+2026-12-15 Tasket, the extension and the crates of Phase 8 each have an action with a
+version and a tag of their own, and Project Manager lists each one's commits from its
+folders only, so a change to one part releases that part and leaves the others' versions
+as they are. Up to Tasket 0.4.2 the extension carried Tasket's version and went out with
+it.
 
-- `release`: runs the tests, bumps the version in the workspace and the extension, tags
-  `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, packs the
-  extension's released build as a CRX with hwnhub's `lib/crx.py` and publishes it with
-  `publish-crx.sh`, and makes the GitHub release.
-- `hwnhub`: publishes an existing tag to the channel again.
-- `check`: the hwnhub GPG key and the extension's key are in place, `gh` is logged in, and
-  the build's tools are installed.
+- `release`: Tasket. Runs the tests, bumps the version in the workspace and the metainfo,
+  tags `v{version}`, builds the Flatpak and publishes it with hwnhub's `publish.sh`, and
+  makes the GitHub release. Its commits leave out `extension/` and the crates' folders.
+- `extension`: bumps the version in `extension/package.json`, tags
+  `extension/v{version}`, type-checks the extension, packs its released build as a CRX
+  with hwnhub's `lib/crx.py` and publishes it with `publish-crx.sh`.
+- `crates`: tasket-probe and tasket-probe-macros at one version. Runs their tests, bumps
+  both, tags `tasket-probe/v{version}`, and `scripts/publish-probe` puts them into
+  hwnhub's Cargo registry (Phase 8).
+- `hwnhub`: publishes an existing Tasket tag's Flatpak to the channel again. When the
+  channel's push fails for the extension or the crates, the release is removed in Project
+  Manager and made again at the same version.
+- `check`: for each action, the keys it signs with (hwnhub's GPG key, the extension's) are
+  in place, `gh` is logged in, and its tools are installed.
 - `scripts/build-flatpak` builds the manifest `com.hawwwran.tasket.yaml` as bakkit's
   does, without `org.flatpak.Builder`: in a Flatpak installation of its own that holds
   the runtime and the SDK at the commits the manifest pins, without network, from the
@@ -2436,12 +2448,12 @@ that is possible; that stays an option for later.
 
 **Getting it**
 
-- Each Tasket release publishes the crate to a Cargo registry on hwnhub, beside the Flatpak
-  and the extension, when its version is not there yet. A sparse registry is static files
-  over HTTPS: a `config.json`, an index file per crate with a line per version, and the
-  `.crate` files `cargo package` makes. hwnhub's `publish-crate.sh` writes them, and the
-  release runs it through `scripts/publish-probe` in the hwnhub clone it already publishes
-  from. The registry has no publish API, so `cargo publish` is not used. GitHub Pages
+- The crates' own release (the `crates` action of Phase 3b's "Release") publishes them to
+  a Cargo registry on hwnhub, beside the Flatpak and the extension. A sparse registry is
+  static files over HTTPS: a `config.json`, an index file per crate with a line per
+  version, and the `.crate` files `cargo package` makes. hwnhub's `publish-crate.sh`
+  writes them, and the release runs it through `scripts/publish-probe` in a clone of
+  hwnhub. The registry has no publish API, so `cargo publish` is not used. GitHub Pages
   caches for some minutes, so a new version can take that long to show.
 - A published version is never replaced: every app's `Cargo.lock` holds the package's
   checksum. So `scripts/publish-probe` compares a version found in the registry with what
@@ -2934,10 +2946,11 @@ crates meet an app other than Tasket before 0.1.0 is published for good:
   and the source `window.rs:401:27`: there the card's `column!` names the row's
   variable, built a few lines above.
 
-Not done: a release, which publishes both crates, and bakkit taking them from the real
-registry (this phase's "Done when").
+Not done: the crates' first release, which publishes both, and bakkit taking them from
+the real registry (this phase's "Done when"). Since 2026-12-15 the crates have a release
+action of their own (Phase 3b's "Release"), tried as a dry run of 0.1.1.
 
-Open: a release, and the yanked crates in the workspace's lock.
+Open: the crates' first release, and the yanked crates in the workspace's lock.
 
 ### Phase 9: agents using Rust desktop apps
 

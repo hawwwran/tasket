@@ -20,7 +20,7 @@ start at login, Claude Code, Codex, and the browser extension in Chrome.
 
 ## Picking widgets in your Rust app
 
-Phase 8 of the plan, not published yet: the next Tasket release publishes version 0.1.0.
+Phase 8 of the plan, not published yet: the crates' first release will be version 0.1.0.
 `crates/tasket-probe/examples/pick.rs` is a small Iced app with it built in, to try it
 from a checkout of this repository.
 
@@ -30,7 +30,7 @@ your app's window, and file a task with the widget's text, its place in the wind
 screenshot. It is for Iced 0.14 and egui 0.33. It is licensed MIT OR Apache-2.0, apart
 from the rest of Tasket, so any app can take it.
 
-It goes into dev builds only. Each Tasket release publishes it to a Cargo registry on
+It goes into dev builds only. Its releases are published to a Cargo registry on
 hwnhub; name the registry once, in your app's `.cargo/config.toml`, with an alias for the
 dev build:
 
