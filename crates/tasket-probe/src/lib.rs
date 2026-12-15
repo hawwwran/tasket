@@ -29,11 +29,17 @@ mod scene;
 #[cfg(feature = "iced")]
 mod capture;
 #[cfg(feature = "iced")]
+mod deliver;
+#[cfg(feature = "iced")]
 mod http;
 #[cfg(feature = "iced")]
 mod iced_probe;
 #[cfg(feature = "iced")]
 mod link;
+#[cfg(feature = "iced")]
+mod overlay;
+#[cfg(feature = "iced")]
+mod picker;
 #[cfg(feature = "iced")]
 mod servers;
 
