@@ -138,6 +138,7 @@ fn tab<'a>(t: T, name: &'a str, on: bool, message: Message) -> Element<'a, Messa
     .into()
 }
 
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn roll<'a>(frame: Frame<'a>, wide: bool) -> Element<'a, Message> {
     let t = frame.t;
     let model = frame.model;
@@ -247,6 +248,7 @@ fn roll<'a>(frame: Frame<'a>, wide: bool) -> Element<'a, Message> {
 }
 
 /// "Ask Paul to ...": the line a new task is typed in.
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
     let t = frame.t;
     let choices: Vec<Whom> = target::choices(frame.model).into_iter().map(Whom).collect();
@@ -265,16 +267,14 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
             .menu_style(t.menu())
             .handle(ui::handle(t)),
             ui::body(t, "to").size(15),
-            ui::here(
-                text_input("change something", frame.queue.draft())
-                    .id(QUICK_ADD)
-                    .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
-                    .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
-                    .on_submit(Message::Queue(queue::Message::Add))
-                    .size(15)
-                    .padding(0)
-                    .style(t.bare_field()),
-            ),
+            text_input("change something", frame.queue.draft())
+                .id(QUICK_ADD)
+                .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
+                .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
+                .on_submit(Message::Queue(queue::Message::Add))
+                .size(15)
+                .padding(0)
+                .style(t.bare_field()),
             row![]
                 .push(frame.apps.control(t))
                 .push(frame.attached.clip(t, Slot::New))
@@ -483,6 +483,7 @@ fn side_button<'a>(t: T, label: String, message: Message) -> Element<'a, Message
 }
 
 /// An agent's question in its own colour, and the line it is answered in.
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn asked<'a>(frame: Frame<'a>, agent: &'a Agent, task: &'a Task) -> Element<'a, Message> {
     let t = frame.t;
     let hue = t.hue(Some(agent.id));

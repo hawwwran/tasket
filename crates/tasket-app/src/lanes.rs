@@ -33,6 +33,7 @@ const CARD_GAP: f32 = 6.0;
 /// The window's width from which a task shows beside its list.
 pub(crate) const BESIDE: f32 = 1080.0;
 
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 pub(crate) fn view<'a>(
     frame: Frame<'a>,
     notices: Vec<Element<'a, Message>>,
@@ -85,6 +86,7 @@ pub(crate) fn view<'a>(
     row![rail(frame), ui::vrule(t), main.width(Length::Fill)].into()
 }
 
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn rail<'a>(frame: Frame<'a>) -> Element<'a, Message> {
     let t = frame.t;
     let model = frame.model;
@@ -327,6 +329,7 @@ fn standing(model: &Model, agent: &Agent) -> RailEntry {
     }
 }
 
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn agent_entry<'a>(t: T, model: &Model, agent: &'a Agent, on: bool) -> Element<'a, Message> {
     let standing = standing(model, agent);
     let voice = if standing.asks { t.ask } else { t.muted };
@@ -354,6 +357,7 @@ fn agent_entry<'a>(t: T, model: &Model, agent: &'a Agent, on: bool) -> Element<'
 }
 
 /// The lane's queue, `width` wide: a line to add a task, the lane's name, its tasks.
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
     let t = frame.t;
     let model = frame.model;

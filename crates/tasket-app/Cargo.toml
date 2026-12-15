@@ -22,11 +22,12 @@ tasket-client.workspace = true
 tasket-install.workspace = true
 # The picker, so that Tasket's own widgets can be picked in a dev build (plan, Phase 8).
 tasket-probe = { workspace = true, features = ["iced"], optional = true }
+tasket-probe-macros = { workspace = true, optional = true }
 tasket-types = { workspace = true, features = ["paths"] }
 tokio.workspace = true
 
 [features]
-tasket = ["dep:tasket-probe"]
+tasket = ["dep:tasket-probe", "dep:tasket-probe-macros"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

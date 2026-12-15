@@ -26,6 +26,11 @@ compile_error!(
     "tasket-probe is for dev builds only: build the release without the feature that brings it in"
 );
 
+// tasket-probe-macros marks widgets with `::tasket_probe::here`, which the crate's own
+// tests reach by this name.
+#[cfg(test)]
+extern crate self as tasket_probe;
+
 #[cfg(any(feature = "iced", feature = "egui", test))]
 mod scene;
 

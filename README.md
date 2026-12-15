@@ -129,6 +129,23 @@ calls `here` passes the place on to where the helper is called with
 `#[cfg_attr(feature = "tasket", track_caller)]`. The mark draws nothing and takes no input,
 but it turns the widget into an `Element`: call `here` after the widget's own methods.
 
+To mark a whole view at once, take `tasket-probe-macros` as well, under the same feature:
+
+```toml
+[dependencies]
+tasket-probe-macros = { version = "0.1", registry = "hwnhub", optional = true }
+
+[features]
+tasket = ["dep:tasket-probe", "dep:tasket-probe-macros"]
+```
+
+and put `#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]` on a view function, an
+`impl` block or an inline module. It marks each item of `column!`, `row!`, `stack!` and
+`grid!` with the item's own line and column, and leaves Iced's spaces and rules unmarked, so
+that a click between two widgets still picks what holds them. Widgets added with `push` or
+built outside those macros take `here` by hand. The marks call `::tasket_probe::here`: keep
+the dependency named `tasket-probe`.
+
 - `cargo dev` runs the app with the picker. Every running Tasket server of a release that
   supports it lists the app, and any of them can start a pick.
 - `TASKET_DATA_DIR=<data dir> cargo dev` talks to that one server only, such as a dev

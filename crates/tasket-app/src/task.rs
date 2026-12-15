@@ -114,6 +114,7 @@ pub(crate) enum Message {
     Delete,
 }
 
+#[cfg_attr(feature = "tasket", tasket_probe_macros::locate)]
 impl State {
     /// Opens task `id`, with the reply the user left unsent on it before. `answering`
     /// puts the keyboard in the reply box.

@@ -781,7 +781,7 @@ fn shot(screenshot: &Screenshot) -> Shot {
 
 #[cfg(test)]
 mod tests {
-    use iced::widget::{Space, button, column, container, text};
+    use iced::widget::{Space, button, column, container, row, text};
 
     use super::*;
     use crate::here;
@@ -817,6 +817,31 @@ mod tests {
     #[track_caller]
     fn labelled(words: &str) -> Element<'_, (), iced::Theme> {
         here(container(text(words)).padding(4))
+    }
+
+    const LOCATED: u32 = line!();
+    #[tasket_probe_macros::locate]
+    fn located() -> Element<'static, (), iced::Theme> {
+        column![
+            text("Notes"),
+            row![button(text("Clear")), Space::new().width(40).height(40)],
+        ]
+        .into()
+    }
+
+    #[test]
+    fn locate_marks_each_item_of_a_layout_where_it_is_written() {
+        let json = picked(located(), "Notes");
+        assert_eq!(
+            json["source"],
+            serde_json::json!([{"file": file!(), "line": LOCATED + 4, "column": 13}])
+        );
+        // The button's mark is the closest; the row's is in the same file.
+        let json = picked(located(), "Clear");
+        assert_eq!(
+            json["source"],
+            serde_json::json!([{"file": file!(), "line": LOCATED + 5, "column": 18}])
+        );
     }
 
     #[test]

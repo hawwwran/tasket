@@ -2550,9 +2550,20 @@ that is possible; that stays an option for later.
   own. A pick's `source` lists the places marked on the widget and on those around it,
   the closest first and one per file, as a page's does. The app calls a `here` of its
   own, the crate's with its feature on and the widget as it is without, and a helper of
-  the app's passes the place on to its caller with `track_caller`. Then an attribute
-  macro on `view` functions can mark each widget call with its file and line: the Rust
-  counterpart of the Vite plugin.
+  the app's passes the place on to its caller with `track_caller`.
+- `tasket-probe-macros`, the Rust counterpart of the Vite plugin, is an attribute, `locate`,
+  on a view function, an `impl` block or an inline module. It wraps each item of Iced's
+  `column!`, `row!`, `stack!` and `grid!` in `::tasket_probe::here`, spanned at the item,
+  so the place is the item's own line and column. Only those four: Iced turns their items
+  into elements with `Element::from`, so whatever compiles there compiles inside `here`,
+  while a macro cannot tell a widget's `push` from a `Vec`'s or Iced's `container` from an
+  app's function of that name. Iced's spaces and rules stay unmarked, by the names of
+  their helpers: they report nothing of themselves, and a marked one would stand as a
+  widget a click between two others picks. A proc macro is a crate of its own; it is MIT
+  OR Apache-2.0 too, on tasket-probe's version line, and depends on syn, quote and
+  proc-macro2 alone. Neither crate depends on the other, so `scripts/publish-probe`
+  packages and publishes each as it did tasket-probe, and an app takes both under its
+  feature, whose `cfg_attr` leaves a release build without either.
 
 **Data and interfaces** (sections 7 and 8 change as this is built)
 

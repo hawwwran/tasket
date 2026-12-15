@@ -1,0 +1,22 @@
+[package]
+name = "tasket-probe-macros"
+description = "Marks the widgets an Iced view lays out with where they are written, for tasket-probe's picks"
+# On tasket-probe's line, whose `here` it calls: 0.1 is for Iced 0.14.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+# As tasket-probe's, so that any app can build it in (plan, section 2).
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hawwwran/tasket"
+# Never `cargo publish`: scripts/publish-probe packages it into hwnhub's Cargo registry
+# beside tasket-probe.
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# Ranges with the versions in Tasket's lock as lower bounds, as tasket-probe's are.
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "2.0.119", features = ["full", "visit-mut"] }

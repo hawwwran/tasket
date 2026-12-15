@@ -17,6 +17,7 @@ tasket-core = { path = "crates/tasket-core" }
 tasket-install = { path = "crates/tasket-install" }
 tasket-mcp = { path = "crates/tasket-mcp" }
 tasket-probe = { path = "crates/tasket-probe" }
+tasket-probe-macros = { path = "crates/tasket-probe-macros" }
 tasket-server = { path = "crates/tasket-server" }
 tasket-types = { path = "crates/tasket-types" }
 

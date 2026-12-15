@@ -35,6 +35,8 @@ serde_json = { version = "1.0.154", optional = true }
 iced.workspace = true
 # The tests run egui without a window, and lay out text with its default fonts.
 egui = "=0.33.3"
+# A test of the marks it makes, which call this crate's `here`.
+tasket-probe-macros.workspace = true
 tempfile.workspace = true
 
 [[example]]

@@ -12,9 +12,9 @@
 # from a fresh clone of hwnhub in the work folder, signs the build with the channel's key.
 # The browser extension's released build is packed as a CRX with hwnhub's lib/crx.py and
 # its own key, and publish-crx.sh puts it beside the Flatpak, where Chrome finds its
-# updates (plan, Phase 3b). scripts/publish-probe puts tasket-probe into the channel's Cargo
-# registry when its version is not there yet (plan, Phase 8). Modelled on bakkit's release
-# script.
+# updates (plan, Phase 3b). scripts/publish-probe puts tasket-probe and tasket-probe-macros
+# into the channel's Cargo registry when a version is not there yet (plan, Phase 8).
+# Modelled on bakkit's release script.
 set -euo pipefail
 
 REPO="hawwwran/tasket"
@@ -309,10 +309,11 @@ extension_into_channel() {
     fi
 }
 
-# tasket-probe into the channel's Cargo registry when its version is not there yet; a
-# changed crate whose version is published stops the release. Nothing leaves the machine.
+# tasket-probe and its macros into the channel's Cargo registry when a version is not there
+# yet; a changed crate whose version is published stops the release. Nothing leaves the
+# machine.
 probe_into_channel() {
-    echo "::step Putting tasket-probe into the hwnhub registry"
+    echo "::step Putting tasket-probe and its macros into the hwnhub registry"
     local said
     if ! said=$(scripts/publish-probe --hub "$hub" --work "$PM_WORK_DIR" </dev/null); then
         echo "::fail tasket-probe did not go into the channel (the line above says why); nothing was pushed"
