@@ -2794,10 +2794,51 @@ Seen while trying it:
 - The crate inherits `rust-version = "1.100"`, so an app on an older toolchain cannot
   build it. bakkit pins 1.100.0 too.
 
+**Step 5**, built and tried on 2026-12-15 in two commits:
+
+- **Shared with Iced.** The picking state, the list of servers and the delivery of a pick
+  came out of the Iced module first (`picker.rs`, `overlay.rs`, `deliver.rs`), so both
+  toolkits use the same ones; the Iced probe works as before.
+- **The probe.** Behind the feature `egui`: egui 0.33.3 without default features, so the
+  app's own features choose the fonts. `tasket_probe::egui::Probe` stands apart from
+  Iced's `Probe`, as one build may have both features on. An eframe app makes the two
+  calls the section above names. With `egui` on, a release build stops at the crate's
+  `compile_error!`, as `cargo check --release -p tasket-probe --features egui` showed.
+- **What a pick holds.** The rectangles of the pass's `Ui`s and widgets, what each
+  senses, and the texts the pass painted, on the topmost layer under the pointer. Two
+  things in egui's order needed handling. After all the others it registers one more
+  widget as large as the window, so a text goes to the deepest widget around it, as
+  `Scene::hit` chooses. It registers a window's title bar after what is in the window, so
+  the widgets in each are put in reading order, and a window's first words are its title.
+- **Keys and the screenshot.** egui-winit turns Ctrl+Shift+C into `Event::Copy` with no
+  key event, so the probe takes either. It gives the digit row's keys by their place on a
+  Czech layout too, so a digit chooses a server as in Iced. The screenshot comes back in a
+  later frame's input as `Event::Screenshot` with the probe's own user data, and an app's
+  own screenshots pass by; the probe asks for frames while it waits and gives up after
+  3 s.
+- **Tests.** egui's `Context` runs without a window in the crate's tests. A click picks
+  the words "Clear", and the app's button gets neither the click, the key nor the
+  screenshot; Alt+Up goes to the button around them; with two servers the key lists them,
+  a click off the list closes it, and the digit row's second key, typed as "ě", chooses
+  the second; a window over a panel hides the panel's widgets and gives its title.
+- **The lock** gained egui, epaint, emath, ecolor and epaint_default_fonts 0.33.3
+  (published 2025-12-11) and nohash-hasher 0.2.0; egui's other dependencies were in it
+  already. The default fonts serve the tests only.
+- **By hand.** A throwaway copy of easy-player (eframe 0.33.3 with glow, under XWayland)
+  took the crate by path behind a feature `tasket` and built on Rust 1.100.0. Started
+  without `TASKET_DATA_DIR`, it linked to the dev server; the user picked in it and found
+  it working, and the probe's log shows the pick sent to the dev server. The copy's lock
+  gained serde_json 1.0.154, itoa 1.0.19 and zmij 1.0.23, the versions Tasket locks.
+  easy-player's own repository was not touched.
+
+Seen while trying it: easy-player builds on Rust 1.91. On 1.100, which the crate needs,
+its own code gives 15 warnings of the float literal fallback lint, none of them in the
+crate.
+
 Not done: a release, which publishes 0.1.0, and bakkit taking it from the real registry
 (this phase's "Done when").
 
-Open: steps 5 and 6, a release, and the yanked crates in the workspace's lock.
+Open: step 6, a release, and the yanked crates in the workspace's lock.
 
 ### Phase 6: extended support
 
