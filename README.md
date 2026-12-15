@@ -27,7 +27,7 @@ from a checkout of this repository.
 What the browser extension does on a web page, `tasket-probe` will do in a Rust desktop
 app: start *Pick element* from Tasket or press Ctrl+Shift+C in your app, click a widget in
 your app's window, and file a task with the widget's text, its place in the window and a
-screenshot. It is for Iced 0.14 first, then egui. It is licensed MIT OR Apache-2.0, apart
+screenshot. It is for Iced 0.14 and egui 0.33. It is licensed MIT OR Apache-2.0, apart
 from the rest of Tasket, so any app can take it.
 
 It goes into dev builds only. Each Tasket release publishes it to a Cargo registry on
@@ -42,7 +42,8 @@ index = "sparse+https://hawwwran.github.io/hwnhub/cargo/index/"
 dev = "run --features tasket"
 ```
 
-Take the crate as an optional dependency behind a feature of your own, in `Cargo.toml`:
+Take the crate as an optional dependency behind a feature of your own, in `Cargo.toml`,
+with the feature of your toolkit, `iced` or `egui`:
 
 ```toml
 [dependencies]
@@ -80,6 +81,34 @@ let content = self.probe.wrap(content, Message::Probe);
 subscriptions.push(self.probe.subscription().map(Message::Probe));
 ```
 
+An egui app on eframe takes three: the probe sees the input before egui does, to keep
+your app's clicks and keys from it while you pick, and reads your widgets after your UI:
+
+```rust
+struct App {
+    #[cfg(feature = "tasket")]
+    probe: tasket_probe::egui::Probe, // tasket_probe::egui::Probe::new() where the state is made
+    // ...
+}
+
+impl eframe::App for App {
+    #[cfg(feature = "tasket")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.probe.input(raw_input);
+    }
+
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // your UI, then
+        #[cfg(feature = "tasket")]
+        self.probe.show(ctx);
+    }
+}
+```
+
+egui keeps no names or types of its widgets, so a pick in an egui app tells a widget by
+its words, what it reacts to (a click, a drag, the keyboard's focus), the widgets around it
+with their first words, and the screenshot.
+
 - `cargo dev` runs the app with the picker. Every running Tasket server of a release that
   supports it lists the app, and any of them can start a pick.
 - `TASKET_DATA_DIR=<data dir> cargo dev` talks to that one server only, such as a dev
@@ -89,7 +118,7 @@ subscriptions.push(self.probe.subscription().map(Message::Probe));
   Cargo still puts the crate in `Cargo.lock`, so hwnhub has to be reachable when the lock
   is made or the dependencies are vendored.
 - `cargo update` brings new releases of the crate. Its version follows the toolkits it
-  supports: 0.1 is for Iced 0.14.
+  supports: 0.1 is for Iced 0.14 and egui 0.33.
 
 ## Developing Tasket
 

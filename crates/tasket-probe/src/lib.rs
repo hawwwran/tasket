@@ -1,7 +1,9 @@
 //! Picks a widget in the dev build of a Rust desktop app, as Tasket's browser extension
 //! picks an element on a web page (plan, Phase 8). The app builds the crate in behind a
 //! feature of its own, so its release build holds nothing of it. `examples/pick.rs` is a
-//! small Iced app with the five places an app adds marked.
+//! small Iced app with the five places an app adds marked. An egui app on eframe adds
+//! three: an `egui::Probe` in its state, `Probe::input` in `App::raw_input_hook` and
+//! `Probe::show` at the end of `App::update`.
 //!
 //! On GNOME's Wayland session no program can outline a widget in another program's window
 //! or learn where the pointer is over it, so the app picks for itself: Ctrl+Shift+C starts
@@ -18,30 +20,38 @@
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
 // a release build would ship the picker.
-#[cfg(all(feature = "iced", not(debug_assertions)))]
+#[cfg(all(any(feature = "iced", feature = "egui"), not(debug_assertions)))]
 compile_error!(
     "tasket-probe is for dev builds only: build the release without the feature that brings it in"
 );
 
-#[cfg(any(feature = "iced", test))]
+#[cfg(any(feature = "iced", feature = "egui", test))]
 mod scene;
 
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod capture;
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod deliver;
-#[cfg(feature = "iced")]
+#[cfg(feature = "egui")]
+mod egui_probe;
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod http;
 #[cfg(feature = "iced")]
 mod iced_probe;
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod link;
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod overlay;
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod picker;
-#[cfg(feature = "iced")]
+#[cfg(any(feature = "iced", feature = "egui"))]
 mod servers;
 
 #[cfg(feature = "iced")]
 pub use iced_probe::{Message, Probe};
+
+/// The picker for egui, apart from Iced's `Probe`: one build may have both features on.
+#[cfg(feature = "egui")]
+pub mod egui {
+    pub use crate::egui_probe::Probe;
+}

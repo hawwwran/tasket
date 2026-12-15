@@ -25,11 +25,13 @@ impl Rect {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 
+    #[cfg(any(feature = "iced", test))]
     fn shifted(self, dx: f32, dy: f32) -> Self {
         Self::new(self.x + dx, self.y + dy, self.width, self.height)
     }
 
     /// The part of it inside `clip`, when there is one.
+    #[cfg(any(feature = "iced", test))]
     fn within(self, clip: Rect) -> Option<Self> {
         let x = self.x.max(clip.x);
         let y = self.y.max(clip.y);
@@ -40,26 +42,41 @@ impl Rect {
 }
 
 /// What a widget reports itself as. Toolkits name no widget types: Iced's button reports
-/// itself as a container, as its row and column do.
+/// itself as a container, as its row and column do, and egui tells only what a widget
+/// senses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Container,
+    #[cfg(any(feature = "iced", test))]
     Scrollable,
     Focusable,
+    #[cfg(any(feature = "iced", test))]
     TextInput,
     Text,
+    #[cfg(any(feature = "iced", test))]
     Custom,
+    #[cfg(feature = "egui")]
+    Clickable,
+    #[cfg(feature = "egui")]
+    Draggable,
 }
 
 impl Kind {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Container => "container",
+            #[cfg(any(feature = "iced", test))]
             Kind::Scrollable => "scrollable",
             Kind::Focusable => "focusable",
+            #[cfg(any(feature = "iced", test))]
             Kind::TextInput => "text input",
             Kind::Text => "text",
+            #[cfg(any(feature = "iced", test))]
             Kind::Custom => "custom",
+            #[cfg(feature = "egui")]
+            Kind::Clickable => "clickable",
+            #[cfg(feature = "egui")]
+            Kind::Draggable => "draggable",
         }
     }
 }
@@ -187,6 +204,7 @@ struct Open {
 
 impl Builder {
     /// `bounds` as the toolkit lays the widget out, before any scrolling.
+    #[cfg(any(feature = "iced", test))]
     pub(crate) fn report(
         &mut self,
         kind: Kind,
@@ -199,6 +217,31 @@ impl Builder {
             .last()
             .map_or(((0.0, 0.0), None), |open| (open.scroll, open.clip));
         let bounds = bounds.shifted(-scroll.0, -scroll.1);
+        let visible = clip.map_or(Some(bounds), |clip| bounds.within(clip));
+        self.add(kind, id, bounds, visible, text);
+    }
+
+    /// A widget whose toolkit tells what of it is in view, as egui does: it reports no
+    /// scrollables to work that out from.
+    #[cfg(feature = "egui")]
+    pub(crate) fn report_visible(
+        &mut self,
+        kind: Kind,
+        bounds: Rect,
+        visible: Option<Rect>,
+        text: Option<String>,
+    ) {
+        self.add(kind, None, bounds, visible, text);
+    }
+
+    fn add(
+        &mut self,
+        kind: Kind,
+        id: Option<String>,
+        bounds: Rect,
+        visible: Option<Rect>,
+        text: Option<String>,
+    ) {
         if let Some(last) = self.last {
             let node = &mut self.scene.nodes[last];
             let again = node.bounds == bounds && node.id == id && node.children.is_empty();
@@ -213,7 +256,7 @@ impl Builder {
             kinds: vec![kind],
             id,
             bounds,
-            visible: clip.map_or(Some(bounds), |clip| bounds.within(clip)),
+            visible,
             text,
             scrolled: None,
             children: Vec::new(),
@@ -226,6 +269,7 @@ impl Builder {
     }
 
     /// A scrollable, `translation` being how far it has scrolled what is in it.
+    #[cfg(any(feature = "iced", test))]
     pub(crate) fn report_scrollable(
         &mut self,
         id: Option<String>,

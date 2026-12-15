@@ -2404,9 +2404,10 @@ that is possible; that stays an option for later.
 **The crate**
 
 - `crates/tasket-probe`, one crate with a feature per toolkit: `iced` first, `egui` after
-  it. Its version follows its toolkits, not Tasket's: 0.1 for Iced 0.14, and a new minor
-  version when an Iced release changes the types it uses, as Iced's types do not cross
-  between two Iced versions. An app on an older Iced stays on the older line.
+  it. Its version follows its toolkits, not Tasket's: 0.1 for Iced 0.14 and egui 0.33, and
+  a new minor version when an Iced or egui release changes the types it uses, as a
+  toolkit's types do not cross between two of its versions. An app on an older toolkit
+  stays on the older line.
 - MIT OR Apache-2.0, with its own license files, as the user decided on 2026-12-09
   (section 2), so that any app can build it in. It therefore depends on no crate of this
   workspace, which are AGPL-3.0-only: it has its own copy of the few types it sends and
@@ -2423,8 +2424,12 @@ that is possible; that stays an option for later.
 - An Iced app adds five things: a `Probe` in its state, a message variant for it, its arm
   in `update`, its subscription, and its `wrap` around the root element in `view`. The
   crate's example, `examples/pick.rs`, marks them in a small app of notes, run with
-  `cargo run -p tasket-probe --features iced --example pick`. An egui app calls it once
-  per frame.
+  `cargo run -p tasket-probe --features iced --example pick`. An egui app on eframe adds
+  three: a `tasket_probe::egui::Probe` in its state, `Probe::input` in
+  `App::raw_input_hook`, which keeps the app's clicks and keys from it while the user
+  picks, and `Probe::show` at the end of `App::update`, which reads the app's widgets.
+  One call a frame cannot do both: egui reads the frame's input before the app's
+  `update` runs.
 
 **Getting it**
 
@@ -2519,11 +2524,17 @@ that is possible; that stays an option for later.
   view tests find "Set up"; `window::screenshot` gives the picture. Iced keeps no widget
   type names, so the path is what the operations report. The spike checks whether it tells
   an agent enough beside the text.
-- egui: the widgets of the last pass with their ids and rectangles (`WidgetRect`), what a
-  widget reports of itself (`WidgetInfo`), and the screenshot through
-  `ViewportCommand::Screenshot`. egui's `callstack` feature already shows the call stack of
-  the widget under the pointer; the spike checks whether the crate can use it for the
-  source location.
+- egui: the rectangles of the pass's `Ui`s and widgets (`WidgetRect`), with what each
+  senses and what of it is in view, and the texts the pass painted, read at the end of the
+  app's `update`; the screenshot through `ViewportCommand::Screenshot`. egui keeps what a
+  widget reports of itself (`WidgetInfo`) only with a debug option that also draws a
+  rectangle over every widget, so the crate does without it: a widget's kinds are what it
+  senses (clickable, draggable, focusable), and its ids are hashes, which tell an agent
+  nothing. Which widget holds which comes from the rectangles and the order egui
+  registers them in, a `Ui` before what is in it; each text goes to the innermost widget
+  around it, and only the topmost layer under the pointer counts, so a window hides the
+  panel under it. egui's `callstack` feature shows the call stack of the widget under the
+  pointer, which could give the source location later; step 5 leaves it out.
 
 **Source locations**
 
