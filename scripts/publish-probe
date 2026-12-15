@@ -34,6 +34,9 @@ if [[ -z "$HUB" || -z "$WORK" ]]; then
     sed -n '3,9p' "$0" >&2
     exit 2
 fi
+# rustup picks the toolchain by the folder Cargo runs in, and the crates need the
+# repository's (rust-toolchain.toml). --hub and --work are absolute by now.
+cd "$ROOT"
 fail() {
     echo "publish-probe: $*" >&2
     exit 1

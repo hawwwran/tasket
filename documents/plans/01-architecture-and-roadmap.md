@@ -2909,7 +2909,7 @@ Seen while trying it:
 - `scripts/publish-probe` runs Cargo in the folder it is started in, where rustup
   chooses the toolchain: started outside the repository, it packaged with the default
   Rust 1.91 and failed against `rust-version = "1.100"`. The release starts it in the
-  repository's root.
+  repository's root; the script now goes there itself before it runs Cargo.
 
 Not done: a release, which publishes both crates, and bakkit taking them from the real
 registry (this phase's "Done when").
