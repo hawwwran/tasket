@@ -2856,10 +2856,65 @@ Seen while trying it: easy-player builds on Rust 1.91. On 1.100, which the crate
 its own code gives 15 warnings of the float literal fallback lint, none of them in the
 crate.
 
-Not done: a release, which publishes 0.1.0, and bakkit taking it from the real registry
-(this phase's "Done when").
+**Step 6**, built and tried on 2026-12-15 in two commits:
 
-Open: step 6, a release, and the yanked crates in the workspace's lock.
+- **The wrapper.** `tasket_probe::here`, as the section "Source locations" above tells.
+  A pick's `source` reaches the task as `AppCapture.source`, a list of file, line and
+  column; the agent's brief and `tasket show` give it on a `Source:` line, and the task's
+  page in the app a line for each place. Tasket's app calls `ui::here`, the crate's with
+  its feature `tasket` and the widget as it is without, and its `chip` and `status_chip`
+  pass the place on to their callers.
+- **The macro.** `crates/tasket-probe-macros` 0.1.0, whose `locate` the same section
+  tells. Tasket's app puts it on Lanes' `view`, `rail`, `agent_entry` and `list`, on
+  Roll's `roll`, `ask_bar` and `asked`, and on the task page's `impl State`. The hand mark
+  on Roll's quick-add input went, as the macro marks that item now. The lock gained only
+  the crate's own entry: syn 2.0.119, quote 1.0.47 and proc-macro2 1.0.107 were in it
+  already.
+- **Tests.** The macro's own rewrite items without Iced: layouts nested, in closures and
+  in match arms, an empty macro, a trailing comma, and spaces, rules, `vec!` and
+  `format!` left as they are. In the probe, a pick in a view under `locate` gives the
+  item's own line and column, and a pick of a button's words in a `row!` the button's
+  place, the row's being in the same file; the crate's tests reach `::tasket_probe`
+  through `extern crate self as tasket_probe`. Others: a mark joins the widget it wraps
+  or stands for one that reports nothing, and a pick tells where the widget is written,
+  or the one around it when the widget has no mark.
+- **By hand**, in Tasket's dev app. With the wrapper alone, a pick of a task's "queued"
+  pill gave `lanes.rs:682:26`, the call `ui::status_chip(`, and picks of the task list
+  and of a lane's count in the sidebar gave none, as nothing marked them. With the macro,
+  the pill gave `lanes.rs:686:26`, the same call under the four attributes added above
+  it, and "Needs you" in the sidebar gave `lanes.rs:102:9`, the `entry(` item of the
+  sidebar's `column!`, which only the macro marks. Its path had no more steps than the
+  pick of the same entry's count before the macro.
+- **Tried** in throwaway clones of hwnhub and of Tasket: both crates went into the
+  registry as two commits on `gh-pages`, and a second run published nothing. The
+  macros' index entry names syn, quote and proc-macro2 from crates.io; the probe's does
+  not name the macros, a dev-dependency by path, which `cargo package` drops. An app made
+  like bakkit, seeded with Tasket's lock, took both from the registry served on
+  localhost, every other entry of its lock as Tasket locks it, and built with `--locked`
+  and its feature `tasket` on, with `locate` on its view and no hand marks. Its release
+  build holds neither crate, and with the feature on it stops at the crate's
+  `compile_error!`.
+
+Seen while trying it:
+
+- A pick keeps one place per file, the closest, so the macro's marks show where no hand
+  mark is closer in the same file: a pick of the pill gives the `status_chip` call alone.
+  An item that is a variable, as in `row![draft, ...]`, is marked where the macro names
+  it, not where the widget is built; widgets added with `push` need `here` by hand.
+- Cargo reuses a `.crate` it downloaded before for the same registry address and
+  version, without comparing it with the checksum in the lock: in the trial, a first
+  build took step 4's 0.1.0, served at the same address, which has no `here`. Only a
+  version replaced in the registry meets this, and hwnhub never replaces one; the trial
+  moved to another port.
+- `scripts/publish-probe` runs Cargo in the folder it is started in, where rustup
+  chooses the toolchain: started outside the repository, it packaged with the default
+  Rust 1.91 and failed against `rust-version = "1.100"`. The release starts it in the
+  repository's root.
+
+Not done: a release, which publishes both crates, and bakkit taking them from the real
+registry (this phase's "Done when").
+
+Open: a release, and the yanked crates in the workspace's lock.
 
 ### Phase 6: extended support
 
