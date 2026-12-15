@@ -20,7 +20,7 @@ start at login, Claude Code, Codex, and the browser extension in Chrome.
 
 ## Picking widgets in your Rust app
 
-Phase 8 of the plan, not published yet: the crates' first release will be version 0.1.0.
+Phase 8 of the plan; version 0.1.0 was published on 2026-12-15.
 `crates/tasket-probe/examples/pick.rs` is a small Iced app with it built in, to try it
 from a checkout of this repository.
 

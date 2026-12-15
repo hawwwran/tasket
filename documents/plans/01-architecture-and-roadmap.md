@@ -12,9 +12,9 @@ left. Phase 7c, questions with choices, is built the same day and not tried with
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
 Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 6 were
-built and tried by 2026-12-15 (results in section 12); the crates' first release, from
-an action of their own, and bakkit taking them from the registry are left. Phase 9,
-agents using Rust desktop apps, is planned to follow it.
+built and tried by 2026-12-15 (results in section 12), and the crates' 0.1.0 went out
+that day from a release action of their own; bakkit taking them from the registry is
+left. Phase 9, agents using Rust desktop apps, is planned to follow it.
 Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -2946,11 +2946,15 @@ crates meet an app other than Tasket before 0.1.0 is published for good:
   and the source `window.rs:401:27`: there the card's `column!` names the row's
   variable, built a few lines above.
 
-Not done: the crates' first release, which publishes both, and bakkit taking them from
-the real registry (this phase's "Done when"). Since 2026-12-15 the crates have a release
-action of their own (Phase 3b's "Release"), tried as a dry run of 0.1.1.
+**The release.** On 2026-12-15 the crates got a release action of their own (Phase 3b's
+"Release"), tried as a dry run of 0.1.1, and 0.1.0 went out from it the same day: the tag
+`tasket-probe/v0.1.0` on the commit that made the action, with no version commit, as the
+manifests said 0.1.0 already, and both crates in hwnhub's registry, each `.crate` matching
+the checksum on its index line.
 
-Open: the crates' first release, and the yanked crates in the workspace's lock.
+Not done: bakkit taking them from the real registry (this phase's "Done when").
+
+Open: the yanked crates in the workspace's lock.
 
 ### Phase 9: agents using Rust desktop apps
 
