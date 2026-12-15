@@ -27,7 +27,9 @@ iced = { version = "0.14.0", default-features = false, features = ["advanced"], 
 # The app's own features choose the fonts.
 egui = { version = "0.33.3", default-features = false, optional = true }
 png = { version = "0.18.1", optional = true }
-serde = { version = "1.0.229", features = ["derive"], optional = true }
+# Below Tasket's 1.0.229, which crates.io yanked: Cargo takes a yanked version only into a
+# lock that holds it already, so an app on 1.0.228 could not take the crate.
+serde = { version = "1.0.228", features = ["derive"], optional = true }
 serde_json = { version = "1.0.154", optional = true }
 
 [dev-dependencies]

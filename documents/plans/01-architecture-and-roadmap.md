@@ -2452,7 +2452,8 @@ that is possible; that stays an option for later.
 - The crate asks for ranges, not the workspace's exact pins: an app resolves them against
   its own lock, and an exact pin would hold it to the version Tasket locked, even once
   crates.io yanks it. Each lower bound is the version in Tasket's lock, which the crate
-  is tested with; Tasket's own lock stays exact.
+  is tested with, but serde's: 1.0.228, below the yanked 1.0.229 Tasket locks, which an
+  app on 1.0.228 could not take. Tasket's own lock stays exact.
 - An app names the registry once, in its `.cargo/config.toml`, where an alias can start
   the dev build:
 
