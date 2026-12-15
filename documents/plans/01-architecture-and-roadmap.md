@@ -2912,6 +2912,27 @@ Seen while trying it:
   Rust 1.91 and failed against `rust-version = "1.100"`. The release starts it in the
   repository's root; the script now goes there itself before it runs Cargo.
 
+**Before a release**, tried on 2026-12-15 in a throwaway copy of a work app, so that the
+crates meet an app other than Tasket before 0.1.0 is published for good:
+
+- **The app.** Iced 0.14.0 with its default features (wgpu), in a workspace on Rust 1.91
+  that pins `serde =1.0.228`. The copy took both crates by path behind a feature
+  `tasket`, with Tasket's toolchain file, and ran beside the app's installed build with
+  a configuration folder of its own, whose two made-up devices had unroutable
+  addresses. The app's own repository was not touched.
+- **The resolve failed first.** The probe asked for serde 1.0.229 or newer: crates.io has
+  yanked 1.0.229, and 1.0.230 was 7 days old. The probe now asks for 1.0.228 (section
+  "Getting it" above). The copy's lock then gained png and its compression crates, nine
+  as Tasket locks them and crc32fast 1.5.6 and zlib-rs 0.6.9, 21 days old; none of its
+  own entries changed.
+- **The code.** The probe's five places in the window's module, and eight `locate`
+  attributes over eleven views and helpers, a generic one among them, with no hand
+  marks. It built on Rust 1.100.0 with the feature on and off at the first try. Started
+  without `TASKET_DATA_DIR`, it linked to the dev server.
+- **A pick** of a device card's header row gave the row's words, its place in the grid,
+  and the source `window.rs:401:27`: there the card's `column!` names the row's
+  variable, built a few lines above.
+
 Not done: a release, which publishes both crates, and bakkit taking them from the real
 registry (this phase's "Done when").
 
