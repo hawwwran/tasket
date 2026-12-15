@@ -11,10 +11,11 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 4 were
-built and tried on 2026-12-14 (results in section 12); the crate is published with the
-next release.
-Phase 6, extended support, comes after it: the other platforms and browsers, Brave's
+Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 6 were
+built and tried by 2026-12-15 (results in section 12); the crates are published with the
+next release, and bakkit taking them from the registry is left. Phase 9, agents using
+Rust desktop apps, is planned to follow it.
+Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
 Codex and the libraries were checked against their docs and registries on 2026-12-07 and
@@ -1013,9 +1014,9 @@ tasket/
 Each phase ends with something usable. Its "done when" is the acceptance test.
 
 The phases run in the order written here, which since 2026-12-08 is not the order of their
-numbers: Phase 6, extended support, comes after Phases 7, 7b, 7c and 8. The live test of
-*Remove Tasket from this computer* (Phase 3b) is the very last step, once everything else
-works.
+numbers: Phase 6, extended support, comes after Phases 7, 7b, 7c, 8 and 9. The live test
+of *Remove Tasket from this computer* (Phase 3b) is the very last step, once everything
+else works.
 
 ### Phase 0: spikes
 
@@ -2937,6 +2938,102 @@ Not done: a release, which publishes both crates, and bakkit taking them from th
 registry (this phase's "Done when").
 
 Open: a release, and the yanked crates in the workspace's lock.
+
+### Phase 9: agents using Rust desktop apps
+
+Planned on 2026-12-15, at the user's request: an agent that tests a change in an Iced or
+egui app reads the app's window and clicks, types and scrolls in it, as Playwright lets
+it do on a web page. Today an agent cannot: Iced has no accessibility tree to read from
+outside, egui has one only with its `accesskit` feature, and clicks sent through the
+desktop would move the user's own pointer, need the window's place on the screen, and
+are not allowed on GNOME's Wayland session. It builds on Phase 8: the app's dev build
+already carries tasket-probe, which reads the widget tree, takes screenshots and holds a
+link to each Tasket server.
+
+**Not for automated tests.** A test that clicks by words and types runs without a window
+in Iced's own simulator (`iced_test`), which Tasket's view tests use. It needs no
+probe and runs in CI, so an agent writes one to check a change that should stay checked.
+This phase is for the running app: trying a change by hand as the user would, and
+finding what the user saw.
+
+**What the agent gets**
+
+- The connected apps, and for one app its window as text: a line per widget, indented
+  by depth, with a number valid until the window is read again, its kinds, words and
+  name, its bounds, and where it is written when a mark says. A widget's words and those
+  of the widgets in it, as a capture holds them. A part of the window can be asked for by
+  its number, so that a large window does not fill the agent's context.
+- A screenshot of the window, as a pick's.
+- Acts on a widget, named by its number or by its words: click, type into it, a key,
+  scroll. The answer comes once the app has settled (below), with the window read again.
+
+**Inside the app**
+
+- Iced: the probe's wrapper around the root element hands the app's widgets events it
+  makes, as `iced_test`'s simulator does: the pointer at the centre of the widget's
+  visible bounds, then a left button pressed and released; for typing, a key press with
+  its text for each character, once a click has given the widget the focus. A widget
+  sees events only inside the interface's `update`, so the probe asks for a redraw and
+  sends its events with the redraw event that follows, which Iced passes through the
+  widget tree. The app's own messages then run as for the user's click.
+- egui: the probe puts the events into the next frame's input in `raw_input_hook`, where
+  it already reads the keys.
+- Settled: the app has drawn nothing new for a moment (300 ms to start with), or a
+  limit passed (3 s), as Iced does not tell when the tasks a message started are done.
+  An app that redraws on a timer settles at the limit.
+- Not reachable this way: an app's own keys heard through a subscription
+  (`keyboard::listen`), which gets the window's events from Iced's runtime and never
+  the probe's; widgets that report nothing of themselves (Iced's slider, toggler, pick
+  list and image), which an agent reaches only through a mark (`here`, `locate`) or by a
+  place in the screenshot; and overlays, such as a menu or a pick list's open list,
+  which are not in the tree yet (Phase 8's spike). The user's real pointer and keyboard
+  go on working while an agent acts.
+
+**The user's consent**
+
+- A pick starts with the user; an act starts with an agent, in a dev build that may work
+  on real data or real devices. So Tasket desktop's list of connected apps gets a switch
+  per app, *Agents may use it*, off by default and kept by the app's name until the user
+  turns it off. The server refuses an act, and a read of the window, while it is off,
+  and says why.
+- The token cannot tell an agent from Tasket desktop: the MCP server reads the data
+  dir's token, as the desktop app does. So the switch is the server's own state, set
+  from Tasket desktop's list, and it guards against an agent acting unasked, not against
+  a program of the user's that holds the token.
+- While an agent acts, the probe marks the app's window, a label in a corner with the
+  agent's name, and Tasket desktop's list shows it. Each act goes into the server's log.
+
+**Data and interfaces** (sections 7 and 8 change as this is built)
+
+- The app's link gains requests with replies: Tasket asks for the window or for an act,
+  the app answers with the window read again, and the server waits for the answer, up
+  to a limit, before it answers the agent.
+- MCP: `apps`, the connected apps and whether each may be used; `app_window`, the window
+  as text, or the part under a number, with a screenshot when asked; `app_act`, an act
+  on a widget, which answers with the window read again.
+- The agent's skill tells when to reach for these, and when a test in the simulator is
+  the better check.
+
+**Order**
+
+0. Spike, in Tasket's own dev app run through `scripts/dev`, Iced only, the probe started
+   from a test hook with no server or MCP: the window as text, a click by words, typing
+   into the quick-add box, scrolling the list, a checkbox, and how long the app takes to
+   settle. It also tells whether a number can stay valid across a redraw.
+1. The window as text and the acts in the Iced probe, with tests.
+2. Requests with replies on the link, the server's side, the MCP tools and the skill.
+3. The switch in Tasket desktop, the mark in the app and the log.
+4. Overlays in the tree and reachable.
+5. egui.
+
+Each step comes with its tests, as in the phases before.
+
+Done when: with the switch on for Tasket's dev app, an agent started with
+`scripts/dev claude` and asked to check the quick-add box reads the window, types a
+task's title into the box, clicks *Add task* and finds the new task in the window read
+back, without the user's help. With the switch off, the same tools answer that the user
+has not allowed it, and the app's window shows no mark. The same works in easy-player's
+dev build for egui.
 
 ### Phase 6: extended support
 
