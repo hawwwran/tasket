@@ -153,6 +153,10 @@ pub struct AppCapture {
     pub app: AppInfo,
     pub window: AppWindow,
     pub widget: Widget,
+    /// Where the app's code builds the widget, then where that is used, one location per
+    /// file, from the places the app marked with `tasket_probe::here`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source: Vec<CodeLocation>,
     /// The widgets around it, from the window's outermost down to its parent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<WidgetStep>,

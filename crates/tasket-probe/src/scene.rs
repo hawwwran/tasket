@@ -1,6 +1,8 @@
 //! A window's widgets as the toolkit reports them, in window coordinates, and the widget
 //! under the pointer. Nothing here knows a toolkit, so that egui can fill it as Iced does.
 
+use std::panic::Location;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rect {
     pub(crate) x: f32,
@@ -55,6 +57,10 @@ pub(crate) enum Kind {
     Text,
     #[cfg(any(feature = "iced", test))]
     Custom,
+    /// One the app marked with where its code builds it, which reports nothing else of
+    /// itself, as Iced's image and slider do not.
+    #[cfg(any(feature = "iced", test))]
+    Widget,
     #[cfg(feature = "egui")]
     Clickable,
     #[cfg(feature = "egui")]
@@ -73,6 +79,8 @@ impl Kind {
             Kind::Text => "text",
             #[cfg(any(feature = "iced", test))]
             Kind::Custom => "custom",
+            #[cfg(any(feature = "iced", test))]
+            Kind::Widget => "widget",
             #[cfg(feature = "egui")]
             Kind::Clickable => "clickable",
             #[cfg(feature = "egui")]
@@ -94,6 +102,9 @@ pub(crate) struct Node {
     pub(crate) text: Option<String>,
     /// How far a scrollable has scrolled what is in it.
     scrolled: Option<(f32, f32)>,
+    /// Where the app's code builds it, the place closest to the widget first, when the app
+    /// marked it.
+    pub(crate) written: Vec<&'static Location<'static>>,
     children: Vec<usize>,
 }
 
@@ -190,6 +201,19 @@ pub(crate) struct Builder {
     open: Vec<Open>,
     /// The widget reported last at the current level, which `enter` opens.
     last: Option<usize>,
+    /// Where the widget about to report itself at the current level is written.
+    #[cfg(any(feature = "iced", test))]
+    marked: Option<Marked>,
+}
+
+/// A mark joins the widget it wraps, which reports itself next with the same bounds. Should
+/// that widget report nothing, the mark stands for it.
+#[cfg(any(feature = "iced", test))]
+#[derive(Debug)]
+struct Marked {
+    bounds: Rect,
+    visible: Option<Rect>,
+    written: Vec<&'static Location<'static>>,
 }
 
 /// A widget whose widgets are being reported.
@@ -212,13 +236,60 @@ impl Builder {
         bounds: Rect,
         text: Option<String>,
     ) {
+        let (bounds, visible) = self.placed(bounds);
+        self.add(kind, id, bounds, visible, text);
+    }
+
+    /// Where it is drawn and what of it is in view, from `bounds` before any scrolling.
+    #[cfg(any(feature = "iced", test))]
+    fn placed(&self, bounds: Rect) -> (Rect, Option<Rect>) {
         let (scroll, clip) = self
             .open
             .last()
             .map_or(((0.0, 0.0), None), |open| (open.scroll, open.clip));
         let bounds = bounds.shifted(-scroll.0, -scroll.1);
-        let visible = clip.map_or(Some(bounds), |clip| bounds.within(clip));
-        self.add(kind, id, bounds, visible, text);
+        (
+            bounds,
+            clip.map_or(Some(bounds), |clip| bounds.within(clip)),
+        )
+    }
+
+    /// The widget to be reported next at this level, as large as `bounds`, is written at
+    /// `written`. A mark around a mark comes first and is the one further from the widget.
+    #[cfg(any(feature = "iced", test))]
+    pub(crate) fn mark(&mut self, bounds: Rect, written: &'static Location<'static>) {
+        let (bounds, visible) = self.placed(bounds);
+        if let Some(marked) = self
+            .marked
+            .as_mut()
+            .filter(|marked| marked.bounds == bounds)
+        {
+            marked.written.insert(0, written);
+            return;
+        }
+        self.settle();
+        self.marked = Some(Marked {
+            bounds,
+            visible,
+            written: vec![written],
+        });
+    }
+
+    /// A mark whose widget reported nothing of itself becomes the widget.
+    fn settle(&mut self) {
+        #[cfg(any(feature = "iced", test))]
+        if let Some(marked) = self.marked.take() {
+            self.push(Node {
+                kinds: vec![Kind::Widget],
+                id: None,
+                bounds: marked.bounds,
+                visible: marked.visible,
+                text: None,
+                scrolled: None,
+                written: marked.written,
+                children: Vec::new(),
+            });
+        }
     }
 
     /// A widget whose toolkit tells what of it is in view, as egui does: it reports no
@@ -242,25 +313,41 @@ impl Builder {
         visible: Option<Rect>,
         text: Option<String>,
     ) {
+        #[cfg(any(feature = "iced", test))]
+        let written = match self.marked.take_if(|marked| marked.bounds == bounds) {
+            Some(marked) => marked.written,
+            None => {
+                self.settle();
+                Vec::new()
+            }
+        };
+        #[cfg(not(any(feature = "iced", test)))]
+        let written = Vec::new();
         if let Some(last) = self.last {
             let node = &mut self.scene.nodes[last];
             let again = node.bounds == bounds && node.id == id && node.children.is_empty();
             if again && !node.kinds.contains(&kind) {
                 node.kinds.push(kind);
                 node.text = node.text.take().or(text);
+                node.written.extend(written);
                 return;
             }
         }
-        let index = self.scene.nodes.len();
-        self.scene.nodes.push(Node {
+        self.push(Node {
             kinds: vec![kind],
             id,
             bounds,
             visible,
             text,
             scrolled: None,
+            written,
             children: Vec::new(),
         });
+    }
+
+    fn push(&mut self, node: Node) {
+        let index = self.scene.nodes.len();
+        self.scene.nodes.push(node);
         match self.open.last() {
             Some(open) => self.scene.nodes[open.node].children.push(index),
             None => self.scene.roots.push(index),
@@ -285,6 +372,7 @@ impl Builder {
     /// The widget reported last holds what is reported until `leave`. False when no widget
     /// was reported at this level, and then `leave` is not to be called.
     pub(crate) fn enter(&mut self) -> bool {
+        self.settle();
         let Some(index) = self.last.take() else {
             return false;
         };
@@ -306,13 +394,21 @@ impl Builder {
     }
 
     pub(crate) fn leave(&mut self) {
+        self.settle();
         self.open.pop();
         self.last = None;
     }
 
-    pub(crate) fn finish(self) -> Scene {
+    pub(crate) fn finish(mut self) -> Scene {
+        self.settle();
         self.scene
     }
+}
+
+/// A place in this file, for the capture's tests of marks from more than one file.
+#[cfg(all(test, any(feature = "iced", feature = "egui")))]
+pub(crate) fn written_in_scene() -> &'static Location<'static> {
+    Location::caller()
 }
 
 #[cfg(test)]
@@ -438,6 +534,46 @@ mod tests {
         assert_eq!(scene.raise(&path, 2), (2, 2));
         assert_eq!(scene.raise(&path, 5), (2, 2));
         assert_eq!(scene.raise(&[], 1), (0, 0));
+    }
+
+    #[test]
+    fn a_mark_joins_the_widget_it_wraps_or_stands_for_one_that_reports_nothing() {
+        let outer = Location::caller();
+        let inner = Location::caller();
+        let alone = Location::caller();
+        let around = Location::caller();
+        let mut builder = Builder::default();
+        let field = Rect::new(0.0, 0.0, 200.0, 30.0);
+        let image = Rect::new(0.0, 40.0, 50.0, 50.0);
+        let panel = Rect::new(0.0, 100.0, 200.0, 100.0);
+        container(&mut builder, Rect::new(0.0, 0.0, 400.0, 300.0), |b| {
+            // A helper's mark around the view's, then a text input that reports twice.
+            b.mark(field, outer);
+            b.mark(field, inner);
+            b.report(Kind::TextInput, None, field, Some("Paul".into()));
+            b.report(Kind::Focusable, None, field, None);
+            // An image reports nothing; the caption after it is another widget.
+            b.mark(image, alone);
+            text(b, "Caption", Rect::new(60.0, 40.0, 100.0, 20.0));
+            // A widget that reports nothing of itself, with widgets in it that do.
+            b.mark(panel, around);
+            assert!(b.enter());
+            text(b, "Inside", Rect::new(10.0, 110.0, 100.0, 20.0));
+            b.leave();
+        });
+        let scene = builder.finish();
+
+        let path = scene.hit(5.0, 5.0);
+        let field = scene.node(path[1]);
+        assert_eq!(field.kinds, [Kind::TextInput, Kind::Focusable]);
+        assert_eq!(field.written, [inner, outer]);
+        let path = scene.hit(5.0, 45.0);
+        assert_eq!(named(&scene, &path), ["container", "widget"]);
+        assert_eq!(scene.node(path[1]).written, [alone]);
+        assert!(scene.node(scene.hit(65.0, 45.0)[1]).written.is_empty());
+        let path = scene.hit(15.0, 115.0);
+        assert_eq!(named(&scene, &path), ["container", "widget", "Inside"]);
+        assert_eq!(scene.node(path[1]).written, [around]);
     }
 
     #[test]

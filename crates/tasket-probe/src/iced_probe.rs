@@ -25,6 +25,7 @@ use iced::{
 
 use crate::capture::{App, Capture};
 use crate::deliver::{Shot, deliver};
+use crate::iced_here;
 use crate::link::{self, Note, Tell};
 use crate::overlay::{self as look, ASK, Choice, HOW, LABEL_SIZE, LIST_TEXT, List};
 use crate::picker::{Mode, Picker};
@@ -742,8 +743,11 @@ impl Operation for Reports {
             .report(Kind::Text, name(id), rect(bounds), Some(text.to_owned()));
     }
 
-    fn custom(&mut self, id: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn Any) {
-        self.0.report(Kind::Custom, name(id), rect(bounds), None);
+    fn custom(&mut self, id: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn Any) {
+        match iced_here::written(state) {
+            Some(written) => self.0.mark(rect(bounds), written),
+            None => self.0.report(Kind::Custom, name(id), rect(bounds), None),
+        }
     }
 }
 
@@ -777,7 +781,75 @@ fn shot(screenshot: &Screenshot) -> Shot {
 
 #[cfg(test)]
 mod tests {
+    use iced::widget::{Space, button, column, container, text};
+
     use super::*;
+    use crate::here;
+
+    /// What a pick at the widget reading `words` captures, laid out as Iced lays out a
+    /// window of 400×300.
+    fn picked(mut page: Element<'_, (), iced::Theme>, words: &str) -> serde_json::Value {
+        let renderer = Renderer::new(Font::DEFAULT, Pixels(16.0));
+        let mut tree = Tree::new(&page);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 300.0));
+        let node = page.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let scene = scene(&mut page, &mut tree, Layout::new(&node), &renderer);
+        let root = scene.hit(1.0, 1.0)[0];
+        let target = scene
+            .within(root)
+            .into_iter()
+            .find(|node| {
+                node.text.as_deref() == Some(words)
+                    || words.is_empty() && node.kinds == [Kind::Widget]
+            })
+            .expect("the widget")
+            .bounds;
+        let at = (
+            target.x + target.width / 2.0,
+            target.y + target.height / 2.0,
+        );
+        let path = scene.hit(at.0, at.1);
+        let capture = Capture::new(&scene, &path, (400.0, 300.0), TOOLKIT).unwrap();
+        serde_json::to_value(capture).unwrap()
+    }
+
+    /// Builds widgets and marks them, as an app's helper does.
+    #[track_caller]
+    fn labelled(words: &str) -> Element<'_, (), iced::Theme> {
+        here(container(text(words)).padding(4))
+    }
+
+    #[test]
+    fn a_pick_tells_where_the_widget_or_the_one_around_it_is_written() {
+        let line = line!();
+        let page = || -> Element<'_, (), iced::Theme> {
+            column![
+                text("Notes"),
+                here(button(text("Clear"))),
+                labelled("Milk"),
+                here(Space::new().width(40).height(40)),
+            ]
+            .into()
+        };
+        let file = file!();
+
+        // The words in the button take its mark.
+        let json = picked(page(), "Clear");
+        assert_eq!(json["widget"]["text"], "Clear");
+        assert_eq!(
+            json["source"],
+            serde_json::json!([{"file": file, "line": line + 4, "column": 17}])
+        );
+        // Through a helper with `#[track_caller]`, the place is where the helper is called.
+        let json = picked(page(), "Milk");
+        assert_eq!(json["source"][0]["line"], line + 5);
+        // A widget that reports nothing of itself stands as its mark.
+        let json = picked(page(), "");
+        assert_eq!(json["widget"]["kinds"], serde_json::json!(["widget"]));
+        assert_eq!(json["source"][0]["line"], line + 6);
+        // Unmarked, it tells no place.
+        assert!(picked(page(), "Notes").get("source").is_none());
+    }
 
     #[test]
     fn digits_choose_by_their_place_on_the_keyboard() {

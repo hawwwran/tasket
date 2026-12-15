@@ -373,19 +373,21 @@ fn list<'a>(frame: Frame<'a>, width: f32) -> Element<'a, Message> {
         (Lane::Backlog, _) => "New task for the backlog".to_owned(),
         _ => "New task: what should change?".to_owned(),
     };
-    let draft = text_input(&placeholder, frame.queue.draft())
-        .id(QUICK_ADD)
-        .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
-        .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
-        .on_submit(Message::Queue(queue::Message::Add))
-        .size(t.size.body)
-        .padding([8.0, 11.0])
-        .style(move |theme, status| {
-            let mut field = t.field()(theme, status);
-            field.border.color = frame.attached.edge(t, Slot::New, field.border.color);
-            field.background = frame.attached.ground(t, Slot::New).into();
-            field
-        });
+    let draft = ui::here(
+        text_input(&placeholder, frame.queue.draft())
+            .id(QUICK_ADD)
+            .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
+            .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
+            .on_submit(Message::Queue(queue::Message::Add))
+            .size(t.size.body)
+            .padding([8.0, 11.0])
+            .style(move |theme, status| {
+                let mut field = t.field()(theme, status);
+                field.border.color = frame.attached.edge(t, Slot::New, field.border.color);
+                field.background = frame.attached.ground(t, Slot::New).into();
+                field
+            }),
+    );
     let whom = lane_target.is_none().then(|| {
         pick_list(
             target::choices(model)
@@ -681,12 +683,13 @@ fn task_row<'a>(
     }
     // Inside its outline the text keeps clear of the edge; the outline itself starts a
     // little left of the group names.
-    button(line)
-        .width(Length::Fill)
-        .padding([9.0, 12.0])
-        .style(t.task_row(selected, asks))
-        .on_press(Message::Open(id))
-        .into()
+    ui::here(
+        button(line)
+            .width(Length::Fill)
+            .padding([9.0, 12.0])
+            .style(t.task_row(selected, asks))
+            .on_press(Message::Open(id)),
+    )
 }
 
 /// A question may run over lines; a row has one.

@@ -612,6 +612,13 @@ fn picked_in_app(capture: &AppCapture) -> Vec<String> {
             .collect();
         lines.push(format!("Inside: {}", around.join(" < ")));
     }
+    if let Some((first, users)) = capture.source.split_first() {
+        let mut source = format!("Source: {}", clean(&first.to_string()));
+        for user in users {
+            source.push_str(&format!(", called from {}", clean(&user.to_string())));
+        }
+        lines.push(source);
+    }
     lines
 }
 
@@ -632,6 +639,8 @@ mod tests {
                 "Widget: container \"new-task\"",
                 "Reads: New [31m task",
                 "Inside: container \"header\" < container",
+                "Source: crates/tasket-app/src/queue.rs:512:9, called from \
+                 crates/tasket-app/src/view.rs:88:13",
             ]
         );
     }

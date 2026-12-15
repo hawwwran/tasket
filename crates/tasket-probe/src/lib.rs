@@ -3,7 +3,8 @@
 //! feature of its own, so its release build holds nothing of it. `examples/pick.rs` is a
 //! small Iced app with the five places an app adds marked. An egui app on eframe adds
 //! three: an `egui::Probe` in its state, `Probe::input` in `App::raw_input_hook` and
-//! `Probe::show` at the end of `App::update`.
+//! `Probe::show` at the end of `App::update`. In an Iced app, `here` marks a widget with
+//! where the code that builds it is written, which a pick tells.
 //!
 //! On GNOME's Wayland session no program can outline a widget in another program's window
 //! or learn where the pointer is over it, so the app picks for itself: Ctrl+Shift+C starts
@@ -37,6 +38,8 @@ mod egui_probe;
 #[cfg(any(feature = "iced", feature = "egui"))]
 mod http;
 #[cfg(feature = "iced")]
+mod iced_here;
+#[cfg(feature = "iced")]
 mod iced_probe;
 #[cfg(any(feature = "iced", feature = "egui"))]
 mod link;
@@ -47,6 +50,8 @@ mod picker;
 #[cfg(any(feature = "iced", feature = "egui"))]
 mod servers;
 
+#[cfg(feature = "iced")]
+pub use iced_here::here;
 #[cfg(feature = "iced")]
 pub use iced_probe::{Message, Probe};
 

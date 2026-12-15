@@ -1,6 +1,8 @@
 //! What a pick tells an agent: the widget, the widgets around it, the app and its window.
 //! The spike writes it as JSON beside the screenshot; the next steps send it to Tasket.
 
+use std::panic::Location;
+
 use serde::Serialize;
 
 use crate::scene::{Rect, Scene};
@@ -18,6 +20,10 @@ pub(crate) struct Capture {
     app: App,
     window: Window,
     widget: Widget,
+    /// Where the app's code builds the widget, then where that is used, one place per
+    /// file, from the marks on the widget and on the widgets around it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    source: Vec<Code>,
     /// The widgets around it, from the window's outermost down to its parent.
     path: Vec<Step>,
 }
@@ -78,6 +84,25 @@ struct Step {
     gist: Option<String>,
 }
 
+/// A place in the app's code, its file as the compiler was given it: from the root of the
+/// app's workspace.
+#[derive(Debug, Clone, Serialize)]
+struct Code {
+    file: &'static str,
+    line: u32,
+    column: u32,
+}
+
+impl From<&'static Location<'static>> for Code {
+    fn from(location: &'static Location<'static>) -> Self {
+        Self {
+            file: location.file(),
+            line: location.line(),
+            column: location.column(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 struct Bounds {
     x: f32,
@@ -106,6 +131,7 @@ impl Capture {
         toolkit: &'static str,
     ) -> Option<Self> {
         let (&picked, around) = path.split_last()?;
+        let source = written(scene, path);
         let node = scene.node(picked);
         let own = node.text.as_deref();
         let texts = scene
@@ -158,6 +184,7 @@ impl Capture {
                 scale_factor: None,
             },
             widget,
+            source,
             path,
         })
     }
@@ -197,6 +224,19 @@ fn executable() -> String {
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// The marks on the widget at the end of `path`, then on those around it, closest first.
+fn written(scene: &Scene, path: &[usize]) -> Vec<Code> {
+    let mut source: Vec<Code> = Vec::new();
+    for &index in path.iter().rev() {
+        for &location in &scene.node(index).written {
+            if source.iter().all(|code| code.file != location.file()) {
+                source.push(location.into());
+            }
+        }
+    }
+    source
 }
 
 /// What a widget takes over from one around it that is drawn as large.
@@ -392,6 +432,42 @@ mod tests {
                 "{field} is not in capture-sample.json"
             );
         }
+    }
+
+    #[test]
+    fn the_source_is_one_place_per_file_the_closest_first() {
+        let page = crate::scene::written_in_scene();
+        let button = Location::caller();
+        let words = Location::caller();
+        let mut builder = Builder::default();
+        let window = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let save = Rect::new(10.0, 10.0, 80.0, 30.0);
+        let label = Rect::new(20.0, 15.0, 40.0, 20.0);
+        builder.mark(window, page);
+        container(&mut builder, None, window, |b| {
+            b.mark(save, button);
+            container(b, None, save, |b| {
+                b.mark(label, words);
+                b.report(Kind::Text, None, label, Some("Save".into()));
+            });
+        });
+        let scene = builder.finish();
+        let path = scene.hit(30.0, 20.0);
+        let capture = Capture::new(&scene, &path, (400.0, 300.0), "iced 0.14").unwrap();
+        let json = serde_json::to_value(&capture).unwrap();
+        // The button's mark is in this file as the words' is, and further from the widget.
+        assert_eq!(
+            json["source"],
+            serde_json::json!([
+                {"file": words.file(), "line": words.line(), "column": words.column()},
+                {"file": page.file(), "line": page.line(), "column": page.column()},
+            ])
+        );
+        in_sample(&json);
+        // Picked by Alt+Up, the button tells its own mark first.
+        let capture = Capture::new(&scene, &path[..2], (400.0, 300.0), "iced 0.14").unwrap();
+        let json = serde_json::to_value(&capture).unwrap();
+        assert_eq!(json["source"][0]["line"], button.line());
     }
 
     #[test]

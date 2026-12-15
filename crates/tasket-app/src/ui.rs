@@ -11,6 +11,20 @@ use tasket_types::{AgentId, Millis, Task, TaskStatus};
 
 use crate::theme::{self, ICONS, Layout, MEDIUM, T};
 
+/// Marks a widget with where the code that builds it is written, which a pick in a dev
+/// build tells the agent. A helper that builds widgets for others passes the mark to where
+/// it is called with `#[cfg_attr(feature = "tasket", track_caller)]`.
+#[cfg(feature = "tasket")]
+pub(crate) use tasket_probe::here;
+
+/// Without the probe, the widget as it is.
+#[cfg(not(feature = "tasket"))]
+pub(crate) fn here<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    content.into()
+}
+
 pub(crate) const SPACING: f32 = 8.0;
 
 /// The padding of a view's edge: Roll call gives its sentences more room.
@@ -110,6 +124,7 @@ pub(crate) enum Chip {
     Flag,
 }
 
+#[cfg_attr(feature = "tasket", track_caller)]
 pub(crate) fn chip<'a, Message: 'a>(
     t: T,
     label: impl text::IntoFragment<'a>,
@@ -123,22 +138,23 @@ pub(crate) fn chip<'a, Message: 'a>(
         Chip::Flag => (Color::TRANSPARENT, t.ask, t.ask_line),
     };
     let label = text(label).size(t.size.small).color(ink);
-    container(if kind == Chip::Plain {
-        label
-    } else {
-        label.font(MEDIUM)
-    })
-    .padding([2.0, 8.0])
-    .style(move |_| container::Style {
-        background: Some(ground.into()),
-        border: Border {
-            color: edge,
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..container::Style::default()
-    })
-    .into()
+    here(
+        container(if kind == Chip::Plain {
+            label
+        } else {
+            label.font(MEDIUM)
+        })
+        .padding([2.0, 8.0])
+        .style(move |_| container::Style {
+            background: Some(ground.into()),
+            border: Border {
+                color: edge,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        }),
+    )
 }
 
 /// Marks a task with comments the user has not seen.
@@ -158,6 +174,7 @@ pub(crate) fn status_label(task: &Task) -> &'static str {
     }
 }
 
+#[cfg_attr(feature = "tasket", track_caller)]
 pub(crate) fn status_chip<'a, Message: 'a>(t: T, task: &Task) -> Element<'a, Message> {
     let kind = match task.status {
         TaskStatus::Blocked => Chip::Ask,

@@ -31,6 +31,18 @@
       "quick-add"
     ]
   },
+  "source": [
+    {
+      "file": "crates/tasket-app/src/queue.rs",
+      "line": 512,
+      "column": 9
+    },
+    {
+      "file": "crates/tasket-app/src/view.rs",
+      "line": 88,
+      "column": 13
+    }
+  ],
   "path": [
     {
       "kinds": [

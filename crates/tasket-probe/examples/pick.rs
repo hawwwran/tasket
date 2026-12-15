@@ -8,6 +8,9 @@
 //! that runs. Ctrl+Shift+C picks, as does Pick element in Tasket desktop. The five places
 //! an Iced app adds are marked `tasket-probe`; an app puts each under
 //! `#[cfg(feature = "tasket")]`, so that its release build holds nothing of the crate.
+//! `here` marks the notes and the Add button with where they are written, which a pick of
+//! them tells; an app calls its own `here`, which is the crate's only with the feature on
+//! (the crate's README shows it).
 
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Element, Subscription, Task};
@@ -66,10 +69,15 @@ impl Notes {
                 .id("draft")
                 .on_input(Message::Draft)
                 .on_submit(Message::Add),
-            button("Add").on_press(Message::Add),
+            tasket_probe::here(button("Add").on_press(Message::Add)),
         ]
         .spacing(8);
-        let notes = column(self.notes.iter().map(|note| text(note.as_str()).into())).spacing(4);
+        let notes = column(
+            self.notes
+                .iter()
+                .map(|note| tasket_probe::here(text(note.as_str()))),
+        )
+        .spacing(4);
         // Names given to widgets are what a pick reports and an agent searches the code
         // for.
         let page = column![

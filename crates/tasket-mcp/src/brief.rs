@@ -373,8 +373,8 @@ fn captured(text: &mut String, capture: &Capture) {
 }
 
 /// What tasket-probe sent of a widget picked in a desktop app. Iced keeps no source
-/// locations: the names the app gave its widgets and their words are what an agent finds
-/// the code by.
+/// locations of its own: unless the app marked its widgets with `tasket_probe::here`, the
+/// names it gave them and their words are what an agent finds the code by.
 fn picked_in_app(text: &mut String, capture: &AppCapture) {
     let app = &capture.app;
     let mut seen = vec![format!(
@@ -430,6 +430,9 @@ fn picked_in_app(text: &mut String, capture: &AppCapture) {
             .collect();
         let chain = one_line(&chain.join(" < "), CAPTURED_HTML);
         let _ = writeln!(text, "{INDENT}inside: {chain}");
+    }
+    if let Some(line) = source_line(&capture.source) {
+        let _ = writeln!(text, "Source:  {line}");
     }
 }
 
@@ -1043,6 +1046,8 @@ mod tests {
                  \x20        names inside: \"quick-add\"\n\
                  \x20        inside: container \"header\" (\"New task: what should change?\") \
                  < container (\"Tasket\")\n\
+                 Source:  crates/tasket-app/src/queue.rs:512:9, called from \
+                 crates/tasket-app/src/view.rs:88:13\n\
                  Image:   widget.png, 1 KiB, "
             ),
             "{text}"

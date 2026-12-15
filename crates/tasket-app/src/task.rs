@@ -1124,6 +1124,9 @@ fn app_lines<'a>(
     if !widget.ids.is_empty() {
         lines = lines.push(line("Holds", widget.ids.join(", "), true));
     }
+    for location in &capture.source {
+        lines = lines.push(line("Source", location.to_string(), true));
+    }
     let around: Vec<String> = capture
         .path
         .iter()

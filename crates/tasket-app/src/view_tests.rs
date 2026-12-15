@@ -853,6 +853,8 @@ fn a_task_filed_from_a_pick_shows_the_app_and_where_the_widget_is() {
         "quick-add",
         r#"container "header" (New task: what should change?) in container (Tasket)"#,
         "963x32 at 257,14 in a 1240x800 window",
+        "crates/tasket-app/src/queue.rs:512:9",
+        "crates/tasket-app/src/view.rs:88:13",
     ] {
         assert!(ui.find(text).is_ok(), "{text} is not on the window");
     }

@@ -265,14 +265,16 @@ fn ask_bar<'a>(frame: Frame<'a>) -> Element<'a, Message> {
             .menu_style(t.menu())
             .handle(ui::handle(t)),
             ui::body(t, "to").size(15),
-            text_input("change something", frame.queue.draft())
-                .id(QUICK_ADD)
-                .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
-                .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
-                .on_submit(Message::Queue(queue::Message::Add))
-                .size(15)
-                .padding(0)
-                .style(t.bare_field()),
+            ui::here(
+                text_input("change something", frame.queue.draft())
+                    .id(QUICK_ADD)
+                    .on_input(|draft| Message::Queue(queue::Message::Draft(draft)))
+                    .on_paste(|line| Message::Paste(Slot::New, Pasted::Line(line)))
+                    .on_submit(Message::Queue(queue::Message::Add))
+                    .size(15)
+                    .padding(0)
+                    .style(t.bare_field()),
+            ),
             row![]
                 .push(frame.apps.control(t))
                 .push(frame.attached.clip(t, Slot::New))

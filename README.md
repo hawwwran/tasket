@@ -109,6 +109,26 @@ egui keeps no names or types of its widgets, so a pick in an egui app tells a wi
 its words, what it reacts to (a click, a drag, the keyboard's focus), the widgets around it
 with their first words, and the screenshot.
 
+Iced keeps no source locations, so a pick tells a widget by its words and the names you
+gave it, unless you mark it with where your code builds it. Keep a `here` of your own, which
+is the crate's with the feature on and the widget as it is without:
+
+```rust
+#[cfg(feature = "tasket")]
+pub use tasket_probe::here;
+
+#[cfg(not(feature = "tasket"))]
+pub fn here<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    content.into()
+}
+```
+
+`here(button("Save").on_press(Message::Save))` then tells the file, line and column of that
+call, for a pick of the button or of its words. A helper of yours that builds widgets and
+calls `here` passes the place on to where the helper is called with
+`#[cfg_attr(feature = "tasket", track_caller)]`. The mark draws nothing and takes no input,
+but it turns the widget into an `Element`: call `here` after the widget's own methods.
+
 - `cargo dev` runs the app with the picker. Every running Tasket server of a release that
   supports it lists the app, and any of them can start a pick.
 - `TASKET_DATA_DIR=<data dir> cargo dev` talks to that one server only, such as a dev
