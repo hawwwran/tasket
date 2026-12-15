@@ -18,12 +18,14 @@ publish = false
 iced = ["dep:iced", "dep:png", "dep:serde", "dep:serde_json"]
 
 [dependencies]
-# Custom widgets only: the app's own features choose the renderer and the executor.
-iced = { version = "=0.14.0", default-features = false, features = ["advanced"], optional = true }
-# The version image brings into this workspace's lock.
-png = { version = "=0.18.1", optional = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+# Ranges, unlike the rest of the workspace: an app resolves them against its own lock, and
+# an exact pin would hold it to the very version Tasket locked, even once that is yanked.
+# Each lower bound is the version in Tasket's lock, which the crate is tested with.
+# Iced: custom widgets only; the app's own features choose the renderer and the executor.
+iced = { version = "0.14.0", default-features = false, features = ["advanced"], optional = true }
+png = { version = "0.18.1", optional = true }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
 
 [dev-dependencies]
 # The example's window: the workspace's Iced, which brings a renderer and the windowing.

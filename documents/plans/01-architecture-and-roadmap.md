@@ -2442,6 +2442,10 @@ that is possible; that stays an option for later.
   a change to the crate needs a new version in its `Cargo.toml`.
 - The crate's index lines name crates.io's index for its dependencies from there, Iced
   among them, as Cargo requires of a crate in another registry.
+- The crate asks for ranges, not the workspace's exact pins: an app resolves them against
+  its own lock, and an exact pin would hold it to the version Tasket locked, even once
+  crates.io yanks it. Each lower bound is the version in Tasket's lock, which the crate
+  is tested with; Tasket's own lock stays exact.
 - An app names the registry once, in its `.cargo/config.toml`, where an alias can start
   the dev build:
 
@@ -2764,24 +2768,25 @@ example did in step 3.
   there, gave the crate to an app made like bakkit: seeded with Tasket's lock, it took
   only `tasket-probe` from the registry and built with `--locked` on Rust 1.100.0.
 
-Seen while trying it, and left to the user:
+Seen while trying it:
 
-- The crate inherits the workspace's exact pins (`iced =0.14.0`, `serde =1.0.229`,
-  `serde_json =1.0.154`, `png =0.18.1`), and an app has to resolve to the same versions.
-  bakkit does today. But crates.io has since yanked serde, serde_core and serde_derive
-  1.0.229, and Cargo picks a yanked version only when a lock holds it already, so a new
-  app could not take the crate. The newer releases are under 14 days old. Either the
-  crate asks for ranges (`serde = "1"`, `iced = "0.14"`) while Tasket's lock stays
-  exact, or each move of a pin needs a new crate version.
-- Also yanked in the workspace's lock, with no RustSec advisory for any of them:
-  pin-project-lite 0.2.18 and owned_ttf_parser 0.25.1.
+- The crate inherited the workspace's exact pins (`iced =0.14.0`, `serde =1.0.229`,
+  `serde_json =1.0.154`, `png =0.18.1`), so an app had to resolve to the same versions.
+  crates.io has since yanked serde, serde_core and serde_derive 1.0.229, and Cargo picks
+  a yanked version only when a lock holds it already, so a new app could not have taken
+  the crate. On 2026-12-15 the user chose ranges (section "Getting it" above). Resolved
+  without a lock, the packaged crate now takes serde 1.0.230 and serde_json 1.0.157;
+  Tasket's lock is unchanged.
+- Yanked in the workspace's lock, with no RustSec advisory for any of them, and left to
+  the user: serde, serde_core and serde_derive 1.0.229, pin-project-lite 0.2.18 and
+  owned_ttf_parser 0.25.1. Their newer releases were under 14 days old on 2026-12-15.
 - The crate inherits `rust-version = "1.100"`, so an app on an older toolchain cannot
   build it. bakkit pins 1.100.0 too.
 
 Not done: a release, which publishes 0.1.0, and bakkit taking it from the real registry
 (this phase's "Done when").
 
-Open: steps 5 and 6, a release, and the pins above.
+Open: steps 5 and 6, a release, and the yanked crates in the workspace's lock.
 
 ### Phase 6: extended support
 
