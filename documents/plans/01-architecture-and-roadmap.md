@@ -14,7 +14,8 @@ agent's line on every surface, and install writes no `statusLine` entry (section
 Phase 8, picking in Rust desktop apps, is done: its spike and steps 1 to 6 were built
 and tried by 2026-12-15 (results in section 12), the crates' 0.1.0 went out that day
 from a release action of their own, and on 2026-12-16 bakkit took them from the registry
-and met the phase's "Done when". Phase 9, agents using Rust desktop apps, follows it.
+and met the phase's "Done when". Phase 8b, dev releases that hold the picker, planned on
+2026-12-16, and Phase 9, agents using Rust desktop apps, follow it.
 Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -63,6 +64,13 @@ Made by the user on 2026-12-09:
 | `tasket-probe` is **MIT OR Apache-2.0** | The crate that Rust desktop apps build in to pick widgets (Phase 8) is licensed apart from the rest of Tasket, which stays AGPL-3.0-only, so that any app can take it. It is for dev builds only: a release build holds nothing of it. |
 | Agents may hold several tasks | An agent that hands tasks to workers takes one for each with `next` and completes each on its own. The end of a turn still hands a task only to an agent that holds none (section 6). |
 | Agents choose which task they take | The queue's order is the default. An agent may take another of the tasks queued for it with `next` and `task`, such as one that does not collide with a task it holds (section 6). |
+
+Made by the user on 2026-12-16:
+
+| Decision | Detail |
+|---|---|
+| The owner's own crates are taken at once | A release of `tasket-probe` or `tasket-probe-macros` from hwnhub's registry needs no minimum age in the owner's apps. What those crates bring in from crates.io is still checked. |
+| Dev releases hold the probe | Each Rust app with `tasket-probe` is released twice from one tag: the standard build into hwnhub, which holds nothing of the probe, and a dev build that holds it into hwnhub-dev, a Flatpak remote only the owner adds. Every app shows its version in a menu or a footer, with `dev` after it in a build that holds the probe (Phase 8b). |
 
 ## 3. Stack
 
@@ -3017,6 +3025,57 @@ Seen while trying it:
 Open: a release with the two screenshot fixes and bakkit moving to it; a pick that no
 desktop app takes, which only standard error tells; `tasket show` leaving out the words
 inside a widget; the yanked crates in the workspace's lock.
+
+### Phase 8b: dev releases that hold the picker
+
+Planned on 2026-12-16, at the user's request. The user uses their own apps every day and
+fixes them from that use, so a pick has to be one key away in the copy they use, not only
+in a `cargo dev` build of a checkout. Each Rust app with the probe is therefore released
+twice from the same tag: the standard build into hwnhub, as now, and a dev build, which
+holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
+
+**Why not one release**
+
+- The public release cannot hold the probe. In a Flatpak it reaches Tasket only with three
+  permissions: Tasket's folder in `$XDG_RUNTIME_DIR`, Tasket's token in its data dir, and
+  the network, for `127.0.0.1`. GNOME Software lists them to every user, easy-player has
+  no network at all today, and the probe takes Ctrl+Shift+C.
+- A second app on hwnhub, such as a `.Devel` ID, shows in every user's GNOME Software and
+  keeps its data apart from the app's: notteams would need a second sign-in.
+- hwnhub-dev keeps the app's ID and branch. Installed from there, the dev build takes the
+  place of the standard one, keeps its data in `~/.var/app/<id>`, and gets its updates
+  through GNOME Software. Users never add that remote and never see it. flathub-beta works
+  the same way: a remote of its own for the same app IDs.
+
+**Steps**
+
+1. **The probe inside a Flatpak.** The probe keeps a server whose process runs, which it
+   learns from `/proc/<pid>`, and whose `/health` answers. A Flatpak has its own process
+   namespace, where the host's servers are not, so in a sandbox (`/.flatpak-info` exists)
+   the probe skips the first test and goes by `/health` alone.
+2. **A dev release on purpose.** A feature `dev-release` of the crate lets a build without
+   debug assertions hold the probe. A toolkit feature alone still stops such a build at the
+   `compile_error!`, so the standard release cannot take the probe by mistake. Steps 1 and
+   2 go out as 0.1.2: they change no toolkit type.
+3. **The version in each app**, in a menu or a footer, with `dev` after it in a build that
+   holds the probe. notteams' and bakkit's settings show the version already; easy-player
+   gets it in its menu. The user tells the two installs apart there.
+4. **hwnhub-dev.** An OSTree repository served by GitHub Pages from a repository of its
+   own, `hawwwran/hwnhub-dev`: hwnhub's site already holds 300 MB of the 1 GB that GitHub
+   Pages allows one, and dev builds would double what each release adds. hwnhub's
+   `publish.sh` learns to publish into it under the remote name `hwnhub-dev`; the tooling
+   stays in hwnhub.
+5. **Each app's release** makes the dev manifest from the standard one: the app's feature
+   for a dev release in `cargo build`, and the three permissions, read-only where they can
+   be and Tasket's token rather than its whole data dir. A dev Tasket's data dir is not
+   among them, so the dev build reaches the installed Tasket only. The same run publishes
+   it into hwnhub-dev after the standard build into hwnhub. easy-player goes first, as it
+   builds in about two minutes, then notteams and bakkit.
+
+**Done when** the user, with an app installed from hwnhub-dev, sees `dev` after its
+version, picks a widget with Ctrl+Shift+C and the task reaches Tasket's desktop app; and
+the same version from hwnhub shows no `dev`, asks for none of the three permissions and
+holds none of the probe's strings.
 
 ### Phase 9: agents using Rust desktop apps
 
