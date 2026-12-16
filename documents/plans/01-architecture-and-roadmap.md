@@ -14,8 +14,9 @@ agent's line on every surface, and install writes no `statusLine` entry (section
 Phase 8, picking in Rust desktop apps, is done: its spike and steps 1 to 6 were built
 and tried by 2026-12-15 (results in section 12), the crates' 0.1.0 went out that day
 from a release action of their own, and on 2026-12-16 bakkit took them from the registry
-and met the phase's "Done when". Phase 8b, dev releases that hold the picker, planned on
-2026-12-16, and Phase 9, agents using Rust desktop apps, follow it.
+and met the phase's "Done when". Phase 8b, dev releases that hold the picker, was built
+on 2026-12-16 and waits for the apps' next releases; Phase 9, agents using Rust desktop
+apps, follows it.
 Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -3073,9 +3074,20 @@ holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
 5. **Each app's release** makes the dev manifest from the standard one: the app's feature
    for a dev release in `cargo build`, and the three permissions, read-only where they can
    be and Tasket's token rather than its whole data dir. A dev Tasket's data dir is not
-   among them, so the dev build reaches the installed Tasket only. The same run publishes
-   it into hwnhub-dev after the standard build into hwnhub. easy-player goes first, as it
-   builds in about two minutes, then notteams and bakkit.
+   among them, but easy-player and notteams, which read the whole home folder anyway,
+   reach a dev Tasket too. The same run publishes it into hwnhub-dev after the standard
+   build into hwnhub. easy-player goes first, as it builds in about two minutes, then
+   notteams and bakkit.
+
+**Built** on 2026-12-16. Steps 1 and 2 went out as 0.1.2. In a Flatpak sandbox (the
+freedesktop runtime 26.08, with the display, sound and the three permissions), a release
+build of easy-player with the code of 0.1.2 and `dev-release` found both servers,
+registered with the installed Tasket and left the dev one at its token, which it cannot
+read. easy-player and notteams make the dev manifest in `.project-manager/release`, as
+JSON from their YAML one, and publish it with `publish.sh --dev`; their dev builds
+compile with Rust 1.98, the SDK's. bakkit builds its own Flatpak with Rust 1.100.0,
+offline, and gained `scripts/build-flatpak --dev`, whose dev build holds the picker and
+the permissions. A tag from before the feature `dev-release` gets no dev build.
 
 **Done when** the user, with an app installed from hwnhub-dev, sees `dev` after its
 version, picks a widget with Ctrl+Shift+C and the task reaches Tasket's desktop app; and
