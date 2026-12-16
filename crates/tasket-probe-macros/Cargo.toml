@@ -2,7 +2,7 @@
 name = "tasket-probe-macros"
 description = "Marks the widgets an Iced view lays out with where they are written, for tasket-probe's picks"
 # On tasket-probe's line, whose `here` it calls: 0.1 is for Iced 0.14.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 # As tasket-probe's, which an app's dev release builds with it.
 rust-version = "1.91"

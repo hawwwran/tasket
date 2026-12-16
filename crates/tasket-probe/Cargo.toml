@@ -3,7 +3,7 @@ name = "tasket-probe"
 description = "Lets Tasket pick a widget in the dev build of a Rust desktop app, for a task about it"
 # Follows the toolkits it supports, not Tasket's version: 0.1 is for Iced 0.14 and egui
 # 0.33 (plan, Phase 8).
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 # Its own, not Tasket's: an app's dev release builds it with the Rust of its Flatpak
 # SDK (1.98 for runtime 26.08), and cargo refuses a crate that asks for newer. 1.91 is
