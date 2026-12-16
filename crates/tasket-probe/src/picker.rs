@@ -4,7 +4,6 @@
 
 use crate::link::{Link, Note};
 use crate::overlay::{self, Choice};
-use crate::scene::Rect;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) enum Mode {
@@ -13,8 +12,9 @@ pub(crate) enum Mode {
     /// The key found several servers: the user chooses which one the pick goes to.
     Choosing,
     Picking,
-    /// Picked: the widget stays outlined until the screenshot is taken.
-    Shooting(Rect),
+    /// Picked: nothing is drawn over the window until the screenshot is taken, which
+    /// shows the widget as the app draws it.
+    Shooting,
 }
 
 #[derive(Debug, Default)]
@@ -37,9 +37,9 @@ impl Picker {
     pub(crate) fn toggle(&mut self) {
         (self.mode, self.to) = match (self.mode, self.links.as_slice()) {
             (Mode::Choosing | Mode::Picking, _) => (Mode::Off, None),
-            (Mode::Off | Mode::Shooting(_), []) => (Mode::Picking, None),
-            (Mode::Off | Mode::Shooting(_), [only]) => (Mode::Picking, Some(only.serial)),
-            (Mode::Off | Mode::Shooting(_), _) => (Mode::Choosing, None),
+            (Mode::Off | Mode::Shooting, []) => (Mode::Picking, None),
+            (Mode::Off | Mode::Shooting, [only]) => (Mode::Picking, Some(only.serial)),
+            (Mode::Off | Mode::Shooting, _) => (Mode::Choosing, None),
         };
     }
 
@@ -57,17 +57,17 @@ impl Picker {
         self.to = None;
     }
 
-    /// Keeps the widget picked outlined for the screenshot, and gives where the pick goes,
-    /// taken now: another server may ask for a pick while the screenshot is taken.
-    pub(crate) fn picked(&mut self, bounds: Rect) -> Option<u64> {
-        self.mode = Mode::Shooting(bounds);
+    /// Takes the outline down for the screenshot, and gives where the pick goes, taken
+    /// now: another server may ask for a pick while the screenshot is taken.
+    pub(crate) fn picked(&mut self) -> Option<u64> {
+        self.mode = Mode::Shooting;
         self.to.take()
     }
 
-    /// Takes the outline down once the screenshot is taken, unless picking started again
-    /// in the meantime.
+    /// Ends the pick once the screenshot is taken, unless picking started again in the
+    /// meantime.
     pub(crate) fn shot(&mut self) {
-        if matches!(self.mode, Mode::Shooting(_)) {
+        if self.mode == Mode::Shooting {
             self.mode = Mode::Off;
         }
     }
@@ -181,9 +181,8 @@ mod tests {
     fn a_pick_goes_where_it_was_meant_for_when_it_was_picked() {
         let mut picker = linked(&[7788, 7797]);
         picker.heard(Note::Pick { serial: 2 });
-        let widget = Rect::new(10.0, 10.0, 80.0, 30.0);
-        let to = picker.picked(widget);
-        assert_eq!(picker.mode, Mode::Shooting(widget));
+        let to = picker.picked();
+        assert_eq!(picker.mode, Mode::Shooting);
         // The other server asks before the screenshot comes: the first pick stays its own.
         picker.heard(Note::Pick { serial: 1 });
         assert_eq!(picker.link(to).map(|link| link.port), Some(7797));

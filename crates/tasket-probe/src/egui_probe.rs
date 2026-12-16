@@ -139,21 +139,15 @@ impl Probe {
             Mode::Off => self.level = 0,
             Mode::Choosing => self.show_list(ctx, &painter, window, click),
             Mode::Picking => self.show_pick(ctx, &painter, window, click),
-            Mode::Shooting(bounds) => {
-                // The screenshot shows the widget outlined, as the extension's does.
-                outline(&painter, egui_rect(bounds), None, window);
-                match &self.shooting {
-                    // eframe hands the screenshot back in the input of a frame to come.
-                    Some(shooting) if shooting.since.elapsed() < SHOT_WAIT => {
-                        ctx.request_repaint();
-                    }
-                    _ => {
-                        self.shooting = None;
-                        self.picker.shot();
-                        eprintln!("tasket-probe: the pick was not taken: no screenshot came");
-                    }
+            Mode::Shooting => match &self.shooting {
+                // eframe hands the screenshot back in the input of a frame to come.
+                Some(shooting) if shooting.since.elapsed() < SHOT_WAIT => ctx.request_repaint(),
+                _ => {
+                    self.shooting = None;
+                    self.picker.shot();
+                    eprintln!("tasket-probe: the pick was not taken: no screenshot came");
                 }
-            }
+            },
         }
     }
 
@@ -186,7 +180,7 @@ impl Probe {
         }
         match self.picker.mode() {
             Mode::Choosing | Mode::Picking => self.take(event),
-            Mode::Off | Mode::Shooting(_) => true,
+            Mode::Off | Mode::Shooting => true,
         }
     }
 
@@ -308,10 +302,10 @@ impl Probe {
         };
         let bounds = egui_rect(capture.bounds());
         if click.is_none() {
-            outline(painter, bounds, Some(&capture.label()), window);
+            outline(painter, bounds, &capture.label(), window);
             return;
         }
-        let to = self.picker.picked(capture.bounds());
+        let to = self.picker.picked();
         self.shots += 1;
         self.shooting = Some(Shooting {
             serial: self.shots,
@@ -321,7 +315,6 @@ impl Probe {
             since: Instant::now(),
         });
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(Snap(self.shots))));
-        outline(painter, bounds, None, window);
         ctx.request_repaint();
     }
 
@@ -611,7 +604,7 @@ fn egui_rect(rect: Rect) -> egui::Rect {
     egui::Rect::from_min_size(pos2(rect.x, rect.y), vec2(rect.width, rect.height))
 }
 
-fn outline(painter: &Painter, bounds: egui::Rect, label: Option<&str>, window: egui::Rect) {
+fn outline(painter: &Painter, bounds: egui::Rect, label: &str, window: egui::Rect) {
     painter.rect(
         bounds,
         CornerRadius::same(3),
@@ -619,15 +612,13 @@ fn outline(painter: &Painter, bounds: egui::Rect, label: Option<&str>, window: e
         Stroke::new(2.0_f32, ACCENT),
         StrokeKind::Inside,
     );
-    if let Some(label) = label {
-        let back = egui_rect(look::label_box(label, rect(bounds), rect(window)));
-        painter.rect_filled(back, CornerRadius::same(4), ACCENT);
-        let at = pos2(back.left() + 5.0, back.center().y);
-        let font = FontId::monospace(LABEL_SIZE);
-        painter
-            .with_clip_rect(back)
-            .text(at, Align2::LEFT_CENTER, label, font, Color32::WHITE);
-    }
+    let back = egui_rect(look::label_box(label, rect(bounds), rect(window)));
+    painter.rect_filled(back, CornerRadius::same(4), ACCENT);
+    let at = pos2(back.left() + 5.0, back.center().y);
+    let font = FontId::monospace(LABEL_SIZE);
+    painter
+        .with_clip_rect(back)
+        .text(at, Align2::LEFT_CENTER, label, font, Color32::WHITE);
 }
 
 /// Over the window dimmed, as a dialog stands.
@@ -817,7 +808,7 @@ mod tests {
             &mut *app,
         );
         let shooting = frame(ctx, probe, click(at), Modifiers::NONE, &mut *app);
-        assert!(matches!(probe.picker.mode(), Mode::Shooting(_)));
+        assert_eq!(probe.picker.mode(), Mode::Shooting);
         frame(
             ctx,
             probe,

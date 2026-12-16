@@ -77,7 +77,7 @@ impl Probe {
             Inner::Chose(serial) => self.picker.chose(serial),
             Inner::Stop => self.picker.stop(),
             Inner::Picked(capture) => {
-                let to = self.picker.picked(capture.bounds());
+                let to = self.picker.picked();
                 // The window opened last: one window is all the crate knows of.
                 return window::latest().then(move |window| {
                     let capture = capture.clone();
@@ -426,7 +426,7 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
                     None => mouse::Interaction::Idle,
                 };
             }
-            Mode::Off | Mode::Shooting(_) => {}
+            Mode::Off | Mode::Shooting => {}
         }
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
@@ -471,10 +471,8 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
                 });
                 return;
             }
-            (Mode::Picking, Some(target)) => (target.bounds, Some(target.label.as_str())),
-            // The screenshot shows the widget outlined, as the extension's does.
-            (Mode::Shooting(bounds), _) => (rectangle(bounds), None),
-            (Mode::Picking, None) | (Mode::Off, _) => return,
+            (Mode::Picking, Some(target)) => (target.bounds, target.label.as_str()),
+            (Mode::Picking, None) | (Mode::Off | Mode::Shooting, _) => return,
         };
         renderer.with_layer(*viewport, |renderer| {
             renderer.fill_quad(
@@ -489,9 +487,7 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
                 },
                 Color { a: 0.12, ..ACCENT },
             );
-            if let Some(label) = label {
-                draw_label(renderer, label, bounds, *viewport);
-            }
+            draw_label(renderer, label, bounds, *viewport);
         });
     }
 

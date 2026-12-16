@@ -2540,7 +2540,8 @@ that is possible; that stays an option for later.
   clicks from it. A click picks the widget; Esc ends the mode.
 - The capture: the widget's text, its path of containers and texts down from the window,
   its bounds, the window's title, and a screenshot of the window cut to the widget and a
-  margin, as the extension cuts its own. It goes to the server that asked.
+  margin, as the extension cuts its own. Nothing of the picker is drawn on it: the widget
+  shows as the app draws it. It goes to the server that asked.
 - Tasket desktop comes forward with the new-task form filled from the capture. The user
   writes what should change, picks who it is for and files it. One form serves every
   toolkit, and the crate draws no form of its own: the outline and the choice between
@@ -2664,8 +2665,10 @@ accessibility tree.
   each with its first words. Widgets nested as large as each other are one step there.
   A character of an icon font is written as `\u{E009}`, as Tasket's code spells it. The
   screenshot is `window::screenshot` of the window opened last, with the widget still
-  outlined, and its crop keeps the extension's margin of 32 px. The spike writes them to
-  `$XDG_RUNTIME_DIR/tasket-probe/<pid>-<ms>/`; step 2 sends them to the server instead.
+  outlined (taken out on 2026-12-16: the outline's fill tinted the widget, so the picture
+  showed colours the app does not have), and its crop keeps the extension's margin of
+  32 px. The spike writes them to `$XDG_RUNTIME_DIR/tasket-probe/<pid>-<ms>/`; step 2
+  sends them to the server instead.
 
 What a capture tells, from a pick of the new-task row in Lanes: the words "New task: what
 should change?" and "Add task", the paperclip as `\u{E009}` and the text box's name
