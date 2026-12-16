@@ -3,7 +3,7 @@ name = "tasket-probe"
 description = "Lets Tasket pick a widget in the dev build of a Rust desktop app, for a task about it"
 # Follows the toolkits it supports, not Tasket's version: 0.1 is for Iced 0.14 and egui
 # 0.33 (plan, Phase 8).
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 # Apart from the rest of Tasket, so that any app can build it in (plan, section 2). It
