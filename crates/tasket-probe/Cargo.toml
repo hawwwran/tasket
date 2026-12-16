@@ -17,6 +17,9 @@ publish = false
 [features]
 iced = ["dep:iced", "dep:png", "dep:serde", "dep:serde_json"]
 egui = ["dep:egui", "dep:png", "dep:serde", "dep:serde_json"]
+# Lets a build without debug assertions hold the picker: the dev release an app publishes
+# apart from its standard one (plan, Phase 8b). On its own it brings in nothing.
+dev-release = []
 
 [dependencies]
 # Ranges, unlike the rest of the workspace: an app resolves them against its own lock, and

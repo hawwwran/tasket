@@ -20,10 +20,16 @@
 //! files in `$XDG_RUNTIME_DIR/tasket-probe/`.
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
-// a release build would ship the picker.
-#[cfg(all(any(feature = "iced", feature = "egui"), not(debug_assertions)))]
+// a release build would ship the picker. A dev release, which an app publishes apart from
+// its standard release, holds it on purpose with `dev-release` (plan, Phase 8b).
+#[cfg(all(
+    any(feature = "iced", feature = "egui"),
+    not(debug_assertions),
+    not(feature = "dev-release")
+))]
 compile_error!(
-    "tasket-probe is for dev builds only: build the release without the feature that brings it in"
+    "tasket-probe is for dev builds only: build the release without the feature that brings it in, \
+     or turn on `dev-release` for a dev release published apart from it"
 );
 
 // tasket-probe-macros marks widgets with `::tasket_probe::here`, which the crate's own
