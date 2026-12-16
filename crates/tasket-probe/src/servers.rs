@@ -125,9 +125,16 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Linux's processes; the crate is for Linux so far (plan, Phase 8).
+/// Linux's processes; the crate is for Linux so far (plan, Phase 8). A Flatpak has a
+/// process namespace of its own, without the host's servers, so there every server listed
+/// counts as running: registering asks its `/health` first, which a killed server's file
+/// does not pass (plan, Phase 8b).
 fn running(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    in_flatpak() || Path::new("/proc").join(pid.to_string()).exists()
+}
+
+fn in_flatpak() -> bool {
+    Path::new("/.flatpak-info").exists()
 }
 
 impl fmt::Display for Found {
