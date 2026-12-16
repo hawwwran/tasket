@@ -48,6 +48,17 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.3" date="2026-12-16">
+      <description>
+        <ul>
+          <li>You can now pick a widget in a Rust desktop app (Iced or egui) whose dev build includes tasket-probe. While such an app is running, the new-task line shows a Pick element button next to the paperclip. If several apps are running, it shows a list to choose from. Click a widget in the app and Tasket comes to the front with the widget shown in the new task and a screenshot attached. Pressing Ctrl+Shift+C in the app also starts a pick.</li>
+          <li>A task filed from a pick tells the agent which app and widget it came from. It includes the widget's text and names, the widgets around it, and the file, line and column that build it where the app marks them. The task view and <code>tasket show</code> show the same details.</li>
+          <li>tasket-probe, the crate an app adds for picking, is published on its own in hwnhub's Cargo registry. Version 0.1.0 supports Iced 0.14 and egui 0.33, and the README explains how to add it to an app.</li>
+          <li>An agent that ended its turn with a question, or stopped after a failed request, now picks up a task you queue for it in Tasket. The same goes for a finished task you reopen with a comment. You no longer have to type in its terminal first. Tasks queued before it stopped, and tasks filed by other agents, still wait for you.</li>
+          <li>The browser extension now has its own version number and releases. Up to 0.4.2 it shared Tasket's version.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-14">
       <description>
         <ul>
