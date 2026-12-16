@@ -3056,7 +3056,10 @@ holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
 2. **A dev release on purpose.** A feature `dev-release` of the crate lets a build without
    debug assertions hold the probe. A toolkit feature alone still stops such a build at the
    `compile_error!`, so the standard release cannot take the probe by mistake. Steps 1 and
-   2 go out as 0.1.2: they change no toolkit type.
+   2 go out as 0.1.2: they change no toolkit type. The crates of 0.1.2 also declare Rust
+   1.91, the oldest they were built and tested on, rather than Tasket's 1.100: a dev
+   release builds them with its Flatpak SDK's Rust, 1.98 for runtime 26.08, and cargo
+   refuses a crate that asks for newer.
 3. **The version in each app**, in a menu or a footer, with `dev` after it in a build that
    holds the probe. notteams' and bakkit's settings show the version already; easy-player
    gets it in its menu. The user tells the two installs apart there.

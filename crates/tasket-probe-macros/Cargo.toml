@@ -4,7 +4,8 @@ description = "Marks the widgets an Iced view lays out with where they are writt
 # On tasket-probe's line, whose `here` it calls: 0.1 is for Iced 0.14.
 version = "0.1.1"
 edition.workspace = true
-rust-version.workspace = true
+# As tasket-probe's, which an app's dev release builds with it.
+rust-version = "1.91"
 # As tasket-probe's, so that any app can build it in (plan, section 2).
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hawwwran/tasket"
