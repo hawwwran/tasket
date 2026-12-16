@@ -70,7 +70,7 @@ Made by the user on 2026-12-16:
 | Decision | Detail |
 |---|---|
 | The owner's own crates are taken at once | A release of `tasket-probe` or `tasket-probe-macros` from hwnhub's registry needs no minimum age in the owner's apps. What those crates bring in from crates.io is still checked. |
-| Dev releases hold the probe | Each Rust app with `tasket-probe` is released twice from one tag: the standard build into hwnhub, which holds nothing of the probe, and a dev build that holds it into hwnhub-dev, a Flatpak remote only the owner adds. Every app shows its version in a menu or a footer, with `dev` after it in a build that holds the probe (Phase 8b). |
+| Dev releases hold the probe | Each Rust app with `tasket-probe` is released twice from one tag: the standard build into hwnhub, which holds nothing of the probe, and a dev build that holds it into hwnhub-dev, a Flatpak remote in `dev/` on hwnhub's site that only the owner adds. Every app shows its version in a menu or a footer, with `dev` after it in a build that holds the probe (Phase 8b). |
 
 ## 3. Stack
 
@@ -3060,11 +3060,13 @@ holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
 3. **The version in each app**, in a menu or a footer, with `dev` after it in a build that
    holds the probe. notteams' and bakkit's settings show the version already; easy-player
    gets it in its menu. The user tells the two installs apart there.
-4. **hwnhub-dev.** An OSTree repository served by GitHub Pages from a repository of its
-   own, `hawwwran/hwnhub-dev`: hwnhub's site already holds 300 MB of the 1 GB that GitHub
-   Pages allows one, and dev builds would double what each release adds. hwnhub's
-   `publish.sh` learns to publish into it under the remote name `hwnhub-dev`; the tooling
-   stays in hwnhub.
+4. **hwnhub-dev.** An OSTree repository of its own in `dev/` on hwnhub's site, beside
+   `fdroid/` and `cargo/`, under the remote name `hwnhub-dev`. `publish.sh --dev`
+   publishes into it and leaves `apps.json` and the landing page alone, so no page lists
+   a dev build. The user chose the folder over a GitHub repository of its own on
+   2026-12-16: it needs no second repository or Pages site. What it costs, dev builds in
+   the 1 GB that GitHub Pages allows hwnhub's site (300 MB used) and in the history of
+   `gh-pages`, the prune and `squash-gh-pages.sh` keep down.
 5. **Each app's release** makes the dev manifest from the standard one: the app's feature
    for a dev release in `cargo build`, and the three permissions, read-only where they can
    be and Tasket's token rather than its whole data dir. A dev Tasket's data dir is not
