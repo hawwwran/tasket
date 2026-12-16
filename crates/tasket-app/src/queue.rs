@@ -377,10 +377,7 @@ impl State {
             )
             .padding(18)
             .max_width(460)
-            .style(move |_| container::Style {
-                shadow: t.shadow(),
-                ..theme::outline(t.paper, t.line, 1.0, 12.0)
-            })
+            .style(move |_| theme::outline(t.paper, t.line, 1.0, 12.0))
             .into(),
         )
     }

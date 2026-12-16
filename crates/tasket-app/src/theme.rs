@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, rule, text_editor, text_input};
-use iced::{Background, Border, Color, Font, Pixels, Settings, Shadow, Theme, Vector, color, font};
+use iced::{Background, Border, Color, Font, Pixels, Settings, Shadow, Theme, color, font};
 use tasket_types::AgentId;
 
 /// How the app arranges its views. The user switches between the two.
@@ -642,6 +642,9 @@ impl Tokens {
         }
     }
 
+    /// No shadow, nor on anything else that floats over the window: tiny-skia redraws a
+    /// changed area and 1 px around it, so a shadow past that is drawn again over its old
+    /// pixels and darkens as the pointer moves over the menu.
     pub(crate) fn menu(&'static self) -> impl Fn(&Theme) -> menu::Style {
         move |_| menu::Style {
             background: self.paper.into(),
@@ -653,19 +656,7 @@ impl Tokens {
             text_color: self.ink,
             selected_text_color: self.ink,
             selected_background: self.accent_tint.into(),
-            shadow: self.shadow(),
-        }
-    }
-
-    /// What floats over the window: a menu, a dialog.
-    pub(crate) fn shadow(&self) -> Shadow {
-        Shadow {
-            color: Color {
-                a: if self.dark { 0.5 } else { 0.18 },
-                ..color!(0x141828)
-            },
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 24.0,
+            shadow: Shadow::default(),
         }
     }
 

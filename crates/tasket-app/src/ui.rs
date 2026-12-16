@@ -344,10 +344,7 @@ pub(crate) fn toast<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     container(text(content).size(t.size.body).color(t.paper))
         .padding([10.0, 16.0])
-        .style(move |_| container::Style {
-            shadow: t.shadow(),
-            ..theme::fill(t.ink, t.panel_radius)
-        })
+        .style(move |_| theme::fill(t.ink, t.panel_radius))
         .into()
 }
 

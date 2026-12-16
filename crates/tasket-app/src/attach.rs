@@ -280,10 +280,7 @@ impl State {
         let note = text(note).size(t.size.body).font(theme::MEDIUM).color(ink);
         let note = container(note)
             .padding([10.0, 18.0])
-            .style(move |_| container::Style {
-                shadow: t.shadow(),
-                ..theme::fill(ground, t.panel_radius)
-            });
+            .style(move |_| theme::fill(ground, t.panel_radius));
         Some(note.into())
     }
 
