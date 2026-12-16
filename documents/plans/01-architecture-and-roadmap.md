@@ -11,10 +11,10 @@ through the file chooser, a drop and Ctrl+V; its trial by hand and in the Flatpa
 left. Phase 7c, questions with choices, is built the same day and not tried with a real
 agent's question yet. Since 2026-12-10 a hooks module of the Claude Code plugin draws the
 agent's line on every surface, and install writes no `statusLine` entry (section 5).
-Phase 8, picking in Rust desktop apps, is under way: its spike and steps 1 to 6 were
-built and tried by 2026-12-15 (results in section 12), and the crates' 0.1.0 went out
-that day from a release action of their own; bakkit taking them from the registry is
-left. Phase 9, agents using Rust desktop apps, is planned to follow it.
+Phase 8, picking in Rust desktop apps, is done: its spike and steps 1 to 6 were built
+and tried by 2026-12-15 (results in section 12), the crates' 0.1.0 went out that day
+from a release action of their own, and on 2026-12-16 bakkit took them from the registry
+and met the phase's "Done when". Phase 9, agents using Rust desktop apps, follows it.
 Phase 6, extended support, comes after them: the other platforms and browsers, Brave's
 live test included, Codex's live test and its wake through `codex queue`, which is not
 built yet, and the source locations' live test (Phase 5). Facts about Claude Code,
@@ -2972,9 +2972,51 @@ crates meet an app other than Tasket before 0.1.0 is published for good:
 manifests said 0.1.0 already, and both crates in hwnhub's registry, each `.crate` matching
 the checksum on its index line.
 
-Not done: bakkit taking them from the real registry (this phase's "Done when").
+**bakkit**, tried on 2026-12-15 and 2026-12-16: this phase's "Done when", met.
 
-Open: the yanked crates in the workspace's lock.
+- **Taking the crates.** bakkit pins both at `=0.1.0` from the `hwnhub` registry, which
+  its `.cargo/config.toml` names, behind a feature `tasket` of its desktop crate, with
+  `cargo dev` as an alias that runs it. Its dependency check asks crates.io for every
+  locked crate's publish time, which hwnhub's registry cannot give: a table `[[own]]` of
+  its exceptions file lets these two names from that registry through, by the owner's
+  decision, and its Flatpak build vendors them, as Cargo resolves them even when nothing
+  compiles them. Its lock first moved off a yanked serde and held a yanked font crate by
+  an exception, in a commit of its own.
+- **The code.** The five places, `locate` on 46 view functions, and `here` in bakkit's
+  own card, button and text helpers, which carry `track_caller` with the feature on, so
+  a widget they build is marked where the helper is called. Before those, a pick of a
+  card added with `push` named only the window's content area.
+- **Two servers.** Started without `TASKET_DATA_DIR`, the dev build linked to the
+  installed Tasket and the dev one, and Ctrl+Shift+C listed both.
+- **A pick and an agent.** The "Manage folders" link on the Folders card gave its words
+  and the source `overview.rs:193:28`, the `plain_button` call in `folders_card`. Filed
+  in Tasket desktop as "Make this a secondary button rather than a link. Don't commit."
+  for an agent started with `scripts/dev claude` in bakkit, it was taken at once, and the
+  agent changed `Kind::Link` to `Kind::Secondary` in that call and nothing else.
+- **`TASKET_DATA_DIR`.** Set to the dev server's data dir, the probe linked to that
+  server alone, and Ctrl+Shift+C went straight to picking. Tried with the crate's example
+  window, which runs the same code.
+- **The release build.** `cargo build --release` holds nothing of the crate: `cargo tree`
+  names no tasket crate, and the binary none of the probe's strings, which the dev build
+  holds. With `--features tasket` it stops at the probe's `compile_error!`.
+
+Seen while trying it:
+
+- The screenshot showed the outline, whose fill tinted the widget; the probe now draws
+  nothing over the window for it. It also copied, now and then, the frame drawn before
+  the click, with the outline and its label: one pick of four in bakkit. The probe now
+  asks for it at the next redraw. Both fixes are in the repository, not in 0.1.0.
+- A pick sent to a server whose desktop app is closed is dropped, and the probe says so
+  only on standard error, which a user at the window does not see.
+- The new-task form's list of whom a task is for darkened as the pointer moved over it:
+  tiny-skia redrew the menu's shadow over its old pixels, as with the task cards before.
+  Nothing that floats over the app's window has a shadow now.
+- `tasket show` prints a widget's own words but not those of the widgets in it, which
+  the desktop app shows.
+
+Open: a release with the two screenshot fixes and bakkit moving to it; a pick that no
+desktop app takes, which only standard error tells; `tasket show` leaving out the words
+inside a widget; the yanked crates in the workspace's lock.
 
 ### Phase 9: agents using Rust desktop apps
 
