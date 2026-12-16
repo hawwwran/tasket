@@ -2667,8 +2667,10 @@ accessibility tree.
   screenshot is `window::screenshot` of the window opened last, with the widget still
   outlined (taken out on 2026-12-16: the outline's fill tinted the widget, so the picture
   showed colours the app does not have), and its crop keeps the extension's margin of
-  32 px. The spike writes them to `$XDG_RUNTIME_DIR/tasket-probe/<pid>-<ms>/`; step 2
-  sends them to the server instead.
+  32 px. Iced copies the frame it drew last, so the probe asks for the screenshot at the
+  next redraw after the click, which Iced draws before it takes the shot; asked at the
+  click, it sometimes got the frame with the outline and its label. The spike writes them
+  to `$XDG_RUNTIME_DIR/tasket-probe/<pid>-<ms>/`; step 2 sends them to the server instead.
 
 What a capture tells, from a pick of the new-task row in Lanes: the words "New task: what
 should change?" and "Add task", the paperclip as `\u{E009}` and the text box's name

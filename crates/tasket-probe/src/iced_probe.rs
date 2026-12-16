@@ -45,6 +45,8 @@ const fn rgb([red, green, blue]: [u8; 3]) -> Color {
 #[derive(Debug, Default)]
 pub struct Probe {
     picker: Picker,
+    /// A pick waiting for the frame drawn after it, with where it goes.
+    waiting: Option<(Arc<Capture>, Option<u64>)>,
 }
 
 /// What the probe's widget and tasks tell the probe, through the app's own message.
@@ -58,6 +60,8 @@ enum Inner {
     /// The server the user chose from the list, by its link's serial.
     Chose(u64),
     Picked(Arc<Capture>),
+    /// A frame is about to be drawn, the first since the pick took the outline down.
+    Drawn,
     /// With where it goes, taken when the widget was picked.
     Shot(Arc<Capture>, Screenshot, Option<u64>),
     /// No screenshot came: the pick goes nowhere.
@@ -78,6 +82,12 @@ impl Probe {
             Inner::Stop => self.picker.stop(),
             Inner::Picked(capture) => {
                 let to = self.picker.picked();
+                self.waiting = Some((capture, to));
+            }
+            Inner::Drawn => {
+                let Some((capture, to)) = self.waiting.take() else {
+                    return Task::none();
+                };
                 // The window opened last: one window is all the crate knows of.
                 return window::latest().then(move |window| {
                     let capture = capture.clone();
@@ -137,6 +147,7 @@ impl Probe {
             on: Box::new(on),
             mode: self.picker.mode(),
             choices: self.picker.choices(),
+            shoot: self.waiting.is_some(),
         })
     }
 }
@@ -207,6 +218,8 @@ struct Wrap<'a, M, Theme> {
     mode: Mode,
     /// The list of servers, while choosing.
     choices: Vec<Choice>,
+    /// A pick waits for the next frame to be drawn.
+    shoot: bool,
 }
 
 /// The widget's own state, which outlives the view it is built in.
@@ -313,6 +326,12 @@ impl<M, Theme> Widget<M, Theme, Renderer> for Wrap<'_, M, Theme> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        if self.shoot && matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            // iced runs the update this asks for before it draws the frame, and holds the
+            // screenshot that update asks for until the frame is drawn: the screenshot then
+            // copies a frame without the outline, not the last one drawn while picking.
+            shell.publish((self.on)(Message(Inner::Drawn)));
+        }
         if is_toggle(event) {
             shell.publish((self.on)(Message(Inner::Toggle)));
             shell.capture_event();
