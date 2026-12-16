@@ -527,8 +527,9 @@ impl Store {
     }
 
     /// What an agent's monitor wakes it for (plan section 6, Delivery 3). The task is the
-    /// one `next` would hand it now: none unless it sits idle, its session runs, it holds
-    /// no task and its queue is not paused. News waits for an agent between turns, paused
+    /// one `next` would hand it now: none unless its session runs, it holds no task, its
+    /// queue is not paused and it sits idle, or waits for the user who has since queued or
+    /// written on a task for it in Tasket. News waits for an agent between turns, paused
     /// or not. Claims and hands over nothing.
     pub fn wake(&self, agent: AgentId) -> Result<Wake> {
         let agent = rows::get_agent(&self.conn, agent)?;
@@ -539,9 +540,13 @@ impl Store {
             });
         }
         let news = news::waiting(&self.conn, agent.id)?;
-        let takes = agent.turn == Turn::Idle
-            && !agent.paused
-            && rows::held_task(&self.conn, agent.id)?.is_none();
+        let takes = !agent.paused
+            && rows::held_task(&self.conn, agent.id)?.is_none()
+            && match agent.turn {
+                Turn::Idle => true,
+                Turn::Waiting => user_queued_since_wait(&self.conn, &agent)?,
+                Turn::Busy => false,
+            };
         let task = match next_for(&self.conn, &agent)?.filter(|_| takes) {
             Some(id) => Some(rows::get_task(&self.conn, id)?.brief()),
             None => None,
@@ -653,6 +658,15 @@ const OWN_NEXT: &str = "SELECT id FROM tasks WHERE status = 'queued' AND assigne
 /// The first unassigned task of a project's pool; `?1` is the project.
 const POOL_NEXT: &str = "SELECT id FROM tasks WHERE status = 'queued' AND assignee IS NULL \
                          AND project = ?1 ORDER BY position, id LIMIT 1";
+/// Whether the user created a task the agent may take, or wrote on one (which reopens a
+/// done task), after the agent's last turn event, the one that set it waiting. What the
+/// user writes carries no author name. `?1` is the agent, `?2` its pool's project or NULL.
+const QUEUED_BY_USER_SINCE_TURN: &str = "SELECT EXISTS (SELECT 1 FROM tasks t, agents a \
+     WHERE a.id = ?1 AND t.status = 'queued' \
+     AND (t.assignee = a.id OR (t.assignee IS NULL AND t.project = ?2)) \
+     AND ((t.created_by_name IS NULL AND t.created_at > a.turn_at) \
+          OR EXISTS (SELECT 1 FROM comments c WHERE c.task = t.id \
+                     AND c.author_name IS NULL AND c.created_at > a.turn_at)))";
 
 /// The first queued task of the agent's own queue, then of its project's pool when its
 /// scope allows. One statement each, so two agents can never take the same task.
@@ -695,6 +709,18 @@ fn next_for(conn: &Connection, agent: &Agent) -> Result<Option<TaskId>> {
     Ok(conn
         .query_row(POOL_NEXT, params![project], |row| row.get(0))
         .optional()?)
+}
+
+/// A turn that ended with a question to the user, or was cut by a failure, leaves the
+/// agent waiting for the user, so that a task does not bury the question or run into the
+/// failure again. A task the user queued or wrote on in Tasket since then says the user
+/// went on there, as a prompt typed in the terminal does.
+fn user_queued_since_wait(conn: &Connection, agent: &Agent) -> Result<bool> {
+    Ok(conn.query_row(
+        QUEUED_BY_USER_SINCE_TURN,
+        params![agent.id, pool(agent)],
+        |row| row.get(0),
+    )?)
 }
 
 /// The project whose pool the agent takes from by itself, when its scope allows.

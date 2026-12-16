@@ -192,6 +192,115 @@ fn a_turn_cut_by_anything_else_waits_for_the_user() {
     assert_eq!(handed.task.id, id);
 }
 
+/// Times are whole milliseconds: what follows the wait must come in a later one.
+fn after_a_moment() {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}
+
+fn user_comment(store: &mut Store, task: i64, body: &str) {
+    store
+        .comment(
+            task,
+            &NewComment {
+                picks_on: None,
+                picks: Vec::new(),
+                points: Vec::new(),
+                body: body.into(),
+                by: None,
+                question: false,
+                answer: false,
+                reply_to: None,
+                page: None,
+                element: None,
+                attachments: Vec::new(),
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_waiting_agent_is_woken_once_the_user_queues_a_task_in_tasket() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let woken = |store: &Store| store.wake(paul.id).unwrap().task.map(|task| task.id);
+    let earlier = add(&mut store, "queued before it asked", Some(&paul.name), None);
+    store.agent_stop(paul.id, true).unwrap();
+    assert_eq!(woken(&store), None);
+
+    after_a_moment();
+    add(&mut store, "queued after it", Some(&paul.name), None);
+    // The user went on in Tasket; the agent gets the task `next` hands, first in line.
+    assert_eq!(woken(&store), Some(earlier));
+    assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Waiting);
+}
+
+#[test]
+fn an_agent_waiting_after_a_failure_is_woken_by_a_task_the_user_queues_since() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    store.agent_prompt(paul.id).unwrap();
+    store.agent_cut(paul.id, false, None).unwrap();
+    assert!(store.wake(paul.id).unwrap().task.is_none());
+
+    after_a_moment();
+    let id = add(&mut store, "try again", Some(&paul.name), None);
+    assert_eq!(
+        store.wake(paul.id).unwrap().task.map(|task| task.id),
+        Some(id)
+    );
+}
+
+#[test]
+fn a_waiting_agent_is_woken_for_a_task_the_user_reopened() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let woken = |store: &Store| store.wake(paul.id).unwrap().task.map(|task| task.id);
+    let id = add(&mut store, "fix the label", Some(&paul.name), None);
+    claimed_id(store.claim(paul.id, false, None).unwrap());
+    let summary = Complete {
+        summary: "done".into(),
+        by: Some(paul.id),
+        attachments: Vec::new(),
+    };
+    store.complete(id, &summary).unwrap();
+    store.agent_stop(paul.id, true).unwrap();
+    assert_eq!(woken(&store), None);
+
+    after_a_moment();
+    user_comment(&mut store, id, "and the button too");
+    assert_eq!(store.task(id).unwrap().task.status, TaskStatus::Queued);
+    assert_eq!(woken(&store), Some(id));
+}
+
+#[test]
+fn a_task_from_another_agent_leaves_a_waiting_agent_alone() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let lead = register(&mut store, "s2", None).agent;
+    store.agent_stop(paul.id, true).unwrap();
+
+    after_a_moment();
+    store
+        .create_task(&NewTask {
+            points: Vec::new(),
+            title: None,
+            body: "from the lead".into(),
+            done_when: None,
+            assignee: Some(paul.name.clone()),
+            project: None,
+            source: Source::Mcp,
+            context: None,
+            attachments: Vec::new(),
+            by: Some(lead.id),
+            question: false,
+            page: None,
+            element: None,
+        })
+        .unwrap();
+    // Only the user ends the wait: the question is still unanswered.
+    assert!(store.wake(paul.id).unwrap().task.is_none());
+}
+
 #[test]
 fn word_of_a_turn_that_comes_in_late_changes_nothing() {
     let mut store = store();

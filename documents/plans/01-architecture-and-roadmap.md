@@ -1526,9 +1526,9 @@ Done when, on this Zorin machine with the development install removed:
     shell Claude Code runs a monitor's command through.
   - The watch follows the event stream. After each burst of changes it asks the server
     (`GET /agents/{id}/wake`) for the task `next` would hand the agent. The server names
-    one only while the agent is idle, not paused, not waiting for the user, holding no
-    task and with its session running. The watch claims nothing: the line tells the agent
-    to call `next`.
+    one only while the agent is idle (or waits for the user who has since queued a task
+    for it in Tasket, below), not paused, holding no task and with its session running.
+    The watch claims nothing: the line tells the agent to call `next`.
   - One line per idle spell: once a line has gone out, the next comes only after the
     agent was seen busy, waiting or paused, when another task comes first in line, or
     after a `/clear`, whose conversation never saw the line.
@@ -1554,8 +1554,8 @@ Done when, on this Zorin machine with the development install removed:
     - After anything else the agent waits for the user, as after a turn that ended with
       a question: woken for a task after a failed request, a denied permission or a stop
       by a program, it would run into the same again, each time it is tried. The user's
-      next prompt sets it going. News still wakes it, as it does any waiting agent, once
-      for each piece.
+      next prompt sets it going, or a task the user queues for it in Tasket after the cut
+      (below). News still wakes it, as it does any waiting agent, once for each piece.
     - The two hooks change the turn only of an agent whose session runs: one that
       comes in after the session's end, as when a second Ctrl+C quits, changes nothing.
     - A turn that starts by itself. Claude Code runs the UserPromptSubmit hook of a
@@ -1603,6 +1603,21 @@ Done when, on this Zorin machine with the development install removed:
       Not tried: a failed request, a denied permission, a rewind, and a Claude Code that
       knows no Interrupt hook, which may ignore the entry in `hooks.json` or refuse it;
       2.1.339, the oldest at hand, knows it.
+  - A waiting agent and what the user does in Tasket, built on 2026-12-16. The wake named
+    no task to an agent that waited for the user, so a task the user queued after the
+    agent's question, or a done task the user reopened with a comment, waited for a
+    prompt typed in the terminal, though the user had gone on in Tasket: a reopened task
+    sat for half an hour that way. An agent that works from Tasket and proposes before it
+    acts ends many turns with a question, so this was common.
+    - The wake now names the task `next` would hand a waiting agent once the user has
+      created a task it may take, or written on one, after the turn event that set it
+      waiting (`turn_at`). What the user writes carries no author name.
+    - The wait still holds against tasks queued before it and tasks other agents file:
+      neither says the user saw the question.
+    - A wait after a cut ends the same way: a task the user queues after a failed request
+      is a try the user asked for, and it gets one line, as any task does.
+    - The agent stays waiting until the line's prompt marks it busy; the Stop hook still
+      chains nothing after a question.
 - **Codex:**
   - the MCP entry in `config.toml`;
   - the hooks for session start, user prompt submit, stop and session end, in the same
