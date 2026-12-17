@@ -48,6 +48,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.5" date="2026-12-17">
+      <description>
+        <ul>
+          <li>Settings now shows the app's version at the bottom of the page. Before, it only appeared when the background service was running a different version from the app.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-17">
       <description>
         <ul>
