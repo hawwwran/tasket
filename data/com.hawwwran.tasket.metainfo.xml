@@ -48,6 +48,13 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.4.4" date="2026-12-17">
+      <description>
+        <ul>
+          <li>Fixed the "For" list in the new-task form darkening and smearing as the pointer moved over it. Drop-down menus, the menu for handing a task on, the drop note and pop-up notifications no longer have a shadow.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.3" date="2026-12-16">
       <description>
         <ul>
