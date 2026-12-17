@@ -2214,6 +2214,22 @@ fn the_settings_page_sets_the_theme() {
 }
 
 #[test]
+fn the_settings_page_shows_the_version() {
+    let mut app = loaded();
+    let _ = app.update(Message::Show(Screen::Settings));
+    let version = env!("CARGO_PKG_VERSION");
+    let line = if cfg!(feature = "tasket") {
+        format!("Tasket {version} dev")
+    } else {
+        format!("Tasket {version}")
+    };
+    assert!(
+        screen(&app).find(line.as_str()).is_ok(),
+        "{line} is not on the page"
+    );
+}
+
+#[test]
 fn the_settings_page_says_what_deleting_closed_tasks_takes() {
     const DAY: i64 = 24 * 60 * 60 * 1000;
     let settings = |message| Message::Settings(settings::Message::Days(message));

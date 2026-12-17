@@ -17,6 +17,14 @@ use crate::ui::{self, SPACING};
 
 const DAY: Millis = 24 * 60 * 60 * 1000;
 
+/// The line at the foot of the page, with `dev` after the version in a build that holds
+/// the picker: the user tells an install from hwnhub-dev apart by it.
+const VERSION: &str = if cfg!(feature = "tasket") {
+    concat!("Tasket ", env!("CARGO_PKG_VERSION"), " dev")
+} else {
+    concat!("Tasket ", env!("CARGO_PKG_VERSION"))
+};
+
 #[derive(Default)]
 pub(crate) struct State {
     /// The server's settings, once they are read.
@@ -181,6 +189,7 @@ impl State {
             ui::body(t, "How Tasket looks, and what it keeps.").color(t.muted),
             looks,
             group(t, "Closed tasks", self.closed_tasks(t, model)),
+            ui::muted(t, VERSION),
         ]
         .spacing(SPACING * 1.5);
         scrollable(
