@@ -1549,6 +1549,15 @@ Done when, on this Zorin machine with the development install removed:
   - Monitors do not run with `claude -p` or in a session without the plugin. There the
     user starts `/loop check Tasket for my tasks`, which calls `next` every 1 to 60
     minutes.
+  - Nor in a session of the desktop app, VS Code or the other apps, which runs headless
+    under the app: a task queued for one while it sat idle waited for the user to type
+    (seen on 2026-12-17). There the plugin's hooks module runs `tasket watch` itself
+    (`hooks/wake.ts`, built on 2026-12-17). Started in a session that is not interactive
+    once an app has attached, so not in a plain `claude -p` run, it gets the monitor's
+    variables (`$.process.hookEnv`, with `CLAUDE_PID`) and hands each line to the session
+    with `$.prompt.submit`, which starts a turn once the session is idle. A watch that
+    ends is started again after 30 s. Claude Code takes one hooks module per plugin, so
+    `line.tsx` calls the wake from its own hooks.
   - A turn that ends with no Stop hook, built on 2026-12-11. Until then an agent whose
     turn the user stopped with Esc stayed busy for the server, so nothing woke it: a task
     queued for it waited for the user's next prompt, with "1 queued" on its line. Tried

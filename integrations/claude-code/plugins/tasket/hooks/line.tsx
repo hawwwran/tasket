@@ -3,11 +3,13 @@
 // line itself, there and in the desktop app, VS Code and the mobile apps.
 //
 // It also tells Tasket when a turn begins, which no settings hook does for a
-// turn that starts by itself.
+// turn that starts by itself, and it is the plugin's one hooks module: it
+// registers the idle wake of the apps (wake.ts) too.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Line } from '../types'
+import { wakeOnAttach, wakeOnStart } from './wake'
 
 // `tasket install` writes the binary's path here, escaped as for a JSON string:
 // hence the double quotes.
@@ -142,6 +144,13 @@ export const register: Register = on => {
       $.clock.after(soon, () => poll($))
     }
     $.clock.every(POLL_MS, () => poll($))
+    wakeOnStart($, e.isInteractive, TASKET)
+
+    return next(e)
+  })
+
+  on('session.attach', async ($, e, next) => {
+    wakeOnAttach($, TASKET)
 
     return next(e)
   })

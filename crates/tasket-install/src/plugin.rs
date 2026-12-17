@@ -39,6 +39,7 @@ const TEMPLATES: &[(&str, &str)] = templates![
     "plugins/tasket/.mcp.json",
     "plugins/tasket/hooks/hooks.json",
     "plugins/tasket/hooks/line.tsx",
+    "plugins/tasket/hooks/wake.ts",
     "plugins/tasket/monitors/monitors.json",
     "plugins/tasket/skills/workflow/SKILL.md",
     "plugins/tasket/types/index.d.ts",
