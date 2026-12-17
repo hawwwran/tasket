@@ -3,11 +3,12 @@
 # Builds the Flatpak of the desktop app (plan, Phase 3b) into a local OSTree repository,
 # signed, on the branch stable.
 #
-#   scripts/build-flatpak [--out DIR] [--gpg-homedir DIR --gpg-key ID]
+#   scripts/build-flatpak [--out DIR] [--gpg-homedir DIR --gpg-key ID] [--dev]
 #
 # Without a key, one is made for the run and thrown away; hwnhub's publish.sh signs the
 # build again with the channel's key. The result is DIR/repo (default target/flatpak/repo)
 # and DIR/tasket.flatpakrepo, which names it and carries the public key.
+# --dev builds the dev release instead, which holds the widget picker (plan, Phase 8b).
 #
 # Everything happens in a Flatpak installation of its own below DIR: the runtime and the
 # SDK at the commits the manifest pins, nothing installed into or taken from the user's or
@@ -22,6 +23,7 @@ MANIFEST="$ROOT/com.hawwwran.tasket.yaml"
 OUT="$ROOT/target/flatpak"
 KEY_HOME=""
 KEY=""
+DEV=0
 # The app copies its tasket to the host, where Claude Code and the service run it on the
 # host's own libraries. 2.39 is Ubuntu 24.04's glibc, and Zorin 18's.
 HOST_GLIBC="2.39"
@@ -30,7 +32,8 @@ while [[ $# -gt 0 ]]; do
         --out) OUT="$(realpath -m "${2:?}")"; shift 2 ;;
         --gpg-homedir) KEY_HOME="$(realpath "${2:?}")"; shift 2 ;;
         --gpg-key) KEY="${2:?}"; shift 2 ;;
-        *) sed -n '3,10p' "$0" >&2; exit 2 ;;
+        --dev) DEV=1; shift ;;
+        *) sed -n '3,11p' "$0" >&2; exit 2 ;;
     esac
 done
 if [[ -n "$KEY_HOME" && -z "$KEY" || -z "$KEY_HOME" && -n "$KEY" ]]; then
@@ -161,6 +164,18 @@ for name, value in module.get("build-options", {}).get("env", {}).items():
 PY
 )
 mapfile -t commands < <(field modules.0.build-commands)
+if [[ "$DEV" == 1 ]]; then
+    # The dev release (.project-manager/release): the app with the feature dev-release,
+    # which holds the picker in an optimized build.
+    builds=0
+    for i in "${!commands[@]}"; do
+        if [[ "${commands[$i]}" == *"cargo build "* ]]; then
+            commands[i]+=" --features tasket-app/dev-release"
+            builds=$((builds + 1))
+        fi
+    done
+    [[ "$builds" == 1 ]] || { echo "build-flatpak: $builds cargo build commands in the manifest, one expected" >&2; exit 1; }
+fi
 for command in "${commands[@]}"; do
     echo "+ $command"
     flatpak build --die-with-parent --build-dir=/run/build/tasket \
@@ -203,6 +218,11 @@ print(ET.tostring(catalog, encoding="unicode"))
 PY
 
 mapfile -t permissions < <(field finish-args)
+if [[ "$DEV" == 1 ]]; then
+    # The picker finds the servers in their folder in the runtime dir. The token, in the
+    # data dir, and the network for 127.0.0.1 are the app's already.
+    permissions+=("--filesystem=xdg-run/tasket:ro")
+fi
 flatpak build-finish "$OUT/build" --command="$(field command)" "${permissions[@]}" >/dev/null
 
 echo "== repository"

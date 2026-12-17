@@ -3063,11 +3063,13 @@ holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
    refuses a crate that asks for newer.
 3. **The version in each app**, in a menu or a footer, with `dev` after it in a build that
    holds the probe. notteams' and bakkit's settings show the version already; easy-player
-   gets it in its menu. The user tells the two installs apart there.
+   gets it in its menu, and Tasket at the foot of its Settings. The user tells the two
+   installs apart there.
 4. **hwnhub-dev.** An OSTree repository of its own in `dev/` on hwnhub's site, beside
    `fdroid/` and `cargo/`, under the remote name `hwnhub-dev`. `publish.sh --dev`
-   publishes into it and leaves `apps.json` and the landing page alone, so no page lists
-   a dev build. The user chose the folder over a GitHub repository of its own on
+   publishes into it and leaves hwnhub's `apps.json` and landing page alone: hwnhub-dev
+   has its own in `dev/`, the same page with a dev twist, which hwnhub's does not link
+   to. The user chose the folder over a GitHub repository of its own on
    2026-12-16: it needs no second repository or Pages site. What it costs, dev builds in
    the 1 GB that GitHub Pages allows hwnhub's site (300 MB used) and in the history of
    `gh-pages`, the prune and `squash-gh-pages.sh` keep down.
@@ -3077,7 +3079,8 @@ holds the probe, into **hwnhub-dev**, a Flatpak remote that only the owner adds.
    among them, but easy-player and notteams, which read the whole home folder anyway,
    reach a dev Tasket too. The same run publishes it into hwnhub-dev after the standard
    build into hwnhub. easy-player goes first, as it builds in about two minutes, then
-   notteams and bakkit.
+   notteams, bakkit and Tasket itself, whose app holds the probe for `scripts/dev`
+   already.
 
 **Built** on 2026-12-16. Steps 1 and 2 went out as 0.1.2. In a Flatpak sandbox (the
 freedesktop runtime 26.08, with the display, sound and the three permissions), a release
@@ -3088,6 +3091,11 @@ JSON from their YAML one, and publish it with `publish.sh --dev`; their dev buil
 compile with Rust 1.98, the SDK's. bakkit builds its own Flatpak with Rust 1.100.0,
 offline, and gained `scripts/build-flatpak --dev`, whose dev build holds the picker and
 the permissions. A tag from before the feature `dev-release` gets no dev build.
+easy-player 0.1.1 and notteams 0.4.4 were the first releases to publish both builds, the
+same day, and hwnhub-dev got a landing page of its own. On 2026-12-17 Tasket followed the
+way of bakkit, whose Flatpak build its own copies: `scripts/build-flatpak --dev` adds
+only `xdg-run/tasket`, as the app has the network and its data dir, with the token,
+already.
 
 **Done when** the user, with an app installed from hwnhub-dev, sees `dev` after its
 version, picks a widget with Ctrl+Shift+C and the task reaches Tasket's desktop app; and
