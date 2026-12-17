@@ -18,6 +18,9 @@
 //! to the one server found. With several, the key first lists them over the window by
 //! their data dirs, and a number or a click chooses; with none, the pick is written to
 //! files in `$XDG_RUNTIME_DIR/tasket-probe/`.
+//!
+//! The crate's README.md tells how an app takes it in: the registry, the feature, the
+//! additions for each toolkit, a dev release and a Flatpak's permissions.
 
 // Cargo cannot tie a dependency to the dev profile: an app that switched its feature on in
 // a release build would ship the picker. A dev release, which an app publishes apart from

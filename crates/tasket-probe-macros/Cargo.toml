@@ -9,6 +9,8 @@ rust-version = "1.91"
 # As tasket-probe's, so that any app can build it in (plan, section 2).
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hawwwran/tasket"
+# tasket-probe's, which tells how an app takes both; cargo package copies it in.
+readme = "../tasket-probe/README.md"
 # Never `cargo publish`: scripts/publish-probe packages it into hwnhub's Cargo registry
 # beside tasket-probe.
 publish = false

@@ -13,6 +13,7 @@ rust-version = "1.91"
 # therefore depends on no other crate of this workspace.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hawwwran/tasket"
+readme = "README.md"
 # Never `cargo publish`: at each release scripts/publish-probe packages it into hwnhub's
 # Cargo registry (plan, Phase 8 step 4), whose files hwnhub's publish-crate.sh writes.
 publish = false
