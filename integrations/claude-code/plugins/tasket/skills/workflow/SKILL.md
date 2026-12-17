@@ -42,11 +42,15 @@ and set it again when that changes.
   Hidden files are refused, and so are files in hidden folders outside your working
   directory.
 
-## When a task is unclear
+## Asking the user
 
-Ask on the task, not in the conversation: call `comment` with `question: true`, then call
-`next` and go on with your next task in the same turn. The user answers in the Tasket
-app, and the task comes back to you with the answer.
+Ask on the task: call `comment` with `question: true`, then call `next` and go on with your
+next task in the same turn. The user answers in the Tasket app, and the task comes back to
+you with the answer. This holds for every question about a task you hold: when the task
+is unclear, and when you need the user's go-ahead before an action, such as creating a
+ticket, sending a message or deleting something. The user follows the task in Tasket and
+may not be watching the conversation. Where your app also has you ask in the conversation,
+as the desktop app's next-step box does, ask in both.
 
 Where the question has options to choose from, or is several decisions at once, pass them
 as `points` instead of writing "a) ... b) ..." in the body: each point with what is asked

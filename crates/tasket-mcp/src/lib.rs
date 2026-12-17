@@ -105,7 +105,10 @@ const INSTRUCTIONS: &str = "Tasket is the user's task queue for coding agents. C
     end brings one only while you hold none. Which of your queued tasks you take is yours \
     to choose: `tasks` lists your tasks, and `next` with `task` takes that queued one rather \
     than the first, as when the first would collide with a task you hold. \
-    When a task is unclear, ask on it with `comment` and question: true, then call `next` \
+    Ask the user about a task you hold on the task, with `comment` and question: true, \
+    whether it is unclear or you need the user's go-ahead before an action: the user follows \
+    the task in Tasket and may not be watching the conversation. Where your app also has you \
+    ask in the conversation, ask in both. Then call `next` \
     instead of waiting: the answer brings the task back to you. A question that belongs to no \
     task goes through `create` with question: true. Where a question has options to choose \
     from, or is several decisions at once, pass them as `points` instead of writing \

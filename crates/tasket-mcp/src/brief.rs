@@ -40,7 +40,8 @@ pub fn claimed(detail: &TaskDetail, files: &Path) -> String {
     let _ = write!(
         text,
         "\nWhen done: Tasket `complete` with task {id} and a one-line summary.\n\
-         Unclear? Tasket `comment` on task {id} with question: true, then call Tasket `next`."
+         Unclear, or the user's go-ahead needed? Tasket `comment` on task {id} with question: \
+         true, then call Tasket `next`."
     );
     text
 }
