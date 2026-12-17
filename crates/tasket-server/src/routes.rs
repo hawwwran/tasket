@@ -61,6 +61,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/cut", post(agent_cut))
         .route("/agents/{id}/wake", get(agent_wake))
         .route("/agents/{id}/news", post(agent_news))
+        .route("/agents/{id}/news/in-turn", post(agent_news_in_turn))
         .route("/agents/{id}/end", post(agent_end))
         .route(
             "/attachments",
@@ -372,6 +373,18 @@ async fn agent_news(
     Segments(id): Segments<AgentId>,
 ) -> Reply<Vec<News>> {
     state.run(move |store| store.take_news(id)).await.map(Json)
+}
+
+/// The news of an agent in the middle of a turn, handed over by this call for its watch to
+/// tell it now; none for an agent between turns.
+async fn agent_news_in_turn(
+    State(state): State<AppState>,
+    Segments(id): Segments<AgentId>,
+) -> Reply<Vec<News>> {
+    state
+        .run(move |store| store.hand_news_in_turn(id))
+        .await
+        .map(Json)
 }
 
 async fn agent_prompt(

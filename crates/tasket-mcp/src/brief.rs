@@ -316,13 +316,31 @@ pub fn news(news: &[News], files: &Path) -> String {
 /// What `tasket watch` prints for news that waits for a session between turns. One line,
 /// as [`wake`].
 pub fn wake_news(piece: &News) -> String {
+    format!(
+        "Tasket: {}. Call Tasket's `next` to read it.",
+        what_came(piece)
+    )
+}
+
+/// What `tasket watch` prints for news it hands to a session in the middle of a turn. The
+/// agent reads it with `task`: `next` would also take another task while it works on one.
+/// One line, as [`wake`].
+pub fn news_in_turn(piece: &News) -> String {
+    format!(
+        "Tasket: {} while you work. Read it with Tasket's `task` for #{}; whether it changes \
+         what you are doing now is yours to judge.",
+        what_came(piece),
+        piece.task.id
+    )
+}
+
+fn what_came(piece: &News) -> String {
     let (task, comment) = (piece.task.id, piece.comment.id);
-    let what = if piece.answers_question {
+    if piece.answers_question {
         format!("the user answered your question #{task} (c{comment})")
     } else {
         format!("the user commented on #{task} (c{comment})")
-    };
-    format!("Tasket: {what}. Call Tasket's `next` to read it.")
+    }
 }
 
 /// Characters of a captured string an agent reads, and of the element's HTML.
@@ -1297,5 +1315,11 @@ mod tests {
             "Tasket: the user commented on #14 (c31). Call Tasket's `next` to read it."
         );
         assert_eq!(wake_news(&piece(true, None)).lines().count(), 1);
+        assert_eq!(
+            news_in_turn(&piece(false, None)),
+            "Tasket: the user commented on #14 (c31) while you work. Read it with Tasket's \
+             `task` for #14; whether it changes what you are doing now is yours to judge."
+        );
+        assert_eq!(news_in_turn(&piece(true, None)).lines().count(), 1);
     }
 }

@@ -1254,6 +1254,11 @@ async fn the_user_answers_a_question_of_its_own_and_the_agent_gets_the_news() {
     assert_eq!(handed[0]["comment"]["body"], "Yes.");
     let (_, again) = call(&app, request(Method::POST, &news, None)).await;
     assert_eq!(again, json!([]));
+    // An agent between turns gets nothing in a turn.
+    let in_turn = format!("/agents/{id}/news/in-turn");
+    let (status, between) = call(&app, request(Method::POST, &in_turn, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(between, json!([]));
 }
 
 #[tokio::test]

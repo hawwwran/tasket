@@ -114,8 +114,13 @@ enum Command {
         keep: bool,
     },
     /// Claude Code's plugin monitor: prints a line when the session's agent sits idle
-    /// with a task to take.
-    Watch,
+    /// with a task to take, or gets a comment in the middle of a turn.
+    Watch {
+        /// Each line as JSON, `{"text", "in_turn"}`, for the plugin's hooks module, which
+        /// hands news of a turn into that turn.
+        #[arg(long)]
+        json: bool,
+    },
     /// Set up Tasket in Claude Code (the plugin), or check what is
     /// set up where.
     Install(install::Install),
@@ -170,9 +175,9 @@ fn run(command: Command) -> anyhow::Result<()> {
             say!("{}", if json { seen.json() } else { seen.line() });
             Ok(())
         }
-        Command::Watch => {
+        Command::Watch { json } => {
             let data = data_dir()?;
-            runtime()?.block_on(watch::run(&data))
+            runtime()?.block_on(watch::run(&data, json))
         }
         command => runtime()?.block_on(connected(command, data_dir()?, current_exe()?)),
     }
@@ -226,7 +231,7 @@ async fn connected(command: Command, data: DataDir, exe: PathBuf) -> anyhow::Res
         Command::Serve { .. }
         | Command::Hook { .. }
         | Command::Statusline { .. }
-        | Command::Watch
+        | Command::Watch { .. }
         | Command::Install(_)
         | Command::Uninstall(_)
         | Command::Service(_)

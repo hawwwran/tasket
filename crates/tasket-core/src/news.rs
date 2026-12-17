@@ -7,7 +7,8 @@
 
 use rusqlite::{Connection, Transaction, params};
 use tasket_types::{
-    AgentId, Anchor, CommentKind, Context, Inbox, News, Question, Task, TaskBrief, TaskId, TaskKind,
+    AgentId, Anchor, CommentKind, Context, Inbox, News, Question, Task, TaskBrief, TaskId,
+    TaskKind, Turn,
 };
 
 use crate::rows::{self, COMMENT_COLUMNS, TASK_SELECT};
@@ -27,6 +28,22 @@ impl Store {
         rows::get_agent(&tx, agent)?;
         acted(&tx, agent)?;
         let news = waiting(&tx, agent)?;
+        handed(&tx, &news)?;
+        tx.commit()?;
+        Ok(news)
+    }
+
+    /// The news of an agent in the middle of a turn, handed over for its watch to tell it
+    /// now, so that a comment on the task it works on reaches it while it works on it.
+    /// Nothing for an agent between turns, whose news waits for its `next` or the end of
+    /// its turn.
+    pub fn hand_news_in_turn(&mut self, agent: AgentId) -> Result<Vec<News>> {
+        let tx = self.conn.transaction()?;
+        let agent = rows::get_agent(&tx, agent)?;
+        if agent.ended_at.is_some() || agent.turn != Turn::Busy {
+            return Ok(Vec::new());
+        }
+        let news = waiting(&tx, agent.id)?;
         handed(&tx, &news)?;
         tx.commit()?;
         Ok(news)

@@ -4,7 +4,8 @@
 // runs no monitor, so a task queued for it while it sat idle waited for the user
 // to type (seen on 2026-12-17). There this module runs the watch itself and hands
 // each line it prints to the session as a prompt, which starts a turn once the
-// session is idle (plan, Phase 4). Claude Code takes one hooks module per plugin,
+// session is idle, but for a comment made on the agent's task while it works, which
+// goes into the running turn (plan, Phase 4). Claude Code takes one hooks module per plugin,
 // with one hook on an event: line.tsx's hooks call `wakeOnStart` and `wakeOnAttach`.
 import type { EngineInterface } from 'claude-code'
 
@@ -22,13 +23,43 @@ function log($: EngineInterface, text: string) {
   $.ui.log(`tasket: ${text}`, { to: 'debug' })
 }
 
-// The lines go over in the order printed: each submission resolves once its turn
-// starts, and the next waits for it.
+// A line of `tasket watch --json`: what to tell the session, and whether it goes
+// into the running turn. A line that is no such JSON is told as it stands.
+function told(line: string): { text: string; inTurn: boolean } {
+  try {
+    const said: unknown = JSON.parse(line)
+
+    if (typeof said === 'object' && said !== null) {
+      const { text, in_turn } = said as Record<string, unknown>
+
+      if (typeof text === 'string') {
+        return { text, inTurn: in_turn === true }
+      }
+    }
+  } catch {
+    // Told as it stands, below.
+  }
+
+  return { text: line, inTurn: false }
+}
+
+// The lines for an idle session go over in the order printed: each submission
+// resolves once its turn starts, and the next waits for it. News of a turn goes
+// into that turn at its next step, past them.
 let handed: Promise<unknown> = Promise.resolve()
 
 function hand($: EngineInterface, line: string) {
+  const { text, inTurn } = told(line)
+
+  if (inTurn) {
+    $.prompt
+      .submit({ text, wait: false })
+      .catch((error: unknown) => log($, String(error)))
+
+    return
+  }
   handed = handed
-    .then(() => $.prompt.submit({ text: line }))
+    .then(() => $.prompt.submit({ text }))
     .catch((error: unknown) => log($, String(error)))
 }
 
@@ -40,7 +71,7 @@ async function watch($: EngineInterface, tasket: string) {
       const env = await $.process.hookEnv()
 
       for await (const { stream, text } of $.process.spawn({
-        argv: [tasket, 'watch'],
+        argv: [tasket, 'watch', '--json'],
         env,
       })) {
         if (stream === 'stderr') {

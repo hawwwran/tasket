@@ -322,6 +322,16 @@ impl Client {
         reply(self.request(Method::POST, &["agents", &id.to_string(), "news"])).await
     }
 
+    /// The news of an agent in the middle of a turn, which this call hands over; none for
+    /// an agent between turns.
+    pub async fn agent_news_in_turn(&self, id: AgentId) -> Result<Vec<News>> {
+        reply(self.request(
+            Method::POST,
+            &["agents", &id.to_string(), "news", "in-turn"],
+        ))
+        .await
+    }
+
     pub async fn agent_prompt(&self, id: AgentId) -> Result<AgentView> {
         reply(self.request(Method::POST, &["agents", &id.to_string(), "prompt"])).await
     }

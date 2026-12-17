@@ -1249,7 +1249,7 @@ fn the_users_comment_on_a_task_in_progress_is_news_handed_over_once() {
     assert!(store.take_news(paul.id).unwrap().is_empty());
 
     store.comment(task, &says("And the header.", None)).unwrap();
-    // The agent is busy: the news waits for the end of its turn, not for a wake.
+    // The agent is busy: the wake leaves the news to the end of its turn.
     assert!(store.wake(paul.id).unwrap().news.is_empty());
     let stop = store.agent_stop(paul.id, false).unwrap();
     assert!(stop.task.is_none());
@@ -1259,6 +1259,29 @@ fn the_users_comment_on_a_task_in_progress_is_news_handed_over_once() {
     assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Busy);
     assert!(store.agent_stop(paul.id, false).unwrap().news.is_empty());
     assert!(store.take_news(paul.id).unwrap().is_empty());
+}
+
+#[test]
+fn a_busy_agents_watch_hands_it_a_comment_in_its_turn_once() {
+    let mut store = store();
+    let paul = register(&mut store, "s1", None).agent;
+    let task = add(&mut store, "one", Some(&paul.name), None);
+    store.claim(paul.id, false, None).unwrap();
+    store.comment(task, &says("And the header.", None)).unwrap();
+
+    let told = store.hand_news_in_turn(paul.id).unwrap();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].comment.body, "And the header.");
+    assert!(store.hand_news_in_turn(paul.id).unwrap().is_empty());
+    // Told in the turn, it is not handed over again at the turn's end.
+    let stop = store.agent_stop(paul.id, false).unwrap();
+    assert!(stop.news.is_empty());
+    assert_eq!(store.agent(paul.id).unwrap().agent.turn, Turn::Idle);
+
+    // Between turns the news waits for the end of the turn or `next`, as before.
+    store.comment(task, &says("And the menu.", None)).unwrap();
+    assert!(store.hand_news_in_turn(paul.id).unwrap().is_empty());
+    assert_eq!(store.take_news(paul.id).unwrap().len(), 1);
 }
 
 #[test]

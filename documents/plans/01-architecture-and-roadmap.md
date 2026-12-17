@@ -648,7 +648,8 @@ not stored.
   process's current session)
 - `POST /agents/{id}/prompt`, `/stop` and `/end`, for the hooks: a prompt arrived, the
   turn ended (the answer may hand over news and the next task), the session ended;
-  `POST /agents/{id}/news` takes the news that waits for the agent
+  `POST /agents/{id}/news` takes the news that waits for the agent;
+  `POST /agents/{id}/news/in-turn` takes it for the watch while the agent is in a turn
 - `POST /pair` (no token; section 4); `POST /pair/codes`; `GET /pairings`;
   `DELETE /pairings/{id}`
 - `GET, POST /projects` (`?url=` gives the project the page belongs to);
@@ -1558,6 +1559,17 @@ Done when, on this Zorin machine with the development install removed:
     with `$.prompt.submit`, which starts a turn once the session is idle. A watch that
     ends is started again after 30 s. Claude Code takes one hooks module per plugin, so
     `line.tsx` calls the wake from its own hooks.
+  - A comment the user makes on an agent's task while the agent works reaches it in that
+    turn, and the agent judges whether it changes what it does (built on 2026-12-17).
+    Until then it waited for the end of the turn. While the agent is busy, the watch has
+    the server hand its news over (`POST /agents/{id}/news/in-turn`, nothing for an agent
+    between turns), so the end of the turn does not bring it again, and prints a line that
+    has it read the comment with `task`: `next` would also take another task while it
+    works on one. With `--json` each line says whether it goes into the turn, and the
+    hooks module submits those with `wait: false`, past the lines that wait for the session
+    to be idle. Tried with Claude Code 2.1.351 in the terminal: a monitor line written
+    while a Bash call ran reached the same turn when the call returned, and the agent
+    acted on it in that turn's reply.
   - A turn that ends with no Stop hook, built on 2026-12-11. Until then an agent whose
     turn the user stopped with Esc stayed busy for the server, so nothing woke it: a task
     queued for it waited for the user's next prompt, with "1 queued" on its line. Tried

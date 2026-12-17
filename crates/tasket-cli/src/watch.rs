@@ -2,15 +2,20 @@
 //! results, spike 3). Claude Code runs it for the length of an interactive session and
 //! hands each line it prints to the session as a prompt, which an idle session acts on.
 //! It prints one when the session's agent sits idle with a task it can take, so a task
-//! queued for an idle agent starts with nobody typing. Every line on standard output
-//! reaches the agent: errors go to standard error.
+//! queued for an idle agent starts with nobody typing, and one for each comment the user
+//! makes on the agent's task while it works, so it can take the comment into account
+//! there and then. Every line on standard output reaches the agent: errors go to standard
+//! error. The desktop app runs no monitor; the plugin's hooks module runs the watch there,
+//! with `--json`.
 
 use std::time::Duration;
 
 use tasket_client::{Client, ClientError, EventStream, StreamItem};
 use tasket_mcp::brief;
 use tasket_types::paths::DataDir;
-use tasket_types::{Client as Kind, CommentId, News, ProcessQuery, ProcessRef, TaskBrief, TaskId};
+use tasket_types::{
+    Client as Kind, CommentId, News, ProcessQuery, ProcessRef, TaskBrief, TaskId, Turn,
+};
 
 use crate::output::say;
 use crate::process;
@@ -23,7 +28,7 @@ const PAUSE: Duration = Duration::from_secs(5);
 /// Changes that come in a burst, such as a reordered queue, are looked at once.
 const SETTLE: Duration = Duration::from_millis(200);
 
-pub(crate) async fn run(data: &DataDir) -> anyhow::Result<()> {
+pub(crate) async fn run(data: &DataDir, json: bool) -> anyhow::Result<()> {
     let spawn = std::env::var(CLAUDE_SESSION_ENV).unwrap_or_default();
     anyhow::ensure!(
         !spawn.is_empty(),
@@ -47,6 +52,7 @@ pub(crate) async fn run(data: &DataDir) -> anyhow::Result<()> {
         },
         told: None,
         told_news: None,
+        json,
     };
     let mut failed = None;
     loop {
@@ -98,6 +104,38 @@ struct Watcher {
     /// The session last told of news, and the newest comment it was told of: each piece
     /// of news gets one line.
     told_news: Option<(String, CommentId)>,
+    /// Lines as JSON (`--json`).
+    json: bool,
+}
+
+/// What a line tells the session.
+enum Told {
+    Task(TaskBrief),
+    News(News),
+    /// Handed over in the middle of a turn, to be taken into that turn.
+    NewsInTurn(News),
+}
+
+impl Told {
+    fn text(&self) -> String {
+        match self {
+            Self::Task(task) => brief::wake(task),
+            Self::News(piece) => brief::wake_news(piece),
+            Self::NewsInTurn(piece) => brief::news_in_turn(piece),
+        }
+    }
+
+    fn line(&self, json: bool) -> String {
+        if json {
+            serde_json::json!({
+                "text": self.text(),
+                "in_turn": matches!(self, Self::NewsInTurn(_)),
+            })
+            .to_string()
+        } else {
+            self.text()
+        }
+    }
 }
 
 impl Watcher {
@@ -127,13 +165,9 @@ impl Watcher {
                 // Each change may be the one that queues a task or frees the agent.
                 Some(StreamItem::Ready(_) | StreamItem::Change(_) | StreamItem::Reload(_)) => {
                     settle(&mut stream).await?;
-                    let (task, news) = self.check(client).await?;
                     // A line nobody reads ends the watch.
-                    for piece in &news {
-                        say!("{}", brief::wake_news(piece));
-                    }
-                    if let Some(task) = task {
-                        say!("{}", brief::wake(&task));
+                    for told in self.check(client).await? {
+                        say!("{}", told.line(self.json));
                     }
                 }
                 // The desktop app's stream alone brings these.
@@ -142,19 +176,36 @@ impl Watcher {
         }
     }
 
-    /// The task and the news to wake the agent for, less what it was told of already.
-    async fn check(
-        &mut self,
-        client: &Client,
-    ) -> Result<(Option<TaskBrief>, Vec<News>), ClientError> {
+    /// What to tell the agent: in a turn the news the server hands over for it, between
+    /// turns the news and the task to wake it for, less what it was told of already.
+    async fn check(&mut self, client: &Client) -> Result<Vec<Told>, ClientError> {
         let Some(agent) = client.agent_by_process(&self.query).await? else {
-            return Ok((self.wakes(None), Vec::new()));
+            self.told = None;
+            return Ok(Vec::new());
         };
+        if agent.agent.turn == Turn::Busy {
+            // Seen busy: an idle spell after this one is woken afresh.
+            self.told = None;
+            let news = match client.agent_news_in_turn(agent.agent.id).await {
+                Ok(news) => news,
+                // A server older than this watch hands nothing over in a turn.
+                Err(ClientError::Api { status: 404, .. }) => Vec::new(),
+                Err(err) => return Err(err),
+            };
+            return Ok(news.into_iter().map(Told::NewsInTurn).collect());
+        }
         let wake = client.agent_wake(agent.agent.id).await?;
         let session = agent.agent.session_key;
-        let news = self.untold(&session, wake.news);
-        let task = self.wakes(wake.task.map(|task| (session, task)));
-        Ok((task, news))
+        let mut told: Vec<Told> = self
+            .untold(&session, wake.news)
+            .into_iter()
+            .map(Told::News)
+            .collect();
+        told.extend(
+            self.wakes(wake.task.map(|task| (session, task)))
+                .map(Told::Task),
+        );
+        Ok(told)
     }
 
     /// The news the session has not been told of. Comment ids only grow, so the newest
@@ -208,6 +259,7 @@ mod tests {
             },
             told: None,
             told_news: None,
+            json: false,
         };
         let woken = |session: &str, id| {
             Some((
@@ -228,5 +280,40 @@ mod tests {
         assert_eq!(watcher.wakes(woken("s1", 2)).map(|t| t.id), Some(2));
         // After a `/clear` the conversation is a new one, told afresh.
         assert_eq!(watcher.wakes(woken("s2", 2)).map(|t| t.id), Some(2));
+    }
+
+    #[test]
+    fn a_json_line_says_whether_it_goes_into_the_turn() {
+        let task = TaskBrief {
+            id: 14,
+            title: "Fix the header".into(),
+        };
+        let piece = News {
+            task: task.clone(),
+            answers_question: false,
+            comment: tasket_types::Comment {
+                points: Vec::new(),
+                id: 31,
+                task: 14,
+                author: tasket_types::Author::User,
+                body: "Blue, please.".into(),
+                kind: tasket_types::CommentKind::Note,
+                created_at: 0,
+                reply_to: None,
+                anchor: None,
+                done: false,
+                attachments: Vec::new(),
+            },
+        };
+        let parsed =
+            |told: Told| -> serde_json::Value { serde_json::from_str(&told.line(true)).unwrap() };
+
+        let in_turn = parsed(Told::NewsInTurn(piece.clone()));
+        assert_eq!(in_turn["in_turn"], true);
+        assert_eq!(in_turn["text"], brief::news_in_turn(&piece));
+        assert_eq!(parsed(Told::News(piece.clone()))["in_turn"], false);
+        assert_eq!(parsed(Told::Task(task.clone()))["in_turn"], false);
+        // The monitor reads the text alone.
+        assert_eq!(Told::Task(task.clone()).line(false), brief::wake(&task));
     }
 }
